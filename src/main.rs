@@ -65,6 +65,38 @@ pub fn load_windows_fonts(ctx: &egui::Context, include_cjk: bool) {
         }
     }
 
+    let proportional = fonts
+        .families
+        .get(&egui::FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    let mut semibold_family = Vec::new();
+    let mut icon_family = Vec::new();
+    for (key, files, family) in [
+        ("win_segoe_sb", &["seguisb.ttf"][..], &mut semibold_family),
+        ("win_icons", &["SegoeIcons.ttf", "segmdl2.ttf"][..], &mut icon_family),
+    ] {
+        if let Some(bytes) = files
+            .iter()
+            .find_map(|file| std::fs::read(fonts_dir.join(file)).ok())
+        {
+            fonts.font_data.insert(
+                key.to_owned(),
+                Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            family.push(key.to_owned());
+        }
+        family.extend(proportional.iter().cloned());
+    }
+    fonts.families.insert(
+        egui::FontFamily::Name(ui::widgets::FONT_SEMIBOLD.into()),
+        semibold_family,
+    );
+    fonts.families.insert(
+        egui::FontFamily::Name(ui::widgets::FONT_ICONS.into()),
+        icon_family,
+    );
+
     ctx.set_fonts(fonts);
 }
 
@@ -73,8 +105,7 @@ fn main() -> eframe::Result {
         .with_title("Overload Optimizer")
         .with_inner_size([1080.0, 680.0])
         .with_min_inner_size([840.0, 540.0])
-        .with_decorations(false)
-        .with_transparent(true);
+        .with_decorations(false);
 
     if let Some(icon) = load_window_icon() {
         viewport = viewport.with_icon(Arc::new(icon));

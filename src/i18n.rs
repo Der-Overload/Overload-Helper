@@ -39,17 +39,6 @@ impl Language {
             Language::Zh => "简体中文",
         }
     }
-
-    pub fn short_code(&self) -> &'static str {
-        match self {
-            Language::PtBr => "PT",
-            Language::En => "EN",
-            Language::Es => "ES",
-            Language::De => "DE",
-            Language::Ru => "RU",
-            Language::Zh => "中文",
-        }
-    }
 }
 
 pub struct Strings {
@@ -861,17 +850,6 @@ impl Strings {
         }
     }
 
-    pub fn admin_badge_ok(&self) -> &'static str {
-        match self.lang {
-            Language::PtBr => "Admin ativo",
-            Language::En => "Admin active",
-            Language::Es => "Modo Admin",
-            Language::De => "Admin aktiv",
-            Language::Ru => "Админ",
-            Language::Zh => "管理员权限",
-        }
-    }
-
     pub fn admin_badge_warn(&self) -> &'static str {
         match self.lang {
             Language::PtBr => "Sem permissão Admin — abra como Administrador",
@@ -963,65 +941,24 @@ impl Strings {
     pub fn theme_label(&self, mode: crate::config::ThemeMode) -> &'static str {
         use crate::config::ThemeMode;
         match (self.lang, mode) {
-            (Language::PtBr, ThemeMode::Auto) => "Tema: Auto",
-            (Language::PtBr, ThemeMode::Dark) => "Tema: Escuro",
-            (Language::PtBr, ThemeMode::Light) => "Tema: Claro",
-            (Language::En, ThemeMode::Auto) => "Theme: Auto",
-            (Language::En, ThemeMode::Dark) => "Theme: Dark",
-            (Language::En, ThemeMode::Light) => "Theme: Light",
-            (Language::Es, ThemeMode::Auto) => "Tema: Auto",
-            (Language::Es, ThemeMode::Dark) => "Tema: Oscuro",
-            (Language::Es, ThemeMode::Light) => "Tema: Claro",
-            (Language::De, ThemeMode::Auto) => "Design: Auto",
-            (Language::De, ThemeMode::Dark) => "Design: Dunkel",
-            (Language::De, ThemeMode::Light) => "Design: Hell",
-            (Language::Ru, ThemeMode::Auto) => "Тема: Авто",
-            (Language::Ru, ThemeMode::Dark) => "Тема: Тёмная",
-            (Language::Ru, ThemeMode::Light) => "Тема: Светлая",
-            (Language::Zh, ThemeMode::Auto) => "主题：跟随系统",
-            (Language::Zh, ThemeMode::Dark) => "主题：深色",
-            (Language::Zh, ThemeMode::Light) => "主题：浅色",
-        }
-    }
-
-    pub fn glass_label(&self, mode: crate::system::dwm::BackdropMode) -> &'static str {
-        use crate::system::dwm::BackdropMode;
-        match (self.lang, mode) {
-            (Language::PtBr, BackdropMode::Auto) => "Vidro: Auto",
-            (Language::PtBr, BackdropMode::Acrylic) => "Vidro: Acrylic",
-            (Language::PtBr, BackdropMode::Mica) => "Vidro: Mica",
-            (Language::PtBr, BackdropMode::Solid) => "Vidro: Sólido",
-            (Language::En, BackdropMode::Auto) => "Glass: Auto",
-            (Language::En, BackdropMode::Acrylic) => "Glass: Acrylic",
-            (Language::En, BackdropMode::Mica) => "Glass: Mica",
-            (Language::En, BackdropMode::Solid) => "Glass: Solid",
-            (Language::Es, BackdropMode::Auto) => "Vidrio: Auto",
-            (Language::Es, BackdropMode::Acrylic) => "Vidrio: Acrylic",
-            (Language::Es, BackdropMode::Mica) => "Vidrio: Mica",
-            (Language::Es, BackdropMode::Solid) => "Vidrio: Sólido",
-            (Language::De, BackdropMode::Auto) => "Glas: Auto",
-            (Language::De, BackdropMode::Acrylic) => "Glas: Acrylic",
-            (Language::De, BackdropMode::Mica) => "Glas: Mica",
-            (Language::De, BackdropMode::Solid) => "Glas: Matt",
-            (Language::Ru, BackdropMode::Auto) => "Стекло: Авто",
-            (Language::Ru, BackdropMode::Acrylic) => "Стекло: Acrylic",
-            (Language::Ru, BackdropMode::Mica) => "Стекло: Mica",
-            (Language::Ru, BackdropMode::Solid) => "Стекло: Плотное",
-            (Language::Zh, BackdropMode::Auto) => "玻璃：自动",
-            (Language::Zh, BackdropMode::Acrylic) => "玻璃：亚克力",
-            (Language::Zh, BackdropMode::Mica) => "玻璃：云母",
-            (Language::Zh, BackdropMode::Solid) => "玻璃：纯色",
-        }
-    }
-
-    pub fn quick_actions_heading(&self) -> &'static str {
-        match self.lang {
-            Language::PtBr => "Ações rápidas",
-            Language::En => "Quick actions",
-            Language::Es => "Acciones rápidas",
-            Language::De => "Schnellaktionen",
-            Language::Ru => "Быстрые действия",
-            Language::Zh => "快捷操作",
+            (Language::PtBr, ThemeMode::Auto) => "Sistema",
+            (Language::PtBr, ThemeMode::Dark) => "Escuro",
+            (Language::PtBr, ThemeMode::Light) => "Claro",
+            (Language::En, ThemeMode::Auto) => "System",
+            (Language::En, ThemeMode::Dark) => "Dark",
+            (Language::En, ThemeMode::Light) => "Light",
+            (Language::Es, ThemeMode::Auto) => "Sistema",
+            (Language::Es, ThemeMode::Dark) => "Oscuro",
+            (Language::Es, ThemeMode::Light) => "Claro",
+            (Language::De, ThemeMode::Auto) => "System",
+            (Language::De, ThemeMode::Dark) => "Dunkel",
+            (Language::De, ThemeMode::Light) => "Hell",
+            (Language::Ru, ThemeMode::Auto) => "Системная",
+            (Language::Ru, ThemeMode::Dark) => "Тёмная",
+            (Language::Ru, ThemeMode::Light) => "Светлая",
+            (Language::Zh, ThemeMode::Auto) => "跟随系统",
+            (Language::Zh, ThemeMode::Dark) => "深色",
+            (Language::Zh, ThemeMode::Light) => "浅色",
         }
     }
 
@@ -1047,14 +984,234 @@ impl Strings {
         }
     }
 
-    pub fn hotkeys_hint(&self) -> &'static str {
+    pub fn settings_title(&self) -> &'static str {
         match self.lang {
-            Language::PtBr => "Atalhos: Ctrl+F busca • Ctrl+R atualizar • Ctrl+Z desfazer • Ctrl+1..8 abas",
-            Language::En => "Shortcuts: Ctrl+F search • Ctrl+R rescan • Ctrl+Z undo • Ctrl+1..8 tabs",
-            Language::Es => "Atajos: Ctrl+F buscar • Ctrl+R actualizar • Ctrl+Z deshacer • Ctrl+1..8 pestañas",
-            Language::De => "Kürzel: Strg+F Suche • Strg+R prüfen • Strg+Z zurück • Strg+1..8 Tabs",
-            Language::Ru => "Клавиши: Ctrl+F поиск • Ctrl+R обновить • Ctrl+Z отмена • Ctrl+1..8 разделы",
-            Language::Zh => "快捷键：Ctrl+F 搜索 • Ctrl+R 重新扫描 • Ctrl+Z 撤销 • Ctrl+1..8 切换分页",
+            Language::PtBr => "Configurações",
+            Language::En => "Settings",
+            Language::Es => "Configuración",
+            Language::De => "Einstellungen",
+            Language::Ru => "Настройки",
+            Language::Zh => "设置",
+        }
+    }
+
+    pub fn appearance_heading(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Aparência",
+            Language::En => "Appearance",
+            Language::Es => "Apariencia",
+            Language::De => "Darstellung",
+            Language::Ru => "Оформление",
+            Language::Zh => "外观",
+        }
+    }
+
+    pub fn theme_heading(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Tema",
+            Language::En => "Theme",
+            Language::Es => "Tema",
+            Language::De => "Design",
+            Language::Ru => "Тема",
+            Language::Zh => "主题",
+        }
+    }
+
+    pub fn theme_desc(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Claro, escuro ou igual ao Windows",
+            Language::En => "Light, dark or same as Windows",
+            Language::Es => "Claro, oscuro o igual que Windows",
+            Language::De => "Hell, dunkel oder wie Windows",
+            Language::Ru => "Светлая, тёмная или как в Windows",
+            Language::Zh => "浅色、深色或跟随 Windows",
+        }
+    }
+
+    pub fn language_heading(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Idioma",
+            Language::En => "Language",
+            Language::Es => "Idioma",
+            Language::De => "Sprache",
+            Language::Ru => "Язык",
+            Language::Zh => "语言",
+        }
+    }
+
+    pub fn language_desc(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Idioma de todos os textos do app",
+            Language::En => "Language used across the app",
+            Language::Es => "Idioma de todos los textos de la app",
+            Language::De => "Sprache aller Texte in der App",
+            Language::Ru => "Язык всех текстов приложения",
+            Language::Zh => "应用内所有文字的语言",
+        }
+    }
+
+    pub fn profile_heading(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Perfil",
+            Language::En => "Profile",
+            Language::Es => "Perfil",
+            Language::De => "Profil",
+            Language::Ru => "Профиль",
+            Language::Zh => "配置文件",
+        }
+    }
+
+    pub fn profile_row_title(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Salvar ou carregar otimizações",
+            Language::En => "Save or load tweaks",
+            Language::Es => "Guardar o cargar ajustes",
+            Language::De => "Optionen speichern oder laden",
+            Language::Ru => "Сохранить или загрузить опции",
+            Language::Zh => "保存或载入优化项",
+        }
+    }
+
+    pub fn profile_row_desc(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Exporte suas escolhas para um arquivo e aplique em outro PC.",
+            Language::En => "Export your choices to a file and apply them on another PC.",
+            Language::Es => "Exporta tus ajustes a un archivo y aplícalos en otro PC.",
+            Language::De => "Exportiere deine Auswahl in eine Datei und nutze sie auf einem anderen PC.",
+            Language::Ru => "Сохраните выбор в файл и примените его на другом ПК.",
+            Language::Zh => "把当前选择导出为文件，可在其他电脑上导入。",
+        }
+    }
+
+    pub fn backup_heading(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Backup",
+            Language::En => "Backup",
+            Language::Es => "Copia de seguridad",
+            Language::De => "Sicherung",
+            Language::Ru => "Резервные копии",
+            Language::Zh => "备份",
+        }
+    }
+
+    pub fn backup_row_desc(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Antes de cada mudança o estado original é salvo. Restaure tudo de uma vez quando quiser.",
+            Language::En => "The original state is saved before every change. Restore everything at once anytime.",
+            Language::Es => "Antes de cada cambio se guarda el estado original. Restaura todo de una vez cuando quieras.",
+            Language::De => "Vor jeder Änderung wird der Originalzustand gesichert. Setze jederzeit alles auf einmal zurück.",
+            Language::Ru => "Перед каждым изменением сохраняется исходное состояние. Верните всё одним нажатием.",
+            Language::Zh => "每次改动前都会保存原始状态，可随时一键全部还原。",
+        }
+    }
+
+    pub fn shortcuts_heading(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Atalhos de teclado",
+            Language::En => "Keyboard shortcuts",
+            Language::Es => "Atajos de teclado",
+            Language::De => "Tastenkürzel",
+            Language::Ru => "Горячие клавиши",
+            Language::Zh => "键盘快捷键",
+        }
+    }
+
+    pub fn shortcut_search(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Buscar opção",
+            Language::En => "Search tweaks",
+            Language::Es => "Buscar ajuste",
+            Language::De => "Option suchen",
+            Language::Ru => "Поиск опций",
+            Language::Zh => "搜索优化项",
+        }
+    }
+
+    pub fn shortcut_rescan(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Reescanear o Windows",
+            Language::En => "Rescan Windows",
+            Language::Es => "Reescanear Windows",
+            Language::De => "Windows neu prüfen",
+            Language::Ru => "Проверить Windows заново",
+            Language::Zh => "重新扫描系统",
+        }
+    }
+
+    pub fn shortcut_undo(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Desfazer a última mudança",
+            Language::En => "Undo the last change",
+            Language::Es => "Deshacer el último cambio",
+            Language::De => "Letzte Änderung rückgängig machen",
+            Language::Ru => "Отменить последнее изменение",
+            Language::Zh => "撤销上一次改动",
+        }
+    }
+
+    pub fn shortcut_theme(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Trocar tema",
+            Language::En => "Switch theme",
+            Language::Es => "Cambiar tema",
+            Language::De => "Design wechseln",
+            Language::Ru => "Сменить тему",
+            Language::Zh => "切换主题",
+        }
+    }
+
+    pub fn shortcut_tabs(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Ir para uma categoria",
+            Language::En => "Go to a category",
+            Language::Es => "Ir a una categoría",
+            Language::De => "Zu einer Kategorie wechseln",
+            Language::Ru => "Перейти к разделу",
+            Language::Zh => "切换分类",
+        }
+    }
+
+    pub fn shortcut_settings(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Abrir configurações",
+            Language::En => "Open settings",
+            Language::Es => "Abrir configuración",
+            Language::De => "Einstellungen öffnen",
+            Language::Ru => "Открыть настройки",
+            Language::Zh => "打开设置",
+        }
+    }
+
+    pub fn shortcut_escape(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Limpar busca ou fechar aviso",
+            Language::En => "Clear search or close dialog",
+            Language::Es => "Limpiar búsqueda o cerrar aviso",
+            Language::De => "Suche leeren oder Dialog schließen",
+            Language::Ru => "Очистить поиск или закрыть окно",
+            Language::Zh => "清空搜索或关闭弹窗",
+        }
+    }
+
+    pub fn search_results_title(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Resultados da busca",
+            Language::En => "Search results",
+            Language::Es => "Resultados de búsqueda",
+            Language::De => "Suchergebnisse",
+            Language::Ru => "Результаты поиска",
+            Language::Zh => "搜索结果",
+        }
+    }
+
+    pub fn search_no_results(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Nenhuma opção encontrada",
+            Language::En => "No matching options",
+            Language::Es => "No se encontraron opciones",
+            Language::De => "Keine passende Option gefunden",
+            Language::Ru => "Ничего не найдено",
+            Language::Zh => "没有找到相关选项",
         }
     }
 

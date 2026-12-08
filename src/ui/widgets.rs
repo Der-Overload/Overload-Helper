@@ -1,470 +1,630 @@
-use crate::tweaks::Category;
 use crate::ui::theme::GlassPalette;
+use egui::epaint::{tessellator::path::rounded_rectangle, CornerRadiusF32, PathShape, PathStroke};
 use egui::{
-    pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, ResizeDirection,
-    Response, Sense, Stroke, StrokeKind, Ui, ViewportCommand,
+    pos2, vec2, Align, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Layout,
+    Mesh, Pos2, Rect, ResizeDirection, Response, Sense, Shadow, Shape, Stroke, StrokeKind, Ui,
+    UiBuilder, Vec2, ViewportCommand,
 };
 
-pub fn paint_brand_mark(painter: &egui::Painter, center: Pos2, radius: f32, pal: &GlassPalette) {
-    let outer_stroke = Stroke::new(1.6, pal.accent);
-    let inner_stroke = Stroke::new(1.3, pal.border_specular);
-    painter.circle_filled(center, radius, pal.accent_soft);
-    painter.circle_stroke(center, radius, outer_stroke);
-    painter.circle_stroke(center, radius * 0.56, inner_stroke);
+pub const FONT_SEMIBOLD: &str = "semibold";
+pub const FONT_ICONS: &str = "icons";
 
-    let step = std::f32::consts::TAU / 6.0;
-    for i in 0..6 {
-        let angle = (i as f32) * step - std::f32::consts::FRAC_PI_2;
-        let dot_pos = pos2(
-            center.x + angle.cos() * (radius * 0.78),
-            center.y + angle.sin() * (radius * 0.78),
-        );
-        painter.circle_filled(dot_pos, radius * 0.11, pal.text_primary);
+pub mod icon {
+    pub const MINIMIZE: &str = "\u{E921}";
+    pub const MAXIMIZE: &str = "\u{E922}";
+    pub const RESTORE: &str = "\u{E923}";
+    pub const CLOSE: &str = "\u{E8BB}";
+    pub const HOME: &str = "\u{E80F}";
+    pub const SEARCH: &str = "\u{E721}";
+    pub const SETTINGS: &str = "\u{E713}";
+    pub const SHIELD: &str = "\u{EA18}";
+    pub const SYNC: &str = "\u{E895}";
+    pub const SPEED: &str = "\u{EC4A}";
+    pub const BROOM: &str = "\u{EA99}";
+    pub const GLOBE: &str = "\u{E774}";
+    pub const APPS: &str = "\u{E71D}";
+    pub const ROBOT: &str = "\u{E99A}";
+    pub const UNDO: &str = "\u{E7A7}";
+    pub const REFRESH: &str = "\u{E72C}";
+    pub const CHECK: &str = "\u{E73E}";
+    pub const WARNING: &str = "\u{E7BA}";
+    pub const CLOUD: &str = "\u{E753}";
+    pub const PAUSE: &str = "\u{E769}";
+    pub const HISTORY: &str = "\u{E81C}";
+    pub const FOLDER: &str = "\u{E8B7}";
+}
+
+pub fn semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(FONT_SEMIBOLD.into()))
+}
+
+pub fn icon_font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(FONT_ICONS.into()))
+}
+
+fn hand_cursor(ui: &Ui, resp: &Response) {
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
 }
 
-pub fn paint_category_icon(
+pub fn paint_background(painter: &egui::Painter, rect: Rect, pal: &GlassPalette) {
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(rect.left_top(), pal.bg_top);
+    mesh.colored_vertex(rect.right_top(), pal.bg_top);
+    mesh.colored_vertex(rect.right_bottom(), pal.bg_bottom);
+    mesh.colored_vertex(rect.left_bottom(), pal.bg_bottom);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(Shape::mesh(mesh));
+}
+
+pub fn paint_rim(
     painter: &egui::Painter,
-    center: Pos2,
-    r: f32,
-    cat: Category,
-    color: Color32,
+    rect: Rect,
+    radius: f32,
+    top: Color32,
+    mid: Color32,
+    bottom: Color32,
 ) {
-    let stroke = Stroke::new(1.5, color);
-    match cat {
-        Category::Overview => {
-            let pts = [
-                pos2(center.x, center.y - r),
-                pos2(center.x + r * 0.32, center.y - r * 0.32),
-                pos2(center.x + r, center.y),
-                pos2(center.x + r * 0.32, center.y + r * 0.32),
-                pos2(center.x, center.y + r),
-                pos2(center.x - r * 0.32, center.y + r * 0.32),
-                pos2(center.x - r, center.y),
-                pos2(center.x - r * 0.32, center.y - r * 0.32),
-            ];
-            for i in 0..pts.len() {
-                painter.line_segment([pts[i], pts[(i + 1) % pts.len()]], stroke);
-            }
-        }
-        Category::AiCopilot => {
-            painter.circle_stroke(center, r * 0.85, stroke);
-            painter.circle_filled(center, r * 0.25, color);
-            painter.line_segment(
-                [
-                    pos2(center.x - r * 0.45, center.y - r * 0.45),
-                    pos2(center.x + r * 0.45, center.y + r * 0.45),
-                ],
-                stroke,
-            );
-        }
-        Category::WindowsUpdate => {
-            let rect = Rect::from_center_size(center, vec2(r * 1.5, r * 1.5));
-            painter.rect_stroke(rect, CornerRadius::same(4), stroke, StrokeKind::Middle);
-            painter.line_segment(
-                [
-                    pos2(center.x, center.y + r * 0.35),
-                    pos2(center.x, center.y - r * 0.38),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    pos2(center.x - r * 0.32, center.y - r * 0.08),
-                    pos2(center.x, center.y - r * 0.38),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    pos2(center.x + r * 0.32, center.y - r * 0.08),
-                    pos2(center.x, center.y - r * 0.38),
-                ],
-                stroke,
-            );
-        }
-        Category::Privacy => {
-            let pts = [
-                pos2(center.x, center.y - r * 0.95),
-                pos2(center.x + r * 0.82, center.y - r * 0.45),
-                pos2(center.x + r * 0.66, center.y + r * 0.45),
-                pos2(center.x, center.y + r * 0.98),
-                pos2(center.x - r * 0.66, center.y + r * 0.45),
-                pos2(center.x - r * 0.82, center.y - r * 0.45),
-            ];
-            for i in 0..pts.len() {
-                painter.line_segment([pts[i], pts[(i + 1) % pts.len()]], stroke);
-            }
-        }
-        Category::DebloatUi => {
-            let w = r * 0.72;
-            let gap = r * 0.14;
-            for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                let c = pos2(
-                    center.x + dx * (w * 0.5 + gap),
-                    center.y + dy * (w * 0.5 + gap),
-                );
-                let box_rect = Rect::from_center_size(c, vec2(w, w));
-                painter.rect_stroke(box_rect, CornerRadius::same(2), stroke, StrokeKind::Middle);
-            }
-        }
-        Category::Performance => {
-            painter.line_segment(
-                [
-                    pos2(center.x + r * 0.15, center.y - r * 0.95),
-                    pos2(center.x - r * 0.55, center.y + r * 0.08),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    pos2(center.x - r * 0.55, center.y + r * 0.08),
-                    pos2(center.x + r * 0.12, center.y + r * 0.08),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    pos2(center.x + r * 0.12, center.y + r * 0.08),
-                    pos2(center.x - r * 0.18, center.y + r * 0.95),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    pos2(center.x - r * 0.18, center.y + r * 0.95),
-                    pos2(center.x + r * 0.55, center.y - r * 0.08),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    pos2(center.x + r * 0.55, center.y - r * 0.08),
-                    pos2(center.x - r * 0.10, center.y - r * 0.08),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    pos2(center.x - r * 0.10, center.y - r * 0.08),
-                    pos2(center.x + r * 0.15, center.y - r * 0.95),
-                ],
-                stroke,
-            );
-        }
-        Category::Maintenance => {
-            let rect = Rect::from_center_size(center, vec2(r * 1.6, r * 1.15));
-            painter.rect_stroke(rect, CornerRadius::same(3), stroke, StrokeKind::Middle);
-            painter.line_segment(
-                [
-                    pos2(rect.left() + 2.0, center.y + r * 0.15),
-                    pos2(rect.right() - 2.0, center.y + r * 0.15),
-                ],
-                stroke,
-            );
-            painter.circle_filled(pos2(rect.right() - r * 0.38, center.y + r * 0.36), 1.4, color);
-        }
-        Category::Network => {
-            painter.circle_stroke(center, r * 0.88, stroke);
-            painter.line_segment(
-                [
-                    pos2(center.x - r * 0.85, center.y),
-                    pos2(center.x + r * 0.85, center.y),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    pos2(center.x, center.y - r * 0.85),
-                    pos2(center.x, center.y + r * 0.85),
-                ],
-                stroke,
-            );
-        }
+    let inset = rect.shrink(0.5);
+    if inset.width() <= 2.0 || inset.height() <= 2.0 {
+        return;
     }
-}
-
-pub fn paint_ambient_glass(painter: &egui::Painter, rect: Rect, radius: u8, pal: &GlassPalette) {
-    painter.rect_filled(rect, CornerRadius::same(radius), pal.canvas_bg);
-
-    let tr = pos2(rect.right() - 60.0, rect.top() + 50.0);
-    let bl = pos2(rect.left() + 80.0, rect.bottom() - 60.0);
-    painter.circle_filled(tr, 175.0, pal.ambient_top_right);
-    painter.circle_filled(bl, 160.0, pal.ambient_bottom_left);
-
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(radius),
-        Stroke::new(1.0, pal.border_glass),
-        StrokeKind::Inside,
+    let mut points = Vec::new();
+    rounded_rectangle(
+        &mut points,
+        inset,
+        CornerRadiusF32::same((radius - 0.5).max(0.0)),
     );
-
-    let top_shine_left = pos2(rect.left() + (radius as f32), rect.top() + 1.0);
-    let top_shine_right = pos2(rect.right() - (radius as f32), rect.top() + 1.0);
-    if top_shine_right.x > top_shine_left.x {
-        painter.line_segment(
-            [top_shine_left, top_shine_right],
-            Stroke::new(1.0, pal.border_specular),
-        );
-    }
+    let stroke = PathStroke::new_uv(1.0_f32, move |bounds: Rect, p: Pos2| {
+        let t = ((p.y - bounds.top()) / bounds.height().max(1.0)).clamp(0.0, 1.0);
+        if t < 0.35 {
+            top.lerp_to_gamma(mid, t / 0.35)
+        } else {
+            mid.lerp_to_gamma(bottom, (t - 0.35) / 0.65)
+        }
+    });
+    painter.add(Shape::Path(PathShape::closed_line(points, stroke)));
 }
 
-pub fn glass_card<R>(
-    ui: &mut Ui,
-    pal: &GlassPalette,
+pub fn paint_glass(
+    painter: &egui::Painter,
+    rect: Rect,
     radius: u8,
-    padding: egui::Margin,
-    add_contents: impl FnOnce(&mut Ui) -> R,
-) -> egui::InnerResponse<R> {
-    let frame = egui::Frame::new()
-        .fill(pal.card_bg)
-        .stroke(Stroke::new(1.0, pal.border_glass))
-        .corner_radius(CornerRadius::same(radius))
-        .inner_margin(padding);
-
-    let inner = frame.show(ui, add_contents);
-    let rect = inner.response.rect;
-    let shine_left = pos2(rect.left() + (radius as f32), rect.top() + 1.0);
-    let shine_right = pos2(rect.right() - (radius as f32), rect.top() + 1.0);
-    if shine_right.x > shine_left.x {
-        ui.painter().line_segment(
-            [shine_left, shine_right],
-            Stroke::new(1.0, pal.border_specular.gamma_multiply(0.45)),
-        );
-    }
-    inner
+    fill: Color32,
+    border: Color32,
+    pal: &GlassPalette,
+) {
+    painter.rect_filled(rect, CornerRadius::same(radius), fill);
+    paint_rim(painter, rect, radius as f32, pal.rim_top, border, pal.rim_bottom);
 }
 
-pub fn pill_toggle(ui: &mut Ui, on: bool, enabled: bool, pal: &GlassPalette) -> Response {
-    let desired_size = vec2(44.0, 24.0);
-    let (rect, response) = ui.allocate_exact_size(
-        desired_size,
+pub fn paint_floating_glass(painter: &egui::Painter, rect: Rect, radius: u8, pal: &GlassPalette) {
+    let shadow = Shadow {
+        offset: [0, 8],
+        blur: 26,
+        spread: 0,
+        color: pal.shadow,
+    };
+    painter.add(shadow.as_shape(rect, CornerRadius::same(radius)));
+    paint_glass(painter, rect, radius, pal.popup, pal.card_border, pal);
+}
+
+pub fn toggle(ui: &mut Ui, on: bool, enabled: bool, pal: &GlassPalette) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2(40.0, 20.0),
         if enabled { Sense::click() } else { Sense::hover() },
     );
+    if enabled {
+        hand_cursor(ui, &resp);
+    }
+    let t = ui.ctx().animate_bool_with_time(resp.id, on, 0.12);
+    let hovered = enabled && resp.hovered();
+    let painter = ui.painter();
+    let cr = CornerRadius::same(10);
 
-    if response.hovered() && enabled {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    let off_fill = if hovered { pal.hover } else { pal.track };
+    let on_fill = if hovered { pal.accent_hover } else { pal.accent };
+    let mut fill = off_fill.lerp_to_gamma(on_fill, t);
+    let mut border = pal.toggle_off_border.lerp_to_gamma(on_fill, t);
+    let mut knob = pal.toggle_off_knob.lerp_to_gamma(pal.on_accent, t);
+    if !enabled {
+        fill = fill.gamma_multiply(0.4);
+        border = border.gamma_multiply(0.4);
+        knob = knob.gamma_multiply(0.4);
     }
 
-    let how_on = ui.ctx().animate_bool(response.id, on);
-    let radius = rect.height() * 0.5;
-    let bg = if on {
-        if response.hovered() && enabled {
-            pal.accent_hover
-        } else {
-            pal.accent
-        }
-    } else if response.hovered() && enabled {
-        pal.toggle_off_hover_bg
-    } else {
-        pal.toggle_off_bg
-    };
+    painter.rect_filled(rect, cr, fill);
+    painter.rect_stroke(rect, cr, Stroke::new(1.0_f32, border), StrokeKind::Inside);
 
-    let bg_final = if enabled { bg } else { bg.gamma_multiply(0.45) };
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(radius as u8), bg_final);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(radius as u8),
-        Stroke::new(1.0, if on { pal.accent_border } else { pal.border_glass }),
-        StrokeKind::Inside,
-    );
-
-    let knob_x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), how_on);
-    let knob_center = pos2(knob_x, rect.center().y);
-    painter.circle_filled(
-        knob_center,
-        radius - 3.2,
-        if enabled {
-            pal.toggle_knob
-        } else {
-            pal.toggle_knob.gamma_multiply(0.6)
-        },
-    );
-
-    response
+    let knob_r = if hovered { 6.0 } else { 5.0 } + t;
+    let x = egui::lerp((rect.left() + 10.0)..=(rect.right() - 10.0), t);
+    painter.circle_filled(pos2(x, rect.center().y), knob_r, knob);
+    resp
 }
 
-pub fn glass_pill_chip(
-    ui: &mut Ui,
-    label: &str,
-    dot_color: Color32,
-    pal: &GlassPalette,
-    enabled: bool,
-) -> Response {
-    let font = FontId::proportional(13.0);
-    let galley = ui
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ButtonStyle {
+    Primary,
+    Secondary,
+}
+
+pub fn button_width(ui: &Ui, label: &str) -> f32 {
+    let g = ui
         .painter()
-        .layout_no_wrap(label.to_string(), font, pal.text_primary);
-    let size = vec2(galley.size().x + 36.0, 34.0);
-    let (rect, response) = ui.allocate_exact_size(
-        size,
-        if enabled { Sense::click() } else { Sense::hover() },
-    );
-
-    if response.hovered() && enabled {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-
-    let fill = if response.hovered() && enabled {
-        pal.pill_hover_bg
-    } else {
-        pal.pill_bg
-    };
-    let border = if response.hovered() && enabled {
-        pal.accent_border
-    } else {
-        pal.border_glass
-    };
-
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(17), fill);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(17),
-        Stroke::new(1.0, border),
-        StrokeKind::Inside,
-    );
-
-    let dot_center = pos2(rect.left() + 15.0, rect.center().y);
-    painter.circle_filled(dot_center, 4.0, dot_color);
-
-    let text_pos = pos2(rect.left() + 26.0, rect.center().y - galley.size().y * 0.5);
-    let text_color = if enabled { pal.text_primary } else { pal.text_muted };
-    painter.galley(text_pos, galley, text_color);
-
-    response
+        .layout_no_wrap(label.to_owned(), FontId::proportional(13.0), Color32::WHITE);
+    (g.size().x + 32.0).max(84.0)
 }
 
-pub fn glass_button(
+pub fn button(
     ui: &mut Ui,
     label: &str,
-    primary: bool,
-    pal: &GlassPalette,
+    style: ButtonStyle,
     enabled: bool,
+    pal: &GlassPalette,
 ) -> Response {
-    let font = FontId::proportional(12.5);
-    let fg = if !enabled {
-        pal.text_muted
-    } else if primary {
-        if pal.is_dark {
-            Color32::from_rgb(16, 18, 28)
-        } else {
-            Color32::WHITE
-        }
-    } else {
-        pal.text_primary
-    };
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
-    let size = vec2((galley.size().x + 22.0).max(70.0), 29.0);
-    let (rect, response) = ui.allocate_exact_size(
-        size,
+    let width = button_width(ui, label);
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2(width, 32.0),
         if enabled { Sense::click() } else { Sense::hover() },
     );
-
-    if response.hovered() && enabled {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    if enabled {
+        hand_cursor(ui, &resp);
     }
-
-    let fill = if !enabled {
-        pal.pill_bg.gamma_multiply(0.5)
-    } else if primary {
-        if response.hovered() {
-            pal.accent_hover
-        } else {
-            pal.accent
+    let hovered = enabled && resp.hovered();
+    let painter = ui.painter();
+    let fg = match (style, enabled) {
+        (_, false) => pal.text_muted,
+        (ButtonStyle::Primary, true) => pal.on_accent,
+        (ButtonStyle::Secondary, true) => pal.text,
+    };
+    match style {
+        ButtonStyle::Primary => {
+            let fill = if !enabled {
+                pal.accent.gamma_multiply(0.35)
+            } else if hovered {
+                pal.accent_hover
+            } else {
+                pal.accent
+            };
+            painter.rect_filled(rect, CornerRadius::same(16), fill);
+            paint_rim(
+                painter,
+                rect,
+                16.0,
+                Color32::from_rgba_premultiplied(60, 60, 60, 60),
+                Color32::TRANSPARENT,
+                Color32::TRANSPARENT,
+            );
         }
-    } else if response.hovered() {
-        pal.pill_hover_bg
-    } else {
-        pal.pill_bg
-    };
-
-    let border = if primary {
-        pal.accent_border
-    } else if response.hovered() && enabled {
-        pal.accent_border
-    } else {
-        pal.border_glass
-    };
-
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(14), fill);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(14),
-        Stroke::new(1.0, border),
-        StrokeKind::Inside,
-    );
-
-    let text_pos = pos2(
-        rect.center().x - galley.size().x * 0.5,
-        rect.center().y - galley.size().y * 0.5,
-    );
-    painter.galley(text_pos, galley, fg);
-
-    response
-}
-
-pub fn badge_pill(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
-    let font = FontId::proportional(11.0);
-    let galley = ui.painter().layout_no_wrap(text.to_string(), font, fg);
-    let size = vec2(galley.size().x + 14.0, 20.0);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(10), bg);
-    painter.galley(
-        pos2(
-            rect.center().x - galley.size().x * 0.5,
-            rect.center().y - galley.size().y * 0.5,
-        ),
-        galley,
+        ButtonStyle::Secondary => {
+            let fill = if hovered { pal.card_hover } else { pal.card };
+            paint_glass(painter, rect, 16, fill, pal.card_border, pal);
+        }
+    }
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(13.0),
         fg,
     );
+    resp
 }
 
-pub fn window_control_btn(ui: &mut Ui, kind: u8, pal: &GlassPalette) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(30.0, 24.0), Sense::click());
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+pub fn icon_button(ui: &mut Ui, glyph: &str, enabled: bool, pal: &GlassPalette) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2(32.0, 32.0),
+        if enabled { Sense::click() } else { Sense::hover() },
+    );
+    if enabled {
+        hand_cursor(ui, &resp);
     }
-
-    let bg = if response.hovered() {
-        if kind == 2 {
-            pal.danger_hover_bg
-        } else {
-            pal.pill_hover_bg
-        }
-    } else {
-        Color32::TRANSPARENT
-    };
-
-    let fg = if response.hovered() && kind == 2 {
-        pal.danger_fg
+    let painter = ui.painter();
+    if enabled && resp.hovered() {
+        painter.rect_filled(rect, CornerRadius::same(8), pal.hover);
+    }
+    let color = if !enabled {
+        pal.text_muted.gamma_multiply(0.6)
+    } else if resp.hovered() {
+        pal.text
     } else {
         pal.text_secondary
     };
+    painter.text(rect.center(), Align2::CENTER_CENTER, glyph, icon_font(14.0), color);
+    resp
+}
 
+pub fn caption_button(
+    ui: &mut Ui,
+    glyph: &str,
+    size: Vec2,
+    is_close: bool,
+    pal: &GlassPalette,
+) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(8), bg);
+    let hovered = resp.hovered();
+    let pressed = resp.is_pointer_button_down_on();
+    if hovered {
+        let fill = if is_close {
+            if pressed {
+                pal.close_hover.gamma_multiply(0.85)
+            } else {
+                pal.close_hover
+            }
+        } else if pressed {
+            pal.selected
+        } else {
+            pal.hover
+        };
+        painter.rect_filled(rect, CornerRadius::ZERO, fill);
+    }
+    let color = if hovered && is_close {
+        Color32::WHITE
+    } else if hovered {
+        pal.text
+    } else {
+        pal.text_secondary
+    };
+    painter.text(rect.center(), Align2::CENTER_CENTER, glyph, icon_font(10.0), color);
+    resp
+}
 
-    let c = rect.center();
-    let stroke = Stroke::new(1.3, fg);
-    match kind {
-        0 => {
-            painter.line_segment([pos2(c.x - 5.0, c.y + 1.0), pos2(c.x + 5.0, c.y + 1.0)], stroke);
+pub fn chip_width(ui: &Ui, label: &str) -> f32 {
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), FontId::proportional(13.0), Color32::WHITE);
+    g.size().x + 14.0 + 16.0 + 8.0 + 16.0
+}
+
+pub fn chip_at(
+    ui: &mut Ui,
+    rect: Rect,
+    glyph: &str,
+    label: &str,
+    enabled: bool,
+    pal: &GlassPalette,
+) -> Response {
+    let resp = ui.interact(
+        rect,
+        ui.id().with(("chip", label)),
+        if enabled { Sense::click() } else { Sense::hover() },
+    );
+    if enabled {
+        hand_cursor(ui, &resp);
+    }
+    let hovered = enabled && resp.hovered();
+    let painter = ui.painter();
+    let fill = if hovered { pal.card_hover } else { pal.card };
+    paint_glass(painter, rect, (rect.height() * 0.5) as u8, fill, pal.card_border, pal);
+    let fg = if enabled { pal.text } else { pal.text_muted };
+    let glyph_color = if enabled { pal.text_secondary } else { pal.text_muted };
+    painter.text(
+        pos2(rect.left() + 16.0 + 7.0, rect.center().y),
+        Align2::CENTER_CENTER,
+        glyph,
+        icon_font(14.0),
+        if hovered { pal.text } else { glyph_color },
+    );
+    painter.text(
+        pos2(rect.left() + 16.0 + 14.0 + 8.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(13.0),
+        fg,
+    );
+    resp
+}
+
+pub fn nav_item(
+    ui: &mut Ui,
+    glyph: &str,
+    label: Option<&str>,
+    count: usize,
+    selected: bool,
+    pal: &GlassPalette,
+) -> Response {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 38.0), Sense::click());
+    hand_cursor(ui, &resp);
+    let painter = ui.painter();
+    let cr = CornerRadius::same(10);
+    if selected {
+        painter.rect_filled(rect, cr, pal.selected);
+        let ind = Rect::from_center_size(pos2(rect.left() + 4.5, rect.center().y), vec2(3.0, 16.0));
+        painter.rect_filled(ind, CornerRadius::same(2), pal.accent);
+    } else if resp.hovered() {
+        painter.rect_filled(rect, cr, pal.hover);
+    }
+    let fg = if selected || resp.hovered() {
+        pal.text
+    } else {
+        pal.text_secondary
+    };
+    match label {
+        Some(text) => {
+            painter.text(
+                pos2(rect.left() + 24.0, rect.center().y),
+                Align2::CENTER_CENTER,
+                glyph,
+                icon_font(16.0),
+                fg,
+            );
+            let count_w = if count > 0 { 26.0 } else { 0.0 };
+            let max_w = (rect.width() - 46.0 - 10.0 - count_w).max(20.0);
+            let galley = painter.layout(
+                text.to_owned(),
+                FontId::proportional(13.5),
+                fg,
+                f32::INFINITY,
+            );
+            let clipped = painter.with_clip_rect(Rect::from_min_size(
+                pos2(rect.left() + 46.0, rect.top()),
+                vec2(max_w, rect.height()),
+            ));
+            clipped.galley(
+                pos2(rect.left() + 46.0, rect.center().y - galley.size().y * 0.5),
+                galley,
+                fg,
+            );
+            if count > 0 {
+                painter.text(
+                    pos2(rect.right() - 12.0, rect.center().y),
+                    Align2::RIGHT_CENTER,
+                    count.to_string(),
+                    FontId::proportional(12.0),
+                    pal.text_muted,
+                );
+            }
         }
-        1 => {
-            let box_r = Rect::from_center_size(c, vec2(9.0, 9.0));
-            painter.rect_stroke(box_r, CornerRadius::same(2), stroke, StrokeKind::Middle);
-        }
-        _ => {
-            painter.line_segment([pos2(c.x - 4.5, c.y - 4.5), pos2(c.x + 4.5, c.y + 4.5)], stroke);
-            painter.line_segment([pos2(c.x + 4.5, c.y - 4.5), pos2(c.x - 4.5, c.y + 4.5)], stroke);
+        None => {
+            painter.text(rect.center(), Align2::CENTER_CENTER, glyph, icon_font(16.0), fg);
+            if count > 0 {
+                painter.circle_filled(pos2(rect.right() - 10.0, rect.top() + 10.0), 3.0, pal.accent);
+            }
         }
     }
+    resp
+}
 
-    response
+pub fn tag_width(painter: &egui::Painter, text: &str) -> f32 {
+    painter
+        .layout_no_wrap(text.to_owned(), FontId::proportional(11.0), Color32::WHITE)
+        .size()
+        .x
+        + 14.0
+}
+
+pub fn paint_tag(painter: &egui::Painter, left_center: Pos2, text: &str, color: Color32) -> f32 {
+    let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(11.0), color);
+    let w = galley.size().x + 14.0;
+    let rect = Rect::from_min_size(pos2(left_center.x, left_center.y - 9.0), vec2(w, 18.0));
+    painter.rect_filled(rect, CornerRadius::same(9), color.gamma_multiply(0.14));
+    painter.galley(
+        pos2(rect.left() + 7.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        color,
+    );
+    w
+}
+
+pub fn section_label(ui: &mut Ui, text: &str, pal: &GlassPalette) {
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new(text).font(semibold(13.0)).color(pal.text_secondary));
+    ui.add_space(6.0);
+}
+
+pub fn page_title(ui: &mut Ui, text: &str, pal: &GlassPalette) {
+    ui.label(egui::RichText::new(text).font(semibold(26.0)).color(pal.text));
+    ui.add_space(18.0);
+}
+
+pub fn group<R>(ui: &mut Ui, pal: &GlassPalette, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let inner = egui::Frame::new()
+        .fill(pal.card)
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(egui::Margin::ZERO)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.set_width(ui.available_width());
+            add(ui)
+        });
+    let rect = inner.response.rect;
+    paint_rim(ui.painter(), rect, 14.0, pal.rim_top, pal.card_border, pal.rim_bottom);
+    inner.inner
+}
+
+pub struct RowSpec<'a> {
+    pub title: &'a str,
+    pub desc: &'a str,
+    pub tags: &'a [(&'a str, Color32)],
+    pub dim: bool,
+    pub controls_w: f32,
+}
+
+pub fn row<R>(
+    ui: &mut Ui,
+    first: bool,
+    spec: RowSpec<'_>,
+    pal: &GlassPalette,
+    controls: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let pad_x = 18.0;
+    let pad_y = 14.0;
+    let gap = 16.0;
+    let w = ui.available_width();
+    let text_w = (w - pad_x * 2.0 - spec.controls_w - gap).max(80.0);
+    let title_color = if spec.dim { pal.text_muted } else { pal.text };
+
+    let painter = ui.painter().clone();
+    let tags_w: f32 = spec
+        .tags
+        .iter()
+        .map(|(t, _)| tag_width(&painter, t) + 6.0)
+        .sum();
+    let title_g = painter.layout(
+        spec.title.to_owned(),
+        FontId::proportional(14.0),
+        title_color,
+        (text_w - tags_w - 2.0).max(60.0),
+    );
+    let desc_g = if spec.desc.is_empty() {
+        None
+    } else {
+        Some(painter.layout(
+            spec.desc.to_owned(),
+            FontId::proportional(12.5),
+            pal.text_secondary,
+            text_w,
+        ))
+    };
+    let title_h = title_g.size().y;
+    let text_h = title_h + desc_g.as_ref().map(|g| 3.0 + g.size().y).unwrap_or(0.0);
+    let h = (text_h + pad_y * 2.0).max(62.0);
+
+    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+    if !first {
+        painter.hline(
+            (rect.left() + pad_x)..=(rect.right() - pad_x),
+            rect.top(),
+            Stroke::new(1.0_f32, pal.divider),
+        );
+    }
+
+    let text_top = rect.center().y - text_h * 0.5;
+    let title_pos = pos2(rect.left() + pad_x, text_top);
+    let (last_right, last_cy) = title_g
+        .rows
+        .last()
+        .map(|r| (r.rect.right(), r.rect.center().y))
+        .unwrap_or((0.0, title_h * 0.5));
+    painter.galley(title_pos, title_g, title_color);
+
+    let mut tx = title_pos.x + last_right + 8.0;
+    for (text, color) in spec.tags {
+        let tw = paint_tag(&painter, pos2(tx, title_pos.y + last_cy), text, *color);
+        tx += tw + 6.0;
+    }
+
+    if let Some(g) = desc_g {
+        painter.galley(
+            pos2(rect.left() + pad_x, text_top + title_h + 3.0),
+            g,
+            pal.text_secondary,
+        );
+    }
+
+    let controls_rect = Rect::from_min_max(
+        pos2(rect.right() - pad_x - spec.controls_w, rect.top()),
+        pos2(rect.right() - pad_x, rect.bottom()),
+    );
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(controls_rect)
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    child.spacing_mut().item_spacing.x = 8.0;
+    controls(&mut child)
+}
+
+pub fn segmented(
+    ui: &mut Ui,
+    options: &[&str],
+    selected: usize,
+    pal: &GlassPalette,
+) -> Option<usize> {
+    let painter = ui.painter().clone();
+    let widths: Vec<f32> = options
+        .iter()
+        .map(|o| {
+            painter
+                .layout_no_wrap((*o).to_owned(), FontId::proportional(13.0), Color32::WHITE)
+                .size()
+                .x
+                + 28.0
+        })
+        .collect();
+    let total: f32 = widths.iter().sum::<f32>() + 6.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(total, 34.0), Sense::hover());
+    painter.rect_filled(rect, CornerRadius::same(17), pal.track);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(17),
+        Stroke::new(1.0_f32, pal.card_border),
+        StrokeKind::Inside,
+    );
+
+    let mut clicked = None;
+    let mut x = rect.left() + 3.0;
+    for (idx, (label, w)) in options.iter().zip(widths.iter()).enumerate() {
+        let seg = Rect::from_min_size(pos2(x, rect.top() + 3.0), vec2(*w, rect.height() - 6.0));
+        let resp = ui.interact(seg, ui.id().with(("seg", idx, *label)), Sense::click());
+        hand_cursor(ui, &resp);
+        let is_sel = idx == selected;
+        if is_sel {
+            paint_glass(&painter, seg, 14, pal.card_hover, pal.card_border, pal);
+        } else if resp.hovered() {
+            painter.rect_filled(seg, CornerRadius::same(14), pal.hover);
+        }
+        painter.text(
+            seg.center(),
+            Align2::CENTER_CENTER,
+            *label,
+            FontId::proportional(13.0),
+            if is_sel || resp.hovered() {
+                pal.text
+            } else {
+                pal.text_secondary
+            },
+        );
+        if resp.clicked() && !is_sel {
+            clicked = Some(idx);
+        }
+        x += *w;
+    }
+    clicked
+}
+
+pub fn keycap_row(ui: &mut Ui, first: bool, keys: &str, label: &str, pal: &GlassPalette) {
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
+    let painter = ui.painter();
+    if !first {
+        painter.hline(
+            (rect.left() + 18.0)..=(rect.right() - 18.0),
+            rect.top(),
+            Stroke::new(1.0_f32, pal.divider),
+        );
+    }
+    painter.text(
+        pos2(rect.left() + 18.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(13.5),
+        pal.text,
+    );
+    let galley = painter.layout_no_wrap(keys.to_owned(), FontId::monospace(12.0), pal.text_secondary);
+    let cap = Rect::from_min_size(
+        pos2(
+            rect.right() - 18.0 - galley.size().x - 16.0,
+            rect.center().y - 12.0,
+        ),
+        vec2(galley.size().x + 16.0, 24.0),
+    );
+    painter.rect_filled(cap, CornerRadius::same(6), pal.track);
+    painter.rect_stroke(
+        cap,
+        CornerRadius::same(6),
+        Stroke::new(1.0_f32, pal.card_border),
+        StrokeKind::Inside,
+    );
+    painter.galley(
+        pos2(cap.left() + 8.0, cap.center().y - galley.size().y * 0.5),
+        galley,
+        pal.text_secondary,
+    );
 }
 
 pub fn handle_window_resize_borders(ctx: &egui::Context, screen_rect: Rect, modal_open: bool) {
@@ -556,51 +716,4 @@ pub fn handle_window_resize_borders(ctx: &egui::Context, screen_rect: Rect, moda
             break;
         }
     }
-}
-
-pub fn paint_rail_button(
-    ui: &mut Ui,
-    cat: Category,
-    active: bool,
-    badge_count: usize,
-    tooltip: &str,
-    pal: &GlassPalette,
-) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-
-    let painter = ui.painter();
-    let center = rect.center();
-    let radius = 18.0;
-
-    if active {
-        painter.circle_filled(center, radius, pal.accent_soft);
-        painter.circle_stroke(center, radius, Stroke::new(1.2, pal.accent_border));
-    } else if response.hovered() {
-        painter.circle_filled(center, radius, pal.pill_hover_bg);
-        painter.circle_stroke(center, radius, Stroke::new(1.0, pal.border_glass));
-    }
-
-    let icon_color = if active { pal.text_primary } else { pal.text_secondary };
-    paint_category_icon(painter, center, 8.0, cat, icon_color);
-
-    if badge_count > 0 && cat != Category::Overview {
-        let b_center = pos2(rect.right() - 7.0, rect.top() + 8.0);
-        painter.circle_filled(b_center, 7.5, pal.accent);
-        painter.text(
-            b_center,
-            Align2::CENTER_CENTER,
-            badge_count.to_string(),
-            FontId::proportional(9.5),
-            if pal.is_dark {
-                Color32::from_rgb(16, 18, 28)
-            } else {
-                Color32::WHITE
-            },
-        );
-    }
-
-    response.on_hover_text(tooltip)
 }

@@ -1,7 +1,7 @@
 use crate::backup::BackupStore;
 use crate::config::{AppSettings, ProfileExport, ThemeMode};
 use crate::i18n::{Language, Strings};
-use crate::system::dwm::{apply_window_backdrop, BackdropMode};
+use crate::system::dwm::apply_window_chrome;
 use crate::system::info::SystemInfo;
 use crate::tweaks::{
     apply_tweak, debloat, network, refresh_tweak_state, run_action, scan_all, ActionId, Category,
@@ -10,13 +10,13 @@ use crate::tweaks::{
 use crate::ui::theme::GlassPalette;
 use crate::ui::views::{render_confirm_modal, render_main_view, render_toast, ViewContext};
 use crate::ui::widgets::{
-    badge_pill, glass_button, handle_window_resize_borders, paint_ambient_glass, paint_brand_mark,
-    paint_rail_button, window_control_btn,
+    caption_button, handle_window_resize_borders, icon, icon_button, icon_font, nav_item,
+    paint_background, paint_glass, semibold,
 };
 use egui::{
-    load::SizedTexture, pos2, vec2, Align, Color32, ColorImage, CornerRadius, CursorIcon, Id,
-    Image, Key, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind, TextEdit,
-    TextureHandle, TextureId, TextureOptions, ViewportCommand,
+    load::SizedTexture, pos2, vec2, Align, Align2, ColorImage, CornerRadius, CursorIcon, FontId,
+    Id, Image, Key, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind, TextEdit,
+    TextureHandle, TextureId, TextureOptions, UiBuilder, ViewportCommand,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::collections::BTreeMap;
@@ -36,6 +36,14 @@ pub enum PendingCommand {
     RunAction(ActionId),
     RescanAll,
     ImportProfile(BTreeMap<String, bool>),
+}
+
+pub enum UiAction {
+    SetTheme(ThemeMode),
+    SetLanguage(Language),
+    ExportProfile,
+    ImportProfile,
+    PrepareCjkFont,
 }
 
 pub struct ToastMessage {
@@ -67,13 +75,12 @@ pub struct OverloadApp {
     sys: SystemInfo,
     states: TweakStates,
     backup: BackupStore,
-    dwm_active: bool,
-    dwm_needs_refresh: bool,
-    last_visual_key: Option<(bool, bool)>,
+    chrome_needs_refresh: bool,
+    last_dark: Option<bool>,
     cjk_loaded: bool,
     logo_dark: Option<TextureHandle>,
     logo_light: Option<TextureHandle>,
-    sidebar_open: bool,
+    settings_open: bool,
     search_query: String,
     focus_search_next: bool,
     busy: bool,
@@ -82,6 +89,19 @@ pub struct OverloadApp {
     toast: Option<ToastMessage>,
     rx: Receiver<WorkerResult>,
     tx: Sender<WorkerResult>,
+}
+
+fn category_glyph(cat: Category) -> &'static str {
+    match cat {
+        Category::Overview => icon::HOME,
+        Category::AiCopilot => icon::ROBOT,
+        Category::WindowsUpdate => icon::SYNC,
+        Category::Privacy => icon::SHIELD,
+        Category::DebloatUi => icon::APPS,
+        Category::Performance => icon::SPEED,
+        Category::Maintenance => icon::BROOM,
+        Category::Network => icon::GLOBE,
+    }
 }
 
 impl OverloadApp {
@@ -99,17 +119,8 @@ impl OverloadApp {
         };
 
         let is_dark = Self::resolve_dark(settings.theme_mode, sys.system_dark_mode);
-        let hwnd_raw = Self::extract_hwnd(cc);
-        let dwm_active = apply_window_backdrop(
-            hwnd_raw,
-            sys.build_number,
-            is_dark,
-            sys.transparency_enabled,
-            settings.backdrop_mode,
-        );
-
-        let pal = GlassPalette::build(is_dark, dwm_active);
-        pal.apply_to_egui(&cc.egui_ctx);
+        apply_window_chrome(Self::extract_hwnd(cc), sys.build_number, is_dark);
+        GlassPalette::build(is_dark).apply_to_egui(&cc.egui_ctx);
 
         let (logo_dark, logo_light) = Self::load_logo_textures(&cc.egui_ctx);
 
@@ -118,13 +129,12 @@ impl OverloadApp {
             sys,
             states: TweakStates::default(),
             backup,
-            dwm_active,
-            dwm_needs_refresh: false,
-            last_visual_key: Some((is_dark, dwm_active)),
+            chrome_needs_refresh: false,
+            last_dark: Some(is_dark),
             cjk_loaded,
             logo_dark,
             logo_light,
-            sidebar_open: true,
+            settings_open: false,
             search_query: String::new(),
             focus_search_next: false,
             busy: false,
@@ -408,6 +418,7 @@ impl OverloadApp {
         }
     }
 
+
     fn handle_hotkeys(&mut self, ctx: &egui::Context, pending: &mut Vec<PendingCommand>) {
         if self.pending_confirm.is_some() {
             if ctx.input(|i| i.key_pressed(Key::Escape)) {
@@ -419,6 +430,7 @@ impl OverloadApp {
         let typing = ctx.wants_keyboard_input();
         let mut trigger_undo = false;
         let mut toggle_theme = false;
+        let mut open_settings = false;
 
         ctx.input(|i| {
             let ctrl = i.modifiers.ctrl || i.modifiers.command;
@@ -440,6 +452,9 @@ impl OverloadApp {
             if ctrl && i.key_pressed(Key::T) {
                 toggle_theme = true;
             }
+            if ctrl && i.key_pressed(Key::Comma) {
+                open_settings = true;
+            }
             if ctrl {
                 let num_keys = [
                     Key::Num1,
@@ -454,8 +469,7 @@ impl OverloadApp {
                 for (idx, key) in num_keys.iter().enumerate() {
                     if i.key_pressed(*key) {
                         if let Some(cat) = Category::from_hotkey_index(idx) {
-                            self.settings.active_category = cat;
-                            self.settings.save();
+                            self.select_category(cat);
                         }
                     }
                 }
@@ -471,39 +485,44 @@ impl OverloadApp {
         if toggle_theme {
             self.cycle_theme();
         }
+
+        if open_settings {
+            self.open_settings();
+        }
+    }
+
+    fn open_settings(&mut self) {
+        self.settings_open = true;
+        self.search_query.clear();
+    }
+
+    fn ensure_cjk_font(&mut self, ctx: &egui::Context) {
+        if !self.cjk_loaded {
+            crate::load_windows_fonts(ctx, true);
+            self.cjk_loaded = true;
+            ctx.request_repaint();
+        }
     }
 
     fn cycle_theme(&mut self) {
-        self.settings.theme_mode = match self.settings.theme_mode {
+        let next = match self.settings.theme_mode {
             ThemeMode::Auto => ThemeMode::Dark,
             ThemeMode::Dark => ThemeMode::Light,
             ThemeMode::Light => ThemeMode::Auto,
         };
-        self.settings.save();
-        self.dwm_needs_refresh = true;
+        self.set_theme(next);
     }
 
-    fn cycle_backdrop(&mut self) {
-        self.settings.backdrop_mode = match self.settings.backdrop_mode {
-            BackdropMode::Auto => BackdropMode::Acrylic,
-            BackdropMode::Acrylic => BackdropMode::Mica,
-            BackdropMode::Mica => BackdropMode::Solid,
-            BackdropMode::Solid => BackdropMode::Auto,
-        };
+    fn set_theme(&mut self, mode: ThemeMode) {
+        self.settings.theme_mode = mode;
         self.settings.save();
-        self.dwm_needs_refresh = true;
+        self.chrome_needs_refresh = true;
     }
 
-    fn cycle_language(&mut self, ctx: &egui::Context) {
-        let all = Language::all();
-        let pos = all
-            .iter()
-            .position(|&l| l == self.settings.language)
-            .unwrap_or(0);
-        self.settings.language = all[(pos + 1) % all.len()];
-        if self.settings.language == Language::Zh && !self.cjk_loaded {
-            crate::load_windows_fonts(ctx, true);
-            self.cjk_loaded = true;
+    fn set_language(&mut self, lang: Language, ctx: &egui::Context) {
+        self.settings.language = lang;
+        if lang == Language::Zh {
+            self.ensure_cjk_font(ctx);
         }
         self.settings.save();
     }
@@ -514,13 +533,16 @@ impl OverloadApp {
             .filter(|id| self.states.active.get(id).copied().unwrap_or(false))
             .count()
     }
+
+    fn select_category(&mut self, cat: Category) {
+        self.settings.active_category = cat;
+        self.settings_open = false;
+        self.search_query.clear();
+        self.settings.save();
+    }
 }
 
 impl eframe::App for OverloadApp {
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [0.0, 0.0, 0.0, 0.0]
-    }
-
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let strings = Strings::new(self.settings.language);
 
@@ -564,65 +586,133 @@ impl eframe::App for OverloadApp {
             }
         }
 
-        if self.dwm_needs_refresh {
-            self.dwm_needs_refresh = false;
+        if self.chrome_needs_refresh {
+            self.chrome_needs_refresh = false;
             self.sys.refresh_dynamic();
             let dark_now = Self::resolve_dark(self.settings.theme_mode, self.sys.system_dark_mode);
-            let hwnd = Self::extract_hwnd(frame);
-            self.dwm_active = apply_window_backdrop(
-                hwnd,
-                self.sys.build_number,
-                dark_now,
-                self.sys.transparency_enabled,
-                self.settings.backdrop_mode,
-            );
+            apply_window_chrome(Self::extract_hwnd(frame), self.sys.build_number, dark_now);
         }
 
         let is_dark = Self::resolve_dark(self.settings.theme_mode, self.sys.system_dark_mode);
-        let pal = GlassPalette::build(is_dark, self.dwm_active);
-        let visual_key = (is_dark, self.dwm_active);
-        if self.last_visual_key != Some(visual_key) {
+        let pal = GlassPalette::build(is_dark);
+        if self.last_dark != Some(is_dark) {
             pal.apply_to_egui(ctx);
-            self.last_visual_key = Some(visual_key);
+            self.last_dark = Some(is_dark);
         }
 
         let strings = Strings::new(self.settings.language);
         let mut pending: Vec<PendingCommand> = Vec::new();
+        let mut ui_actions: Vec<UiAction> = Vec::new();
         self.handle_hotkeys(ctx, &mut pending);
 
         let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        let outer_radius: u8 = if is_maximized { 0 } else { 18 };
         let screen_rect = ctx.screen_rect();
+        let search_id = Id::new("global_search_input");
 
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(Color32::TRANSPARENT)
-                    .inner_margin(Margin::same(0)),
-            )
+            .frame(egui::Frame::new().inner_margin(Margin::ZERO))
             .show(ctx, |ui| {
-                let full_rect = ui.max_rect();
-                ui.painter()
-                    .rect_filled(full_rect, CornerRadius::same(outer_radius), pal.shell_bg);
-                ui.painter().rect_stroke(
-                    full_rect,
-                    CornerRadius::same(outer_radius),
-                    Stroke::new(1.0, pal.border_outer),
-                    StrokeKind::Inside,
-                );
+                let full = ui.max_rect();
+                let painter = ui.painter().clone();
+                paint_background(&painter, full, &pal);
+                if !self.sys.is_windows_11 && !is_maximized {
+                    painter.rect_stroke(
+                        full,
+                        CornerRadius::ZERO,
+                        Stroke::new(1.0_f32, pal.surface_border),
+                        StrokeKind::Inside,
+                    );
+                }
 
-                let topbar_h = 44.0;
-                let topbar_rect =
-                    Rect::from_min_size(full_rect.min, vec2(full_rect.width(), topbar_h));
+                let title_h = 44.0;
+                let caption_w = 46.0;
+                let title_rect = Rect::from_min_size(full.min, vec2(full.width(), title_h));
+                let cy = title_rect.center().y;
+                let caption_left = full.right() - caption_w * 3.0;
+
+                let mut x = full.left() + 16.0;
+                if let Some(logo_id) = self.active_logo_id(is_dark) {
+                    Image::from_texture(SizedTexture::new(logo_id, vec2(18.0, 18.0))).paint_at(
+                        ui,
+                        Rect::from_center_size(pos2(x + 9.0, cy), vec2(18.0, 18.0)),
+                    );
+                    x += 28.0;
+                }
+                let name_rect = painter.text(
+                    pos2(x, cy),
+                    Align2::LEFT_CENTER,
+                    "Overload Optimizer",
+                    FontId::proportional(12.5),
+                    pal.text_secondary,
+                );
+                let left_end = name_rect.right();
+
+                let mut cap_ui = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(Rect::from_min_max(
+                            pos2(caption_left, title_rect.top()),
+                            title_rect.right_bottom(),
+                        ))
+                        .layout(Layout::left_to_right(Align::Min)),
+                );
+                cap_ui.spacing_mut().item_spacing.x = 0.0;
+                let cap_size = vec2(caption_w, title_h);
+                if caption_button(&mut cap_ui, icon::MINIMIZE, cap_size, false, &pal).clicked() {
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                }
+                let max_glyph = if is_maximized {
+                    icon::RESTORE
+                } else {
+                    icon::MAXIMIZE
+                };
+                if caption_button(&mut cap_ui, max_glyph, cap_size, false, &pal).clicked() {
+                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
+                }
+                if caption_button(&mut cap_ui, icon::CLOSE, cap_size, true, &pal).clicked() {
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+
+                let mut tools_ui = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(Rect::from_min_max(
+                            pos2(left_end + 12.0, title_rect.top()),
+                            pos2(caption_left - 6.0, title_rect.bottom()),
+                        ))
+                        .layout(Layout::right_to_left(Align::Center)),
+                );
+                tools_ui.spacing_mut().item_spacing.x = 4.0;
+                if icon_button(&mut tools_ui, icon::REFRESH, !self.busy, &pal)
+                    .on_hover_text(format!("{} (F5)", strings.btn_rescan()))
+                    .clicked()
+                {
+                    pending.push(PendingCommand::RescanAll);
+                }
+                let can_undo = !self.busy && !self.undo_stack.is_empty();
+                if icon_button(&mut tools_ui, icon::UNDO, can_undo, &pal)
+                    .on_hover_text(format!("{} (Ctrl+Z)", strings.btn_undo()))
+                    .clicked()
+                {
+                    if let Some((id, prev)) = self.undo_stack.pop() {
+                        pending.push(PendingCommand::UndoTweak(id, prev));
+                    }
+                }
+                if self.busy {
+                    tools_ui.add_space(6.0);
+                    tools_ui.label(
+                        RichText::new(strings.working_label())
+                            .size(12.0)
+                            .color(pal.text_muted),
+                    );
+                    tools_ui.add(egui::Spinner::new().size(14.0).color(pal.text_secondary));
+                }
+                let tools_left = tools_ui.min_rect().left();
+
                 let drag_rect = Rect::from_min_max(
-                    pos2(topbar_rect.left() + 8.0, topbar_rect.top() + 5.0),
-                    pos2(topbar_rect.right() - 134.0, topbar_rect.bottom()),
+                    title_rect.min,
+                    pos2(tools_left.max(title_rect.left()), title_rect.bottom()),
                 );
-                let drag_resp = ui.interact(
-                    drag_rect,
-                    Id::new("titlebar_drag"),
-                    Sense::click_and_drag(),
-                );
+                let drag_resp =
+                    ui.interact(drag_rect, Id::new("titlebar_drag"), Sense::click_and_drag());
                 if drag_resp.drag_started_by(egui::PointerButton::Primary) {
                     ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                 }
@@ -630,376 +720,301 @@ impl eframe::App for OverloadApp {
                     ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
                 }
 
-                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(topbar_rect), |ui| {
-                    egui::Frame::new()
-                        .inner_margin(Margin::symmetric(14, 8))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                if let Some(logo_id) = self.active_logo_id(is_dark) {
-                                    ui.add(Image::from_texture(SizedTexture::new(
-                                        logo_id,
-                                        vec2(22.0, 22.0),
-                                    )));
-                                } else {
-                                    let (mark_r, _) =
-                                        ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-                                    paint_brand_mark(ui.painter(), mark_r.center(), 9.0, &pal);
-                                }
-                                ui.add_space(4.0);
-                                ui.label(
-                                    RichText::new("Overload Optimizer")
-                                        .size(13.5)
-                                        .strong()
-                                        .color(pal.text_primary),
-                                );
-                                ui.add_space(8.0);
-                                if self.sys.is_admin {
-                                    badge_pill(
-                                        ui,
-                                        strings.admin_badge_ok(),
-                                        pal.safe_fg,
-                                        pal.safe_bg,
-                                    );
-                                } else {
-                                    badge_pill(
-                                        ui,
-                                        strings.admin_badge_warn(),
-                                        pal.danger_fg,
-                                        pal.danger_bg,
-                                    );
-                                }
-
-                                if self.busy {
-                                    ui.add_space(8.0);
-                                    badge_pill(
-                                        ui,
-                                        strings.working_label(),
-                                        pal.accent,
-                                        pal.accent_soft,
-                                    );
-                                }
-
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if window_control_btn(ui, 2, &pal).clicked() {
-                                        ctx.send_viewport_cmd(ViewportCommand::Close);
-                                    }
-                                    if window_control_btn(ui, 1, &pal).clicked() {
-                                        ctx.send_viewport_cmd(ViewportCommand::Maximized(
-                                            !is_maximized,
-                                        ));
-                                    }
-                                    if window_control_btn(ui, 0, &pal).clicked() {
-                                        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
-                                    }
-                                });
-                            });
-                        });
-                });
-
-                let body_rect = Rect::from_min_max(
-                    pos2(full_rect.left() + 8.0, full_rect.top() + topbar_h),
-                    pos2(full_rect.right() - 8.0, full_rect.bottom() - 8.0),
-                );
-
-                let rail_w = 54.0;
-                let sidebar_w = if self.sidebar_open { 222.0 } else { 0.0 };
-                let gap = 8.0;
-
-                let rail_rect = Rect::from_min_size(body_rect.min, vec2(rail_w, body_rect.height()));
-                ui.painter()
-                    .rect_filled(rail_rect, CornerRadius::same(14), pal.rail_bg);
-                ui.painter().rect_stroke(
-                    rail_rect,
-                    CornerRadius::same(14),
-                    Stroke::new(1.0, pal.border_glass),
-                    StrokeKind::Inside,
-                );
-
-                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rail_rect), |ui| {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(8.0);
-                        for &cat in Category::all() {
-                            let active = self.settings.active_category == cat;
-                            let count = self.active_count_for_category(cat);
-                            if paint_rail_button(
-                                ui,
-                                cat,
-                                active,
-                                count,
-                                strings.category_name(cat),
-                                &pal,
+                let avail_left = left_end + 16.0;
+                let avail_right = tools_left - 16.0;
+                let search_w = (avail_right - avail_left).min(380.0).max(0.0);
+                if search_w >= 120.0 {
+                    let sx = (full.center().x - search_w * 0.5)
+                        .clamp(avail_left, (avail_right - search_w).max(avail_left));
+                    let search_rect =
+                        Rect::from_min_size(pos2(sx, cy - 16.0), vec2(search_w, 32.0));
+                    let pill_resp =
+                        ui.interact(search_rect, Id::new("search_pill"), Sense::click_and_drag());
+                    if pill_resp.clicked() {
+                        ctx.memory_mut(|m| m.request_focus(search_id));
+                    }
+                    if pill_resp.hovered() {
+                        ctx.set_cursor_icon(CursorIcon::Text);
+                    }
+                    let focused = ctx.memory(|m| m.has_focus(search_id));
+                    let hovered = ui.rect_contains_pointer(search_rect);
+                    let fill = if focused || hovered {
+                        pal.card_hover
+                    } else {
+                        pal.card
+                    };
+                    paint_glass(&painter, search_rect, 16, fill, pal.card_border, &pal);
+                    painter.text(
+                        pos2(search_rect.left() + 20.0, cy),
+                        Align2::CENTER_CENTER,
+                        icon::SEARCH,
+                        icon_font(13.0),
+                        pal.text_muted,
+                    );
+                    let has_query = !self.search_query.is_empty();
+                    let clear_w = if has_query { 30.0 } else { 0.0 };
+                    let edit_rect = Rect::from_min_max(
+                        pos2(search_rect.left() + 36.0, search_rect.top()),
+                        pos2(search_rect.right() - 14.0 - clear_w, search_rect.bottom()),
+                    );
+                    let mut edit_ui = ui.new_child(
+                        UiBuilder::new()
+                            .max_rect(edit_rect)
+                            .layout(Layout::left_to_right(Align::Center)),
+                    );
+                    let resp = edit_ui.add(
+                        TextEdit::singleline(&mut self.search_query)
+                            .id(search_id)
+                            .frame(false)
+                            .margin(Margin::ZERO)
+                            .font(FontId::proportional(13.0))
+                            .text_color(pal.text)
+                            .hint_text(
+                                RichText::new(strings.search_placeholder()).color(pal.text_muted),
                             )
-                            .clicked()
-                            {
-                                self.settings.active_category = cat;
-                                self.search_query.clear();
-                                self.settings.save();
-                            }
-                            ui.add_space(4.0);
+                            .desired_width(edit_rect.width()),
+                    );
+                    if self.focus_search_next {
+                        resp.request_focus();
+                        self.focus_search_next = false;
+                    }
+                    if has_query {
+                        let clear_rect = Rect::from_center_size(
+                            pos2(search_rect.right() - 22.0, cy),
+                            vec2(24.0, 24.0),
+                        );
+                        let clear_resp =
+                            ui.interact(clear_rect, Id::new("search_clear"), Sense::click());
+                        if clear_resp.hovered() {
+                            ctx.set_cursor_icon(CursorIcon::PointingHand);
+                            painter.rect_filled(clear_rect, CornerRadius::same(12), pal.hover);
                         }
-
-                        ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
-                            ui.add_space(8.0);
-                            let toggle_label = if self.sidebar_open { "<" } else { ">" };
-                            let (btn_r, resp) =
-                                ui.allocate_exact_size(vec2(34.0, 28.0), Sense::click());
-                            if resp.hovered() {
-                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            }
-                            ui.painter().rect_filled(
-                                btn_r,
-                                CornerRadius::same(10),
-                                if resp.hovered() {
-                                    pal.pill_hover_bg
-                                } else {
-                                    pal.pill_bg
-                                },
-                            );
-                            ui.painter().text(
-                                btn_r.center(),
-                                egui::Align2::CENTER_CENTER,
-                                toggle_label,
-                                egui::FontId::proportional(13.0),
-                                pal.text_secondary,
-                            );
-                            if resp.clicked() {
-                                self.sidebar_open = !self.sidebar_open;
-                            }
-                        });
-                    });
-                });
-
-                let mut content_left = rail_rect.right() + gap;
-
-                if self.sidebar_open {
-                    let sidebar_rect = Rect::from_min_size(
-                        pos2(content_left, body_rect.top()),
-                        vec2(sidebar_w, body_rect.height()),
-                    );
-                    ui.painter()
-                        .rect_filled(sidebar_rect, CornerRadius::same(14), pal.sidebar_bg);
-                    ui.painter().rect_stroke(
-                        sidebar_rect,
-                        CornerRadius::same(14),
-                        Stroke::new(1.0, pal.border_glass),
-                        StrokeKind::Inside,
-                    );
-
-                    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(sidebar_rect), |ui| {
-                        egui::Frame::new()
-                            .inner_margin(Margin::same(11))
-                            .show(ui, |ui| {
-                                let footer_h = 136.0;
-                                let avail_h = ui.available_height();
-                                let nav_h = (avail_h - footer_h).max(120.0);
-
-                                let search_id = Id::new("global_search_input");
-                                let edit = TextEdit::singleline(&mut self.search_query)
-                                    .id(search_id)
-                                    .hint_text(strings.search_placeholder())
-                                    .desired_width(f32::INFINITY)
-                                    .margin(Margin::symmetric(10, 6));
-                                let resp = ui.add(edit);
-                                if self.focus_search_next {
-                                    resp.request_focus();
-                                    self.focus_search_next = false;
-                                }
-
-                                ui.add_space(6.0);
-
-                                egui::ScrollArea::vertical()
-                                    .id_salt("sidebar_nav_scroll")
-                                    .max_height((nav_h - 38.0).max(80.0))
-                                    .auto_shrink([false, false])
-                                    .show(ui, |ui| {
-                                        let system_cats = [
-                                            Category::Overview,
-                                            Category::AiCopilot,
-                                            Category::WindowsUpdate,
-                                            Category::Privacy,
-                                        ];
-                                        let tuning_cats = [
-                                            Category::DebloatUi,
-                                            Category::Performance,
-                                            Category::Maintenance,
-                                            Category::Network,
-                                        ];
-
-                                        ui.label(
-                                            RichText::new(strings.group_system())
-                                                .size(10.5)
-                                                .strong()
-                                                .color(pal.text_muted),
-                                        );
-                                        ui.add_space(3.0);
-                                        for cat in system_cats {
-                                            self.render_sidebar_item(ui, cat, &strings, &pal);
-                                        }
-
-                                        ui.add_space(8.0);
-                                        ui.label(
-                                            RichText::new(strings.group_tuning())
-                                                .size(10.5)
-                                                .strong()
-                                                .color(pal.text_muted),
-                                        );
-                                        ui.add_space(3.0);
-                                        for cat in tuning_cats {
-                                            self.render_sidebar_item(ui, cat, &strings, &pal);
-                                        }
-                                    });
-
-                                ui.add_space(6.0);
-                                ui.separator();
-                                ui.add_space(4.0);
-
-                                ui.horizontal(|ui| {
-                                    if glass_button(
-                                        ui,
-                                        strings.theme_label(self.settings.theme_mode),
-                                        false,
-                                        &pal,
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
-                                        self.cycle_theme();
-                                    }
-                                });
-                                ui.horizontal(|ui| {
-                                    if glass_button(
-                                        ui,
-                                        strings.glass_label(self.settings.backdrop_mode),
-                                        false,
-                                        &pal,
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
-                                        self.cycle_backdrop();
-                                    }
-                                    if glass_button(
-                                        ui,
-                                        self.settings.language.short_code(),
-                                        false,
-                                        &pal,
-                                        true,
-                                    )
-                                    .on_hover_text(self.settings.language.native_name())
-                                    .clicked()
-                                    {
-                                        self.cycle_language(ctx);
-                                    }
-                                });
-                                ui.horizontal(|ui| {
-                                    if glass_button(
-                                        ui,
-                                        strings.btn_export(),
-                                        false,
-                                        &pal,
-                                        !self.busy,
-                                    )
-                                    .clicked()
-                                    {
-                                        self.export_profile(&strings);
-                                    }
-                                    if glass_button(
-                                        ui,
-                                        strings.btn_import(),
-                                        false,
-                                        &pal,
-                                        !self.busy,
-                                    )
-                                    .clicked()
-                                    {
-                                        self.import_profile(ctx);
-                                    }
-                                });
-                            });
-                    });
-
-                    content_left = sidebar_rect.right() + gap;
+                        painter.text(
+                            clear_rect.center(),
+                            Align2::CENTER_CENTER,
+                            icon::CLOSE,
+                            icon_font(9.0),
+                            pal.text_secondary,
+                        );
+                        if clear_resp.clicked() {
+                            self.search_query.clear();
+                        }
+                    }
+                } else {
+                    self.focus_search_next = false;
                 }
 
-                let canvas_rect =
-                    Rect::from_min_max(pos2(content_left, body_rect.top()), body_rect.max);
-                paint_ambient_glass(ui.painter(), canvas_rect, 16, &pal);
+                let compact = full.width() < 900.0;
+                let nav_w = if compact { 64.0 } else { 236.0 };
+                let body_top = title_rect.bottom();
+                let nav_rect = Rect::from_min_max(
+                    pos2(full.left() + 10.0, body_top + 4.0),
+                    pos2(full.left() + nav_w - 10.0, full.bottom() - 10.0),
+                );
+                let searching = !self.search_query.trim().is_empty();
 
-                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(canvas_rect), |ui| {
-                    egui::Frame::new()
-                        .inner_margin(Margin::symmetric(22, 18))
-                        .show(ui, |ui| {
-                            egui::ScrollArea::vertical()
-                                .id_salt("main_canvas_scroll")
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    let mut vc = ViewContext {
-                                        strings: &strings,
-                                        pal: &pal,
-                                        sys: &self.sys,
-                                        states: &self.states,
-                                        backup: &self.backup,
-                                        logo: self.active_logo_id(is_dark),
-                                        busy: self.busy,
-                                        search_query: &self.search_query,
-                                        commands: &mut pending,
-                                    };
-                                    render_main_view(ui, self.settings.active_category, &mut vc);
+                let mut nav_ui = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(nav_rect)
+                        .layout(Layout::top_down(Align::Min)),
+                );
+                nav_ui.spacing_mut().item_spacing.y = 2.0;
+                let groups = [
+                    (
+                        strings.group_system(),
+                        [
+                            Category::Overview,
+                            Category::AiCopilot,
+                            Category::WindowsUpdate,
+                            Category::Privacy,
+                        ],
+                    ),
+                    (
+                        strings.group_tuning(),
+                        [
+                            Category::DebloatUi,
+                            Category::Performance,
+                            Category::Maintenance,
+                            Category::Network,
+                        ],
+                    ),
+                ];
+                let mut clicked_cat: Option<Category> = None;
+                for (gi, (label, cats)) in groups.iter().enumerate() {
+                    if compact {
+                        if gi > 0 {
+                            nav_ui.add_space(6.0);
+                            let (r, _) = nav_ui.allocate_exact_size(
+                                vec2(nav_ui.available_width(), 9.0),
+                                Sense::hover(),
+                            );
+                            nav_ui.painter().hline(
+                                (r.left() + 10.0)..=(r.right() - 10.0),
+                                r.center().y,
+                                Stroke::new(1.0_f32, pal.divider),
+                            );
+                            nav_ui.add_space(6.0);
+                        }
+                    } else {
+                        if gi > 0 {
+                            nav_ui.add_space(12.0);
+                        }
+                        let (r, _) = nav_ui.allocate_exact_size(
+                            vec2(nav_ui.available_width(), 24.0),
+                            Sense::hover(),
+                        );
+                        nav_ui.painter().text(
+                            pos2(r.left() + 12.0, r.center().y),
+                            Align2::LEFT_CENTER,
+                            *label,
+                            semibold(11.0),
+                            pal.text_muted,
+                        );
+                    }
+                    for cat in cats {
+                        let name = strings.category_name(*cat);
+                        let selected = !self.settings_open
+                            && !searching
+                            && self.settings.active_category == *cat;
+                        let count = if *cat == Category::Overview {
+                            0
+                        } else {
+                            self.active_count_for_category(*cat)
+                        };
+                        let resp = nav_item(
+                            &mut nav_ui,
+                            category_glyph(*cat),
+                            if compact { None } else { Some(name) },
+                            count,
+                            selected,
+                            &pal,
+                        );
+                        let resp = if compact {
+                            resp.on_hover_text(name)
+                        } else {
+                            resp
+                        };
+                        if resp.clicked() {
+                            clicked_cat = Some(*cat);
+                        }
+                    }
+                }
+                if let Some(cat) = clicked_cat {
+                    self.select_category(cat);
+                }
 
-                                    ui.add_space(20.0);
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(strings.hotkeys_hint())
-                                                .size(11.0)
-                                                .color(pal.text_muted),
-                                        );
-                                        ui.with_layout(
-                                            Layout::right_to_left(Align::Center),
-                                            |ui| {
-                                                if glass_button(
-                                                    ui,
-                                                    strings.btn_rescan(),
-                                                    false,
-                                                    &pal,
-                                                    !self.busy,
-                                                )
-                                                .clicked()
-                                                {
-                                                    pending.push(PendingCommand::RescanAll);
-                                                }
-                                                if !self.undo_stack.is_empty() {
-                                                    if glass_button(
-                                                        ui,
-                                                        strings.btn_undo(),
-                                                        false,
-                                                        &pal,
-                                                        !self.busy,
-                                                    )
-                                                    .clicked()
-                                                    {
-                                                        if let Some((id, prev)) =
-                                                            self.undo_stack.pop()
-                                                        {
-                                                            pending.push(
-                                                                PendingCommand::UndoTweak(id, prev),
-                                                            );
-                                                        }
-                                                    }
-                                                }
-                                            },
-                                        );
-                                    });
-                                });
+                let settings_rect = Rect::from_min_max(
+                    pos2(nav_rect.left(), nav_rect.bottom() - 38.0),
+                    nav_rect.right_bottom(),
+                );
+                let mut settings_ui = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(settings_rect)
+                        .layout(Layout::top_down(Align::Min)),
+                );
+                let settings_name = strings.settings_title();
+                let resp = nav_item(
+                    &mut settings_ui,
+                    icon::SETTINGS,
+                    if compact { None } else { Some(settings_name) },
+                    0,
+                    self.settings_open && !searching,
+                    &pal,
+                );
+                let resp = if compact {
+                    resp.on_hover_text(settings_name)
+                } else {
+                    resp
+                };
+                if resp.clicked() {
+                    self.open_settings();
+                }
+
+                let surface = Rect::from_min_max(
+                    pos2(full.left() + nav_w, body_top),
+                    pos2(full.right() - 10.0, full.bottom() - 10.0),
+                );
+                paint_glass(&painter, surface, 16, pal.surface, pal.surface_border, &pal);
+
+                let page_key = if !self.search_query.trim().is_empty() {
+                    100usize
+                } else if self.settings_open {
+                    99usize
+                } else {
+                    self.settings.active_category as usize
+                };
+                let mut surface_ui = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(surface.shrink(1.0))
+                        .layout(Layout::top_down(Align::Min)),
+                );
+                egui::ScrollArea::vertical()
+                    .id_salt(("main_canvas_scroll", page_key))
+                    .auto_shrink([false, false])
+                    .show(&mut surface_ui, |ui| {
+                        let avail = ui.available_width();
+                        let col_w = (avail - 64.0).clamp(280.0, 860.0);
+                        let margin = ((avail - col_w) * 0.5).max(0.0);
+                        ui.add_space(28.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space((margin - ui.spacing().item_spacing.x).max(0.0));
+                            ui.vertical(|ui| {
+                                ui.set_width(col_w);
+                                if !self.sys.is_admin {
+                                    let w = ui.available_width();
+                                    let (r, _) =
+                                        ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
+                                    ui.painter().rect_filled(
+                                        r,
+                                        CornerRadius::same(12),
+                                        pal.danger.gamma_multiply(0.12),
+                                    );
+                                    ui.painter().text(
+                                        pos2(r.left() + 24.0, r.center().y),
+                                        Align2::CENTER_CENTER,
+                                        icon::WARNING,
+                                        icon_font(14.0),
+                                        pal.danger,
+                                    );
+                                    ui.painter().text(
+                                        pos2(r.left() + 42.0, r.center().y),
+                                        Align2::LEFT_CENTER,
+                                        strings.admin_badge_warn(),
+                                        FontId::proportional(13.0),
+                                        pal.danger,
+                                    );
+                                    ui.add_space(18.0);
+                                }
+                                let mut vc = ViewContext {
+                                    strings: &strings,
+                                    pal: &pal,
+                                    sys: &self.sys,
+                                    states: &self.states,
+                                    backup: &self.backup,
+                                    logo: self.active_logo_id(is_dark),
+                                    busy: self.busy,
+                                    search_query: &self.search_query,
+                                    theme_mode: self.settings.theme_mode,
+                                    language: self.settings.language,
+                                    commands: &mut pending,
+                                    ui_actions: &mut ui_actions,
+                                };
+                                render_main_view(
+                                    ui,
+                                    self.settings.active_category,
+                                    self.settings_open,
+                                    &mut vc,
+                                );
+                            });
                         });
-                });
+                        ui.add_space(28.0);
+                    });
             });
 
         handle_window_resize_borders(ctx, screen_rect, self.pending_confirm.is_some());
 
         if let Some(tweak_id) = self.pending_confirm {
-            if let Some(confirmed) =
-                render_confirm_modal(ctx, tweak_id, &strings, &pal, outer_radius)
-            {
+            if let Some(confirmed) = render_confirm_modal(ctx, tweak_id, &strings, &pal) {
                 self.pending_confirm = None;
                 if confirmed {
                     pending.push(PendingCommand::ToggleTweak(tweak_id, true));
@@ -1011,78 +1026,18 @@ impl eframe::App for OverloadApp {
             render_toast(ctx, toast, &pal);
         }
 
+        for action in ui_actions {
+            match action {
+                UiAction::SetTheme(mode) => self.set_theme(mode),
+                UiAction::SetLanguage(lang) => self.set_language(lang, ctx),
+                UiAction::ExportProfile => self.export_profile(&strings),
+                UiAction::ImportProfile => self.import_profile(ctx),
+                UiAction::PrepareCjkFont => self.ensure_cjk_font(ctx),
+            }
+        }
+
         for cmd in pending {
             self.dispatch_command(cmd, ctx);
-        }
-    }
-}
-
-impl OverloadApp {
-    fn render_sidebar_item(
-        &mut self,
-        ui: &mut egui::Ui,
-        cat: Category,
-        strings: &Strings,
-        pal: &GlassPalette,
-    ) {
-        let active = self.settings.active_category == cat && self.search_query.trim().is_empty();
-        let w = ui.available_width();
-        let (rect, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-
-        let fill = if active {
-            pal.accent_soft
-        } else if resp.hovered() {
-            pal.pill_hover_bg
-        } else {
-            Color32::TRANSPARENT
-        };
-        let border = if active {
-            pal.accent_border
-        } else {
-            Color32::TRANSPARENT
-        };
-
-        ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
-        if active {
-            ui.painter().rect_stroke(
-                rect,
-                CornerRadius::same(10),
-                Stroke::new(1.0, border),
-                StrokeKind::Inside,
-            );
-        }
-
-        let text_color = if active {
-            pal.text_primary
-        } else {
-            pal.text_secondary
-        };
-        ui.painter().text(
-            pos2(rect.left() + 12.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            strings.category_name(cat),
-            egui::FontId::proportional(12.8),
-            text_color,
-        );
-
-        let count = self.active_count_for_category(cat);
-        if count > 0 && cat != Category::Overview {
-            ui.painter().text(
-                pos2(rect.right() - 10.0, rect.center().y),
-                egui::Align2::RIGHT_CENTER,
-                count.to_string(),
-                egui::FontId::proportional(11.0),
-                pal.accent,
-            );
-        }
-
-        if resp.clicked() {
-            self.settings.active_category = cat;
-            self.search_query.clear();
-            self.settings.save();
         }
     }
 }

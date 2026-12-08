@@ -1,5 +1,4 @@
 use crate::i18n::Language;
-use crate::system::dwm::BackdropMode;
 use crate::tweaks::Category;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -23,7 +22,6 @@ impl Default for ThemeMode {
 pub struct AppSettings {
     pub language: Language,
     pub theme_mode: ThemeMode,
-    pub backdrop_mode: BackdropMode,
     pub active_category: Category,
 }
 
@@ -32,7 +30,6 @@ impl Default for AppSettings {
         Self {
             language: Language::PtBr,
             theme_mode: ThemeMode::Auto,
-            backdrop_mode: BackdropMode::Auto,
             active_category: Category::Overview,
         }
     }

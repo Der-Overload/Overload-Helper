@@ -14,7 +14,6 @@ pub struct SystemInfo {
     pub used_ram_percent: u32,
     pub is_admin: bool,
     pub system_dark_mode: bool,
-    pub transparency_enabled: bool,
 }
 
 impl Default for SystemInfo {
@@ -72,7 +71,7 @@ impl SystemInfo {
 
         let (total_ram_gb, used_ram_percent) = detect_memory();
         let is_admin = detect_is_admin();
-        let (system_dark_mode, transparency_enabled) = detect_personalization();
+        let system_dark_mode = detect_personalization();
 
         Self {
             os_name,
@@ -85,7 +84,6 @@ impl SystemInfo {
             used_ram_percent,
             is_admin,
             system_dark_mode,
-            transparency_enabled,
         }
     }
 
@@ -93,28 +91,19 @@ impl SystemInfo {
         let (total_ram_gb, used_ram_percent) = detect_memory();
         self.total_ram_gb = total_ram_gb;
         self.used_ram_percent = used_ram_percent;
-        let (dark, transp) = detect_personalization();
-        self.system_dark_mode = dark;
-        self.transparency_enabled = transp;
+        self.system_dark_mode = detect_personalization();
     }
 }
 
-fn detect_personalization() -> (bool, bool) {
+fn detect_personalization() -> bool {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let key = hkcu
         .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize")
         .ok();
-    let dark = key
-        .as_ref()
+    key.as_ref()
         .and_then(|k| k.get_value::<u32, _>("AppsUseLightTheme").ok())
         .map(|v| v == 0)
-        .unwrap_or(true);
-    let transparency = key
-        .as_ref()
-        .and_then(|k| k.get_value::<u32, _>("EnableTransparency").ok())
-        .map(|v| v != 0)
-        .unwrap_or(true);
-    (dark, transparency)
+        .unwrap_or(true)
 }
 
 #[cfg(target_os = "windows")]

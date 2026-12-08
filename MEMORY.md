@@ -20,3 +20,13 @@
 9. Undo (`Ctrl+Z`) must dispatch a dedicated `UndoTweak` command that does not push back onto `undo_stack`, preventing infinite ping-pong.
 10. Load CJK font (`msyh.ttc`) lazily only when `Language::Zh` is active to keep idle RAM minimal on low-end PCs, and prioritize `segoeui.ttf` (Regular) over `seguisb.ttf` (Semibold).
 11. The remote GitHub repo `Der-Overload/Overload-Helper` uses `object-format=sha256`; always initialize/keep the local repo in SHA-256 format.
+
+## Design Mistakes (user rejected v1 UI as "horrível e bugado")
+1. Never use real OS transparency (`with_transparent(true)` + `DwmExtendFrameIntoClientArea(-1)` + Mica/Acrylic) with eframe/glow: the window rendered see-through and unblurred. Glass must be painted by the app on an opaque window.
+2. Never paint decorative background blobs/circles ("bolas no fundo"). User wants extremely minimalist liquid glass: flat calm background, translucent panels, thin specular rim, nothing decorative.
+3. Never duplicate navigation (icon rail + text list with the same categories). One sidebar only; settings (theme, language, export/import, backups, shortcuts) live in a Settings page, never crammed in a footer.
+4. Never use a generic blue/purple palette. Product palette is monochrome graphite/white with the logo red `#FF233C` only on what matters (toggle on, active item indicator, primary button).
+5. `egui::Visuals::window_fill` must be opaque, otherwise tooltips, combo popups and menus render transparent.
+6. `RichText::strong()` only changes color; real weight needs a separate Semibold font family (`seguisb.ttf`), and every named `FontFamily` must always be bound (fallback to regular) or egui panics.
+7. `Color32::from_rgba_unmultiplied` / `from_white_alpha` premultiply in linear space, so low-alpha white overlays come out far too bright (alpha 7 looks like ~46) and the glass turns gray. Translucent white overlays must use `Color32::from_rgba_premultiplied(a, a, a, a)`.
+8. Window-to-front for screenshots: `SetForegroundWindow` alone is refused; use `AttachThreadInput` with the foreground thread first, and abort the capture if the app is not foreground.
