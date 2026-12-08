@@ -1,6 +1,7 @@
 fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() == "windows" {
         let mut res = winresource::WindowsResource::new();
+        res.set_icon("assets/icon.ico");
         res.set("ProductName", "Overload Optimizer");
         res.set("FileDescription", "Overload Optimizer - Windows 10 & 11 Helper");
         res.set("LegalCopyright", "Overload");

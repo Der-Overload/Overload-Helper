@@ -12,6 +12,18 @@ use app::OverloadApp;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+const WINDOW_ICON_PNG: &[u8] = include_bytes!("../assets/icon_window.png");
+
+fn load_window_icon() -> Option<egui::IconData> {
+    let img = image::load_from_memory(WINDOW_ICON_PNG).ok()?.to_rgba8();
+    let (width, height) = img.dimensions();
+    Some(egui::IconData {
+        rgba: img.into_raw(),
+        width,
+        height,
+    })
+}
+
 pub fn load_windows_fonts(ctx: &egui::Context, include_cjk: bool) {
     let mut fonts = egui::FontDefinitions::default();
     let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
@@ -57,14 +69,20 @@ pub fn load_windows_fonts(ctx: &egui::Context, include_cjk: bool) {
 }
 
 fn main() -> eframe::Result {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Overload Optimizer")
+        .with_inner_size([1080.0, 680.0])
+        .with_min_inner_size([840.0, 540.0])
+        .with_decorations(false)
+        .with_transparent(true);
+
+    if let Some(icon) = load_window_icon() {
+        viewport = viewport.with_icon(Arc::new(icon));
+    }
+
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Overload Optimizer")
-            .with_inner_size([1080.0, 680.0])
-            .with_min_inner_size([840.0, 540.0])
-            .with_decorations(false)
-            .with_transparent(true),
+        viewport,
         ..Default::default()
     };
 

@@ -14,14 +14,17 @@ use crate::ui::widgets::{
     paint_rail_button, window_control_btn,
 };
 use egui::{
-    pos2, vec2, Align, Color32, CornerRadius, CursorIcon, Id, Key, Layout, Margin, Rect, RichText,
-    Sense, Stroke, StrokeKind, TextEdit, ViewportCommand,
+    load::SizedTexture, pos2, vec2, Align, Color32, ColorImage, CornerRadius, CursorIcon, Id,
+    Image, Key, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind, TextEdit,
+    TextureHandle, TextureId, TextureOptions, ViewportCommand,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::collections::BTreeMap;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
+
+const APP_LOGO_PNG: &[u8] = include_bytes!("../assets/logo.png");
 
 pub enum PendingCommand {
     ToggleTweak(TweakId, bool),
@@ -68,6 +71,8 @@ pub struct OverloadApp {
     dwm_needs_refresh: bool,
     last_visual_key: Option<(bool, bool)>,
     cjk_loaded: bool,
+    logo_dark: Option<TextureHandle>,
+    logo_light: Option<TextureHandle>,
     sidebar_open: bool,
     search_query: String,
     focus_search_next: bool,
@@ -106,6 +111,8 @@ impl OverloadApp {
         let pal = GlassPalette::build(is_dark, dwm_active);
         pal.apply_to_egui(&cc.egui_ctx);
 
+        let (logo_dark, logo_light) = Self::load_logo_textures(&cc.egui_ctx);
+
         let mut app = Self {
             settings,
             sys,
@@ -115,6 +122,8 @@ impl OverloadApp {
             dwm_needs_refresh: false,
             last_visual_key: Some((is_dark, dwm_active)),
             cjk_loaded,
+            logo_dark,
+            logo_light,
             sidebar_open: true,
             search_query: String::new(),
             focus_search_next: false,
@@ -128,6 +137,44 @@ impl OverloadApp {
 
         app.spawn_rescan(cc.egui_ctx.clone());
         app
+    }
+
+    fn load_logo_textures(ctx: &egui::Context) -> (Option<TextureHandle>, Option<TextureHandle>) {
+        let Ok(decoded) = image::load_from_memory(APP_LOGO_PNG) else {
+            return (None, None);
+        };
+        let rgba = decoded.to_rgba8();
+        let (w, h) = rgba.dimensions();
+        let size = [w as usize, h as usize];
+        let dark_raw = rgba.into_raw();
+
+        let mut light_raw = dark_raw.clone();
+        for px in light_raw.chunks_exact_mut(4) {
+            let r = px[0] as i16;
+            let g = px[1] as i16;
+            let b = px[2] as i16;
+            let a = px[3];
+            if a > 0 && (r - g).abs() <= 40 && (r - b).abs() <= 40 && r > 120 {
+                px[0] = 26;
+                px[1] = 30;
+                px[2] = 46;
+            }
+        }
+
+        let dark_img = ColorImage::from_rgba_unmultiplied(size, &dark_raw);
+        let light_img = ColorImage::from_rgba_unmultiplied(size, &light_raw);
+        let dark_tex = ctx.load_texture("overload_logo_dark", dark_img, TextureOptions::LINEAR);
+        let light_tex = ctx.load_texture("overload_logo_light", light_img, TextureOptions::LINEAR);
+        (Some(dark_tex), Some(light_tex))
+    }
+
+    fn active_logo_id(&self, is_dark: bool) -> Option<TextureId> {
+        let tex = if is_dark {
+            self.logo_dark.as_ref()
+        } else {
+            self.logo_light.as_ref().or(self.logo_dark.as_ref())
+        };
+        tex.map(|t| t.id())
     }
 
     fn resolve_dark(mode: ThemeMode, sys_dark: bool) -> bool {
@@ -588,9 +635,16 @@ impl eframe::App for OverloadApp {
                         .inner_margin(Margin::symmetric(14, 8))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                let (mark_r, _) =
-                                    ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-                                paint_brand_mark(ui.painter(), mark_r.center(), 9.0, &pal);
+                                if let Some(logo_id) = self.active_logo_id(is_dark) {
+                                    ui.add(Image::from_texture(SizedTexture::new(
+                                        logo_id,
+                                        vec2(22.0, 22.0),
+                                    )));
+                                } else {
+                                    let (mark_r, _) =
+                                        ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+                                    paint_brand_mark(ui.painter(), mark_r.center(), 9.0, &pal);
+                                }
                                 ui.add_space(4.0);
                                 ui.label(
                                     RichText::new("Overload Optimizer")
@@ -885,6 +939,7 @@ impl eframe::App for OverloadApp {
                                         sys: &self.sys,
                                         states: &self.states,
                                         backup: &self.backup,
+                                        logo: self.active_logo_id(is_dark),
                                         busy: self.busy,
                                         search_query: &self.search_query,
                                         commands: &mut pending,

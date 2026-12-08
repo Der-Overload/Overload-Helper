@@ -7,7 +7,10 @@ use crate::ui::theme::GlassPalette;
 use crate::ui::widgets::{
     badge_pill, glass_button, glass_card, glass_pill_chip, paint_brand_mark, pill_toggle,
 };
-use egui::{vec2, Align, Color32, CornerRadius, Layout, Margin, RichText, Stroke, Ui};
+use egui::{
+    load::SizedTexture, vec2, Align, Color32, CornerRadius, Image, Layout, Margin, RichText,
+    Stroke, TextureId, Ui,
+};
 
 pub struct ViewContext<'a> {
     pub strings: &'a Strings,
@@ -15,6 +18,7 @@ pub struct ViewContext<'a> {
     pub sys: &'a SystemInfo,
     pub states: &'a TweakStates,
     pub backup: &'a BackupStore,
+    pub logo: Option<TextureId>,
     pub busy: bool,
     pub search_query: &'a str,
     pub commands: &'a mut Vec<PendingCommand>,
@@ -42,8 +46,15 @@ fn render_overview(ui: &mut Ui, vc: &mut ViewContext<'_>) {
 
     ui.add_space(14.0);
     ui.vertical_centered(|ui| {
-        let (mark_rect, _) = ui.allocate_exact_size(vec2(52.0, 52.0), egui::Sense::hover());
-        paint_brand_mark(ui.painter(), mark_rect.center(), 22.0, pal);
+        if let Some(logo_id) = vc.logo {
+            ui.add(Image::from_texture(SizedTexture::new(
+                logo_id,
+                vec2(66.0, 66.0),
+            )));
+        } else {
+            let (mark_rect, _) = ui.allocate_exact_size(vec2(52.0, 52.0), egui::Sense::hover());
+            paint_brand_mark(ui.painter(), mark_rect.center(), 22.0, pal);
+        }
         ui.add_space(10.0);
         ui.label(
             RichText::new(s.hero_title())
