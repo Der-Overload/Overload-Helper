@@ -1,0 +1,296 @@
+use serde::{Deserialize, Serialize};
+use std::os::windows::process::CommandExt;
+use std::process::Command;
+use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE};
+use winreg::RegKey;
+
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+const PS_ENABLE_PRIVILEGES: &str = r#"$def='using System; using System.Runtime.InteropServices; public class TokPriv { [StructLayout(LayoutKind.Sequential, Pack=1)] struct LUID { public uint LowPart; public int HighPart; } [StructLayout(LayoutKind.Sequential, Pack=1)] struct TP { public int Count; public LUID Luid; public int Attr; } [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess(); [DllImport("advapi32.dll", SetLastError=true)] static extern bool OpenProcessToken(IntPtr h, int acc, ref IntPtr tok); [DllImport("advapi32.dll", SetLastError=true)] static extern bool LookupPrivilegeValue(string host, string name, ref LUID luid); [DllImport("advapi32.dll", SetLastError=true)] static extern bool AdjustTokenPrivileges(IntPtr tok, bool dis, ref TP newSt, int len, IntPtr prev, IntPtr ret); public static void Enable(string priv) { IntPtr tok = IntPtr.Zero; if (!OpenProcessToken(GetCurrentProcess(), 0x28, ref tok)) return; LUID luid = new LUID(); if (!LookupPrivilegeValue(null, priv, ref luid)) return; TP tp = new TP { Count = 1, Luid = luid, Attr = 2 }; AdjustTokenPrivileges(tok, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero); } }'; if (-not ([System.Management.Automation.PSTypeName]'TokPriv').Type) { Add-Type -TypeDefinition $def }; [TokPriv]::Enable('SeTakeOwnershipPrivilege'); [TokPriv]::Enable('SeRestorePrivilege'); [TokPriv]::Enable('SeBackupPrivilege');"#;
+
+#[derive(Debug, Clone)]
+pub struct CmdOutput {
+    pub success: bool,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Hive {
+    Hkcu,
+    Hklm,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RegValueSnapshot {
+    Dword(u32),
+    String(String),
+    Missing,
+}
+
+pub fn run_hidden(program: &str, args: &[&str]) -> Result<CmdOutput, String> {
+    let output = Command::new(program)
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("{}: {}", program, e))?;
+
+    Ok(CmdOutput {
+        success: output.status.success(),
+        stdout: String::from_utf8_lossy(&output.stdout).trim().to_string(),
+        stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+    })
+}
+
+pub fn spawn_detached(program: &str, args: &[&str]) -> Result<(), String> {
+    Command::new(program)
+        .args(args)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("{}: {}", program, e))
+}
+
+pub fn run_powershell(script: &str) -> Result<CmdOutput, String> {
+    run_hidden(
+        "powershell.exe",
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ],
+    )
+}
+
+fn root_key(hive: Hive) -> RegKey {
+    match hive {
+        Hive::Hkcu => RegKey::predef(HKEY_CURRENT_USER),
+        Hive::Hklm => RegKey::predef(HKEY_LOCAL_MACHINE),
+    }
+}
+
+pub fn read_dword(hive: Hive, path: &str, name: &str) -> Option<u32> {
+    let root = root_key(hive);
+    let key = root.open_subkey_with_flags(path, KEY_READ).ok()?;
+    key.get_value::<u32, _>(name).ok()
+}
+
+pub fn read_string(hive: Hive, path: &str, name: &str) -> Option<String> {
+    let root = root_key(hive);
+    let key = root.open_subkey_with_flags(path, KEY_READ).ok()?;
+    key.get_value::<String, _>(name).ok()
+}
+
+pub fn key_exists(hive: Hive, path: &str) -> bool {
+    let root = root_key(hive);
+    root.open_subkey_with_flags(path, KEY_READ).is_ok()
+}
+
+pub fn snapshot_dword(hive: Hive, path: &str, name: &str) -> RegValueSnapshot {
+    match read_dword(hive, path, name) {
+        Some(v) => RegValueSnapshot::Dword(v),
+        None => RegValueSnapshot::Missing,
+    }
+}
+
+pub fn snapshot_string(hive: Hive, path: &str, name: &str) -> RegValueSnapshot {
+    match read_string(hive, path, name) {
+        Some(v) => RegValueSnapshot::String(v),
+        None => RegValueSnapshot::Missing,
+    }
+}
+
+pub fn write_dword(hive: Hive, path: &str, name: &str, value: u32) -> Result<(), String> {
+    let root = root_key(hive);
+    let (key, _) = root
+        .create_subkey(path)
+        .map_err(|e| format!("Reg create {}: {}", path, e))?;
+    key.set_value(name, &value)
+        .map_err(|e| format!("Reg set {}\\{}: {}", path, name, e))
+}
+
+pub fn write_string(hive: Hive, path: &str, name: &str, value: &str) -> Result<(), String> {
+    let root = root_key(hive);
+    let (key, _) = root
+        .create_subkey(path)
+        .map_err(|e| format!("Reg create {}: {}", path, e))?;
+    key.set_value(name, &value)
+        .map_err(|e| format!("Reg set {}\\{}: {}", path, name, e))
+}
+
+pub fn delete_reg_value(hive: Hive, path: &str, name: &str) -> Result<(), String> {
+    let root = root_key(hive);
+    match root.open_subkey_with_flags(path, KEY_WRITE) {
+        Ok(key) => match key.delete_value(name) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("Reg del {}\\{}: {}", path, name, e)),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Reg open {}: {}", path, e)),
+    }
+}
+
+pub fn delete_reg_tree(hive: Hive, path: &str) -> Result<(), String> {
+    let root = root_key(hive);
+    match root.delete_subkey_all(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Reg del tree {}: {}", path, e)),
+    }
+}
+
+pub fn restore_reg_snapshot(
+    hive: Hive,
+    path: &str,
+    name: &str,
+    snapshot: &RegValueSnapshot,
+) -> Result<(), String> {
+    match snapshot {
+        RegValueSnapshot::Dword(v) => write_dword(hive, path, name, *v),
+        RegValueSnapshot::String(s) => write_string(hive, path, name, s),
+        RegValueSnapshot::Missing => delete_reg_value(hive, path, name),
+    }
+}
+
+pub fn read_service_start(service_name: &str) -> Option<u32> {
+    let path = format!("SYSTEM\\CurrentControlSet\\Services\\{}", service_name);
+    read_dword(Hive::Hklm, &path, "Start")
+}
+
+pub fn set_service_start(service_name: &str, start_type: u32) -> Result<(), String> {
+    let sc_mode = match start_type {
+        2 => "auto",
+        3 => "demand",
+        4 => "disabled",
+        _ => "demand",
+    };
+    let out = run_hidden("sc.exe", &["config", service_name, "start=", sc_mode])?;
+    if out.success {
+        return Ok(());
+    }
+    let path = format!("SYSTEM\\CurrentControlSet\\Services\\{}", service_name);
+    write_dword(Hive::Hklm, &path, "Start", start_type)
+}
+
+pub fn stop_service(service_name: &str) {
+    let _ = run_hidden("sc.exe", &["stop", service_name]);
+}
+
+pub fn start_service(service_name: &str) {
+    let _ = run_hidden("sc.exe", &["start", service_name]);
+}
+
+pub fn read_registry_sddl(hklm_subpath: &str) -> Option<String> {
+    let script = format!(
+        "(Get-Acl -Path 'HKLM:\\{}').Sddl",
+        hklm_subpath.replace('\'', "''")
+    );
+    let out = run_powershell(&script).ok()?;
+    if out.success && !out.stdout.is_empty() {
+        Some(out.stdout)
+    } else {
+        None
+    }
+}
+
+pub fn set_protected_service_start(service_name: &str, start_type: u32) -> Result<(), String> {
+    let subpath = format!("SYSTEM\\CurrentControlSet\\Services\\{}", service_name);
+    if write_dword(Hive::Hklm, &subpath, "Start", start_type).is_ok() {
+        return Ok(());
+    }
+    let escaped = subpath.replace('\'', "''");
+    let script = format!(
+        "{} $sub='{}'; $p='HKLM:\\'+$sub; $adm=New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544'); $k=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($sub,[Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,[System.Security.AccessControl.RegistryRights]::TakeOwnership); if($k){{$acl=$k.GetAccessControl(); $acl.SetOwner($adm); $k.SetAccessControl($acl); $k.Close()}}; $acl=Get-Acl -Path $p; $rule=New-Object System.Security.AccessControl.RegistryAccessRule($adm,'FullControl','ContainerInherit,ObjectInherit','None','Allow'); $acl.SetAccessRule($rule); Set-Acl -Path $p -AclObject $acl; Set-ItemProperty -Path $p -Name 'Start' -Value {} -Type DWord -Force",
+        PS_ENABLE_PRIVILEGES, escaped, start_type
+    );
+    let out = run_powershell(&script)?;
+    if out.success {
+        Ok(())
+    } else {
+        Err(format!(
+            "Failed setting protected service {}: {}",
+            service_name,
+            if out.stderr.is_empty() { out.stdout } else { out.stderr }
+        ))
+    }
+}
+
+pub fn restore_registry_sddl(hklm_subpath: &str, sddl: &str) -> Result<(), String> {
+    let escaped_sub = hklm_subpath.replace('\'', "''");
+    let escaped_sddl = sddl.replace('\'', "''");
+    let script = format!(
+        "{} $sub='{}'; $k=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($sub,[Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,[System.Security.AccessControl.RegistryRights]::TakeOwnership -bor [System.Security.AccessControl.RegistryRights]::ChangePermissions); if($k){{$acl=$k.GetAccessControl(); $acl.SetSecurityDescriptorSddlForm('{}'); $k.SetAccessControl($acl); $k.Close()}}",
+        PS_ENABLE_PRIVILEGES, escaped_sub, escaped_sddl
+    );
+    let out = run_powershell(&script)?;
+    if out.success {
+        Ok(())
+    } else {
+        Err(format!("Failed restoring SDDL {}: {}", hklm_subpath, out.stderr))
+    }
+}
+
+pub fn is_task_disabled(task_path: &str) -> Option<bool> {
+    let dir = task_dir(task_path).replace('\'', "''");
+    let leaf = task_leaf(task_path).replace('\'', "''");
+    let script = format!(
+        "$t = Get-ScheduledTask -TaskPath '{}' -TaskName '{}' -ErrorAction SilentlyContinue; if ($t) {{ Write-Output $t.State }}",
+        dir, leaf
+    );
+    let out = run_powershell(&script).ok()?;
+    let trimmed = out.stdout.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.eq_ignore_ascii_case("Disabled"))
+}
+
+pub fn set_task_enabled(task_path: &str, enabled: bool) -> Result<(), String> {
+    let dir = task_dir(task_path).replace('\'', "''");
+    let leaf = task_leaf(task_path).replace('\'', "''");
+    let ps_cmd = if enabled {
+        format!(
+            "Enable-ScheduledTask -TaskPath '{}' -TaskName '{}' -ErrorAction Stop | Out-Null",
+            dir, leaf
+        )
+    } else {
+        format!(
+            "Disable-ScheduledTask -TaskPath '{}' -TaskName '{}' -ErrorAction Stop | Out-Null",
+            dir, leaf
+        )
+    };
+    let ps = run_powershell(&ps_cmd)?;
+    if ps.success {
+        return Ok(());
+    }
+    let flag = if enabled { "/ENABLE" } else { "/DISABLE" };
+    let out = run_hidden("schtasks.exe", &["/Change", "/TN", task_path, flag])?;
+    if out.success {
+        Ok(())
+    } else {
+        Err(format!("Task {}: {}", task_path, out.stderr))
+    }
+}
+
+fn task_dir(task_path: &str) -> String {
+    match task_path.rfind('\\') {
+        Some(idx) => format!("{}\\", &task_path[..idx]),
+        None => "\\".to_string(),
+    }
+}
+
+fn task_leaf(task_path: &str) -> String {
+    match task_path.rfind('\\') {
+        Some(idx) => task_path[idx + 1..].to_string(),
+        None => task_path.to_string(),
+    }
+}
+
+pub fn restart_explorer() {
+    let _ = run_powershell(
+        "Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue; Start-Process explorer.exe",
+    );
+}
