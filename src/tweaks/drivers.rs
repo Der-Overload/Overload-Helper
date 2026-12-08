@@ -1,0 +1,2258 @@
+use crate::config::AppSettings;
+use crate::system::exec::{read_service_start, run_with_timeout};
+use crate::system::http;
+use crate::tweaks::runtimes::{self, ComponentId, ComponentStatus};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const CATALOG_SEARCH: &str = "https://www.catalog.update.microsoft.com/Search.aspx?q=";
+const CATALOG_DETAILS: &str =
+    "https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=";
+const CATALOG_DOWNLOAD: &str = "https://www.catalog.update.microsoft.com/DownloadDialog.aspx";
+const NVIDIA_LOOKUP: &str = "https://www.nvidia.com/Download/API/lookupValueSearch.aspx";
+const NVIDIA_DRIVERS: &str =
+    "https://gfwsl.geforce.com/services_toolkit/services/com/nvidia/services/AjaxDriverService.php";
+const CATALOG_THREADS: usize = 4;
+const CATALOG_PAGES: usize = 40;
+const CATALOG_TIME_BUDGET: Duration = Duration::from_secs(90);
+const EXCLUDED_ENUMERATORS: &[&str] = &[
+    "SWD",
+    "ROOT",
+    "HTREE",
+    "STORAGE",
+    "UMB",
+    "BTHENUM",
+    "BTHLE",
+    "BTHLEDEVICE",
+];
+const EXCLUDED_CLASSES: &[&str] = &[
+    "volume",
+    "volumesnapshot",
+    "processor",
+    "computer",
+    "legacydriver",
+    "softwaredevice",
+    "audioendpoint",
+    "printqueue",
+];
+const GENERIC_ACPI_PREFIXES: &[&str] = &["PNP", "MSFT", "ACPI", "FIXEDBUTTON", "THERMALZONE"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct DriverDate {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DeviceKind {
+    Display,
+    Audio,
+    Network,
+    Bluetooth,
+    Storage,
+    Chipset,
+    Usb,
+    Input,
+    Camera,
+    Firmware,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Device {
+    pub instance_id: String,
+    pub name: String,
+    pub class: String,
+    pub manufacturer: String,
+    pub hardware_ids: Vec<String>,
+    pub compatible_ids: Vec<String>,
+    pub version: String,
+    pub date: Option<DriverDate>,
+    pub provider: String,
+    pub inf: String,
+    pub matching_id: String,
+    pub problem: u32,
+}
+
+impl Device {
+    pub fn kind(&self) -> DeviceKind {
+        match self.class.to_ascii_lowercase().as_str() {
+            "display" => DeviceKind::Display,
+            "media" | "audioprocessingobject" => DeviceKind::Audio,
+            "net" => DeviceKind::Network,
+            "bluetooth" => DeviceKind::Bluetooth,
+            "scsiadapter" | "hdc" | "diskdrive" => DeviceKind::Storage,
+            "system" => DeviceKind::Chipset,
+            "usb" | "usbdevice" => DeviceKind::Usb,
+            "hidclass" | "keyboard" | "mouse" => DeviceKind::Input,
+            "camera" | "image" => DeviceKind::Camera,
+            "firmware" => DeviceKind::Firmware,
+            _ => DeviceKind::Other,
+        }
+    }
+
+    pub fn display_name(&self) -> &str {
+        if self.name.is_empty() {
+            &self.instance_id
+        } else {
+            &self.name
+        }
+    }
+
+    pub fn needs_driver(&self) -> bool {
+        self.problem == 28 || self.inf.is_empty()
+    }
+
+    pub fn is_generic(&self) -> bool {
+        !self.matching_id.is_empty()
+            && !self
+                .model_ids()
+                .any(|(_, id)| id.eq_ignore_ascii_case(&self.matching_id))
+    }
+
+    pub fn is_sensitive(&self, laptop: bool) -> bool {
+        match self.kind() {
+            DeviceKind::Display
+            | DeviceKind::Chipset
+            | DeviceKind::Storage
+            | DeviceKind::Firmware => true,
+            DeviceKind::Audio => laptop,
+            _ => false,
+        }
+    }
+
+    fn current_rank(&self) -> usize {
+        if self.needs_driver() || self.is_generic() {
+            return usize::MAX;
+        }
+        self.model_ids()
+            .find_map(|(rank, id)| id.eq_ignore_ascii_case(&self.matching_id).then_some(rank))
+            .unwrap_or(usize::MAX)
+    }
+
+    fn model_ids(&self) -> impl Iterator<Item = (usize, &str)> {
+        self.hardware_ids
+            .iter()
+            .chain(&self.compatible_ids)
+            .enumerate()
+            .filter_map(|(rank, id)| {
+                let model = rank < self.hardware_ids.len() || {
+                    let upper = id.to_ascii_uppercase();
+                    let Some((bus, ids)) = upper.split_once('\\') else {
+                        return None;
+                    };
+                    let parts: Vec<_> = ids.split('&').collect();
+                    let has = |prefix: &str| parts.iter().any(|part| part.starts_with(prefix));
+                    match bus {
+                        "PCI" | "HDAUDIO" | "INTELAUDIO" => has("VEN_") && has("DEV_"),
+                        "USB" | "HID" => has("VID_") && has("PID_"),
+                        _ => false,
+                    }
+                };
+                model.then_some((rank, id.as_str()))
+            })
+    }
+
+    fn match_rank(&self, supported: &HashSet<String>) -> Option<usize> {
+        self.model_ids()
+            .find_map(|(rank, id)| supported.contains(&id.to_ascii_lowercase()).then_some(rank))
+    }
+
+    fn driver_signature(&self) -> (String, String, Option<DriverDate>) {
+        (
+            self.inf.to_ascii_lowercase(),
+            self.version.clone(),
+            self.date,
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DriverSource {
+    WindowsUpdate,
+    Catalog,
+    Nvidia,
+}
+
+impl DriverSource {
+    fn priority(self) -> u8 {
+        match self {
+            DriverSource::WindowsUpdate => 0,
+            DriverSource::Catalog => 1,
+            DriverSource::Nvidia => 2,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OfferPayload {
+    Package {
+        update_id: String,
+        url: Option<String>,
+    },
+    Nvidia {
+        url: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriverOffer {
+    pub instance_id: String,
+    pub source: DriverSource,
+    pub title: String,
+    pub version: String,
+    pub date: Option<DriverDate>,
+    pub size_bytes: u64,
+    match_rank: usize,
+    pub payload: OfferPayload,
+}
+
+pub fn parse_version(text: &str) -> Option<[u32; 4]> {
+    let mut out = [0u32; 4];
+    let mut count = 0;
+    for part in text.trim().split('.') {
+        if count == 4 {
+            return None;
+        }
+        out[count] = part.trim().parse().ok()?;
+        count += 1;
+    }
+    if count == 0 {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+fn version_in_text(text: &str) -> Option<String> {
+    text.split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .map(|token| token.trim_matches('.'))
+        .filter(|token| token.contains('.') && parse_version(token).is_some())
+        .last()
+        .map(|token| token.to_string())
+}
+
+pub fn is_newer(device: &Device, date: Option<DriverDate>, version: &str) -> bool {
+    if device.needs_driver() || device.is_generic() {
+        return true;
+    }
+    if let (Some(new_date), Some(current_date)) = (date, device.date) {
+        if new_date != current_date {
+            return new_date > current_date;
+        }
+    }
+    match (parse_version(version), parse_version(&device.version)) {
+        (Some(new_version), Some(current_version)) => new_version > current_version,
+        _ => false,
+    }
+}
+
+pub fn better_offer(candidate: &DriverOffer, current: &DriverOffer) -> bool {
+    let nvidia_key = |offer: &DriverOffer| match offer.source {
+        DriverSource::Nvidia => nvidia_version_key(&offer.version),
+        _ => nvidia_installed_version(&offer.version).and_then(|v| nvidia_version_key(&v)),
+    };
+    if candidate.source == DriverSource::Nvidia || current.source == DriverSource::Nvidia {
+        if let (Some(a), Some(b)) = (nvidia_key(candidate), nvidia_key(current)) {
+            if a != b {
+                return a > b;
+            }
+            return candidate.source.priority() < current.source.priority();
+        }
+    }
+    if candidate.match_rank != current.match_rank {
+        return candidate.match_rank < current.match_rank;
+    }
+    if let (Some(a), Some(b)) = (candidate.date, current.date) {
+        if a != b {
+            return a > b;
+        }
+    }
+    if let (Some(a), Some(b)) = (
+        parse_version(&candidate.version),
+        parse_version(&current.version),
+    ) {
+        if a != b {
+            return a > b;
+        }
+    }
+    candidate.source.priority() < current.source.priority()
+}
+
+fn filetime_to_date(filetime: u64) -> Option<DriverDate> {
+    if filetime == 0 {
+        return None;
+    }
+    let days = (filetime / 864_000_000_000) as i64;
+    let z = days - 134_774 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
+    Some(DriverDate {
+        year: u16::try_from(year).ok()?,
+        month: month as u8,
+        day: day as u8,
+    })
+}
+
+fn parse_us_date(text: &str) -> Option<DriverDate> {
+    let mut parts = text.trim().split('/');
+    let month: u8 = parts.next()?.trim().parse().ok()?;
+    let day: u8 = parts.next()?.trim().parse().ok()?;
+    let year: u16 = parts.next()?.trim().get(..4)?.parse().ok()?;
+    if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    Some(DriverDate { year, month, day })
+}
+
+fn parse_iso_date(text: &str) -> Option<DriverDate> {
+    let mut parts = text.trim().split('-');
+    let year: u16 = parts.next()?.trim().parse().ok()?;
+    let month: u8 = parts.next()?.trim().parse().ok()?;
+    let day: u8 = parts.next()?.trim().get(..2)?.parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    Some(DriverDate { year, month, day })
+}
+
+fn parse_size_text(text: &str) -> u64 {
+    let upper = text.to_ascii_uppercase();
+    let Some(number) = upper
+        .split_whitespace()
+        .next()
+        .and_then(|v| v.replace(',', ".").parse::<f64>().ok())
+    else {
+        return 0;
+    };
+    let factor = if upper.contains("GB") {
+        1024.0 * 1024.0 * 1024.0
+    } else if upper.contains("MB") {
+        1024.0 * 1024.0
+    } else if upper.contains("KB") {
+        1024.0
+    } else {
+        1.0
+    };
+    (number * factor) as u64
+}
+
+pub fn native_arch() -> &'static str {
+    use windows_sys::Win32::System::SystemInformation::{GetNativeSystemInfo, SYSTEM_INFO};
+    let mut info: SYSTEM_INFO = unsafe { std::mem::zeroed() };
+    unsafe { GetNativeSystemInfo(&mut info) };
+    match unsafe { info.Anonymous.Anonymous.wProcessorArchitecture } {
+        12 => "arm64",
+        0 => "x86",
+        _ => "amd64",
+    }
+}
+
+pub fn is_laptop() -> bool {
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    let mut status: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+    if unsafe { GetSystemPowerStatus(&mut status) } == 0 {
+        return false;
+    }
+    status.BatteryFlag != 128 && status.BatteryFlag != 255
+}
+
+fn local_stamp() -> String {
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+    let mut time = unsafe { std::mem::zeroed() };
+    unsafe { GetLocalTime(&mut time) };
+    format!(
+        "{:04}{:02}{:02}-{:02}{:02}{:02}",
+        time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond
+    )
+}
+
+type DevInfo = windows_sys::Win32::Devices::DeviceAndDriverInstallation::HDEVINFO;
+type DevData = windows_sys::Win32::Devices::DeviceAndDriverInstallation::SP_DEVINFO_DATA;
+type PropKey = windows_sys::Win32::Devices::Properties::DEVPROPKEY;
+
+fn utf16_units(bytes: &[u8]) -> Vec<u16> {
+    bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect()
+}
+
+fn prop_bytes(set: DevInfo, data: &DevData, key: &PropKey) -> Option<Vec<u8>> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::SetupDiGetDevicePropertyW;
+    let mut kind: u32 = 0;
+    let mut required: u32 = 0;
+    unsafe {
+        SetupDiGetDevicePropertyW(
+            set,
+            data,
+            key,
+            &mut kind,
+            std::ptr::null_mut(),
+            0,
+            &mut required,
+            0,
+        );
+    }
+    if required == 0 || required > 1024 * 1024 {
+        return None;
+    }
+    let mut buffer = vec![0u8; required as usize];
+    let ok = unsafe {
+        SetupDiGetDevicePropertyW(
+            set,
+            data,
+            key,
+            &mut kind,
+            buffer.as_mut_ptr(),
+            required,
+            &mut required,
+            0,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    buffer.truncate(required as usize);
+    Some(buffer)
+}
+
+fn prop_string(set: DevInfo, data: &DevData, key: &PropKey) -> String {
+    prop_bytes(set, data, key)
+        .map(|bytes| {
+            let units = utf16_units(&bytes);
+            let end = units.iter().position(|&c| c == 0).unwrap_or(units.len());
+            String::from_utf16_lossy(&units[..end]).trim().to_string()
+        })
+        .unwrap_or_default()
+}
+
+fn prop_list(set: DevInfo, data: &DevData, key: &PropKey) -> Vec<String> {
+    prop_bytes(set, data, key)
+        .map(|bytes| {
+            utf16_units(&bytes)
+                .split(|&c| c == 0)
+                .map(|part| String::from_utf16_lossy(part).trim().to_string())
+                .filter(|part| !part.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn prop_u32(set: DevInfo, data: &DevData, key: &PropKey) -> u32 {
+    prop_bytes(set, data, key)
+        .filter(|bytes| bytes.len() >= 4)
+        .map(|bytes| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        .unwrap_or(0)
+}
+
+fn prop_date(set: DevInfo, data: &DevData, key: &PropKey) -> Option<DriverDate> {
+    let bytes = prop_bytes(set, data, key).filter(|bytes| bytes.len() >= 8)?;
+    let mut raw = [0u8; 8];
+    raw.copy_from_slice(&bytes[..8]);
+    filetime_to_date(u64::from_le_bytes(raw))
+}
+
+fn read_device(set: DevInfo, data: &DevData) -> Device {
+    use windows_sys::Win32::Devices::Properties::{
+        DEVPKEY_Device_Class, DEVPKEY_Device_CompatibleIds, DEVPKEY_Device_DeviceDesc,
+        DEVPKEY_Device_DriverDate, DEVPKEY_Device_DriverInfPath, DEVPKEY_Device_DriverProvider,
+        DEVPKEY_Device_DriverVersion, DEVPKEY_Device_FriendlyName, DEVPKEY_Device_HardwareIds,
+        DEVPKEY_Device_InstanceId, DEVPKEY_Device_Manufacturer, DEVPKEY_Device_MatchingDeviceId,
+        DEVPKEY_Device_ProblemCode,
+    };
+    let friendly = prop_string(set, data, &DEVPKEY_Device_FriendlyName);
+    let name = if friendly.is_empty() {
+        prop_string(set, data, &DEVPKEY_Device_DeviceDesc)
+    } else {
+        friendly
+    };
+    Device {
+        instance_id: prop_string(set, data, &DEVPKEY_Device_InstanceId),
+        name,
+        class: prop_string(set, data, &DEVPKEY_Device_Class),
+        manufacturer: prop_string(set, data, &DEVPKEY_Device_Manufacturer),
+        hardware_ids: prop_list(set, data, &DEVPKEY_Device_HardwareIds),
+        compatible_ids: prop_list(set, data, &DEVPKEY_Device_CompatibleIds),
+        version: prop_string(set, data, &DEVPKEY_Device_DriverVersion),
+        date: prop_date(set, data, &DEVPKEY_Device_DriverDate),
+        provider: prop_string(set, data, &DEVPKEY_Device_DriverProvider),
+        inf: prop_string(set, data, &DEVPKEY_Device_DriverInfPath),
+        matching_id: prop_string(set, data, &DEVPKEY_Device_MatchingDeviceId),
+        problem: prop_u32(set, data, &DEVPKEY_Device_ProblemCode),
+    }
+}
+
+fn keep_device(device: &Device) -> bool {
+    if device.instance_id.is_empty() {
+        return false;
+    }
+    let enumerator = device
+        .instance_id
+        .split('\\')
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    if device.problem == 28 && !device.hardware_ids.is_empty() {
+        return true;
+    }
+    !EXCLUDED_ENUMERATORS.contains(&enumerator.as_str())
+        && !EXCLUDED_CLASSES.contains(&device.class.to_ascii_lowercase().as_str())
+}
+
+pub fn scan_devices() -> Vec<Device> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
+        DIGCF_ALLCLASSES, DIGCF_PRESENT,
+    };
+    let set = unsafe {
+        SetupDiGetClassDevsW(
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            DIGCF_PRESENT | DIGCF_ALLCLASSES,
+        )
+    };
+    if set == -1 || set == 0 {
+        return Vec::new();
+    }
+    let mut devices = Vec::new();
+    let mut index = 0u32;
+    while index < 20_000 {
+        let mut data: DevData = unsafe { std::mem::zeroed() };
+        data.cbSize = std::mem::size_of::<DevData>() as u32;
+        if unsafe { SetupDiEnumDeviceInfo(set, index, &mut data) } == 0 {
+            break;
+        }
+        index += 1;
+        let device = read_device(set, &data);
+        if keep_device(&device) {
+            devices.push(device);
+        }
+    }
+    unsafe {
+        SetupDiDestroyDeviceInfoList(set);
+    }
+    devices.sort_by(|a, b| {
+        a.kind().cmp(&b.kind()).then_with(|| {
+            a.display_name()
+                .to_lowercase()
+                .cmp(&b.display_name().to_lowercase())
+        })
+    });
+    devices
+}
+
+fn with_device<T>(instance_id: &str, action: impl FnOnce(DevInfo, &DevData) -> T) -> Option<T> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        SetupDiCreateDeviceInfoList, SetupDiDestroyDeviceInfoList, SetupDiOpenDeviceInfoW,
+    };
+    let set = unsafe { SetupDiCreateDeviceInfoList(std::ptr::null(), std::ptr::null_mut()) };
+    if set == -1 || set == 0 {
+        return None;
+    }
+    let id: Vec<u16> = instance_id
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut data: DevData = unsafe { std::mem::zeroed() };
+    data.cbSize = std::mem::size_of::<DevData>() as u32;
+    let opened =
+        unsafe { SetupDiOpenDeviceInfoW(set, id.as_ptr(), std::ptr::null_mut(), 0, &mut data) };
+    let result = if opened != 0 {
+        Some(action(set, &data))
+    } else {
+        None
+    };
+    unsafe {
+        SetupDiDestroyDeviceInfoList(set);
+    }
+    result
+}
+
+pub fn read_device_by_id(instance_id: &str) -> Option<Device> {
+    with_device(instance_id, read_device)
+}
+
+fn html_text(fragment: &str) -> String {
+    let mut out = String::with_capacity(fragment.len());
+    let mut in_tag = false;
+    for c in fragment.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                out.push(' ');
+            }
+            _ if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    let decoded = out
+        .replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&");
+    decoded.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn element_after<'a>(html: &'a str, marker: &str, close: &str) -> Option<&'a str> {
+    let start = html.find(marker)?;
+    let open_end = start + html[start..].find('>')? + 1;
+    let end = open_end + html[open_end..].find(close)?;
+    Some(&html[open_end..end])
+}
+
+#[derive(Debug, Clone)]
+struct CatalogRow {
+    update_id: String,
+    title: String,
+    products: String,
+    classification: String,
+    published: Option<DriverDate>,
+    size_bytes: u64,
+}
+
+#[derive(Debug, Clone)]
+struct CatalogDetails {
+    title: String,
+    arch: String,
+    version: String,
+    version_date: Option<DriverDate>,
+    hardware_ids: HashSet<String>,
+}
+
+fn is_guid_text(text: &str) -> bool {
+    text.len() == 36
+        && text.chars().enumerate().all(|(i, c)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                c == '-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        })
+}
+
+fn catalog_search(query: &str, page: usize) -> Result<(Vec<CatalogRow>, bool), String> {
+    let html = http::get_text(&format!(
+        "{}{}&p={}",
+        CATALOG_SEARCH,
+        http::url_encode(query),
+        page
+    ))?;
+    let has_next = html.contains("data-commandName=\"next\"");
+    Ok((parse_catalog_rows(&html)?, has_next))
+}
+
+fn parse_catalog_rows(html: &str) -> Result<Vec<CatalogRow>, String> {
+    let mut rows = Vec::new();
+    let mut rest = html;
+    while let Some(pos) = rest.find("<tr id=\"") {
+        let after = &rest[pos + 8..];
+        let Some(quote) = after.find('"') else {
+            break;
+        };
+        let row_id = &after[..quote];
+        let Some(row_end) = after.find("</tr>") else {
+            break;
+        };
+        let body = &after[..row_end];
+        rest = &after[row_end..];
+        let Some((update_id, _)) = row_id.split_once("_R") else {
+            continue;
+        };
+        if !is_guid_text(update_id) {
+            continue;
+        }
+        let cells: Vec<String> = body
+            .split("<td")
+            .skip(1)
+            .map(|cell| {
+                let inner = cell.split_once('>').map(|(_, rest)| rest).unwrap_or("");
+                html_text(inner.split("</td>").next().unwrap_or(""))
+            })
+            .collect();
+        if cells.len() < 7 {
+            continue;
+        }
+        let size_bytes = element_after(body, "_originalSize\"", "</span>")
+            .and_then(|text| html_text(text).parse::<u64>().ok())
+            .unwrap_or_else(|| parse_size_text(&cells[6]));
+        rows.push(CatalogRow {
+            update_id: update_id.to_string(),
+            title: cells[1].clone(),
+            products: cells[2].clone(),
+            classification: cells[3].clone(),
+            published: parse_us_date(&cells[4]),
+            size_bytes,
+        });
+    }
+    if rows.is_empty()
+        && !html.contains("ctl00_catalogBody_noResultText")
+        && !html.contains("did not return any results")
+    {
+        return Err("Microsoft Update Catalog: unexpected search response".into());
+    }
+    Ok(rows)
+}
+
+fn catalog_details(update_id: &str) -> Result<CatalogDetails, String> {
+    let html = http::get_text(&format!("{}{}", CATALOG_DETAILS, update_id))?;
+    let span = |name: &str| {
+        element_after(
+            &html,
+            &format!("id=\"ScopedViewHandler_{}\"", name),
+            "</span>",
+        )
+        .map(html_text)
+        .unwrap_or_default()
+    };
+    let arch = element_after(&html, "id=\"archDiv\"", "</div>")
+        .map(html_text)
+        .and_then(|text| text.rsplit(':').next().map(|v| v.trim().to_string()))
+        .unwrap_or_default();
+    let mut hardware_ids = HashSet::new();
+    if let Some(start) = html.find("id=\"driverhwIDs\"") {
+        let section = &html[start..];
+        let end = section
+            .find("labelSupportedUpdateIDs")
+            .unwrap_or(section.len());
+        for chunk in section[..end].split("<div").skip(1) {
+            let inner = chunk.split_once('>').map(|(_, rest)| rest).unwrap_or("");
+            let text = html_text(inner.split("</div>").next().unwrap_or("")).to_ascii_lowercase();
+            if text.contains('\\') && !text.contains(' ') {
+                hardware_ids.insert(text);
+            }
+        }
+    }
+    if hardware_ids.is_empty() {
+        return Err(format!("Catalog {}", update_id));
+    }
+    Ok(CatalogDetails {
+        title: span("titleText"),
+        arch,
+        version: span("version"),
+        version_date: parse_us_date(&span("versionDate")),
+        hardware_ids,
+    })
+}
+
+fn catalog_download_url(update_id: &str) -> Result<String, String> {
+    let payload = format!(
+        "[{{\"size\":0,\"languages\":\"\",\"uidInfo\":\"{0}\",\"updateID\":\"{0}\"}}]",
+        update_id
+    );
+    let html = http::post_form(
+        CATALOG_DOWNLOAD,
+        &format!("updateIDs={}", http::url_encode(&payload)),
+    )?;
+    for line in html.lines() {
+        if !line.contains(".url = '") {
+            continue;
+        }
+        let Some(start) = line.find('\'') else {
+            continue;
+        };
+        let Some(len) = line[start + 1..].find('\'') else {
+            continue;
+        };
+        let url = &line[start + 1..start + 1 + len];
+        if let Some(url) = catalog_cab_url(url) {
+            return Ok(url);
+        }
+    }
+    Err(format!("Catalog {}", update_id))
+}
+
+fn catalog_cab_url(url: &str) -> Option<String> {
+    let https = url
+        .strip_prefix("http://")
+        .map_or_else(|| url.to_string(), |rest| format!("https://{rest}"));
+    (download_host(&https, ".windowsupdate.com") && https.to_ascii_lowercase().ends_with(".cab"))
+        .then_some(https)
+}
+
+fn download_host(url: &str, suffix: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or("");
+    if !host
+        .bytes()
+        .all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-')
+    {
+        return false;
+    }
+    host.ends_with(suffix)
+}
+
+fn product_min_build(segment: &str, win11: bool) -> u32 {
+    const VERSIONS: &[(&str, u32, u32)] = &[
+        ("25h2", 26200, 26200),
+        ("24h2", 26100, 26100),
+        ("germanium", 26100, 26100),
+        ("23h2", 22631, 22631),
+        ("nickel", 22621, 22621),
+        ("22h2", 19045, 22621),
+        ("cobalt", 22000, 22000),
+        ("21h2", 19044, 22000),
+        ("21h1", 19043, 22000),
+        ("20h2", 19042, 22000),
+        ("vibranium", 19041, 22000),
+        ("2004", 19041, 22000),
+        ("1909", 18363, 22000),
+        ("1903", 18362, 22000),
+        ("1809", 17763, 22000),
+        ("1803", 17134, 22000),
+        ("april 2018", 17134, 22000),
+        ("fall creators", 16299, 22000),
+        ("1709", 16299, 22000),
+        ("creators update", 15063, 22000),
+        ("1703", 15063, 22000),
+        ("anniversary", 14393, 22000),
+        ("1607", 14393, 22000),
+        ("1511", 10586, 22000),
+        ("november", 10586, 22000),
+    ];
+    for (token, win10_build, win11_build) in VERSIONS {
+        if segment.contains(token) {
+            return if win11 { *win11_build } else { *win10_build };
+        }
+    }
+    if win11 {
+        22000
+    } else {
+        10240
+    }
+}
+
+fn product_fits(products: &str, build: u32) -> bool {
+    let lower = products.to_ascii_lowercase();
+    let mut starts: Vec<(usize, bool)> = Vec::new();
+    for (marker, win11) in [
+        ("windows 10", false),
+        ("windows 11", true),
+        ("windows - client", true),
+    ] {
+        let mut from = 0;
+        while let Some(pos) = lower[from..].find(marker) {
+            starts.push((from + pos, win11));
+            from += pos + marker.len();
+        }
+    }
+    starts.sort_by_key(|(pos, _)| *pos);
+    starts.iter().enumerate().any(|(i, (pos, win11))| {
+        let end = starts
+            .get(i + 1)
+            .map(|(next, _)| *next)
+            .unwrap_or(lower.len());
+        let segment = &lower[*pos..end];
+        if *win11 && build < 22000 {
+            return false;
+        }
+        build >= product_min_build(segment, *win11)
+    })
+}
+
+pub fn catalog_key(device: &Device) -> Option<String> {
+    if device.kind() == DeviceKind::Firmware {
+        return None;
+    }
+    let first = device.hardware_ids.first()?.to_ascii_uppercase();
+    let (bus, rest) = first.split_once('\\')?;
+    let parts: Vec<&str> = rest.split('&').collect();
+    let pick = |prefixes: &[&str]| -> Option<String> {
+        let mut out = Vec::new();
+        for prefix in prefixes {
+            out.push(*parts.iter().find(|p| p.starts_with(prefix))?);
+        }
+        Some(out.join("&"))
+    };
+    match bus {
+        "PCI" => pick(&["VEN_", "DEV_"]).map(|v| format!("PCI\\{}", v)),
+        "USB" => pick(&["VID_", "PID_"]).map(|v| format!("USB\\{}", v)),
+        "HDAUDIO" | "INTELAUDIO" => {
+            pick(&["FUNC_", "VEN_", "DEV_"]).map(|v| format!("{}\\{}", bus, v))
+        }
+        "SWC" => Some(first.clone()),
+        "ACPI" => {
+            let id = parts.first()?.to_string();
+            if GENERIC_ACPI_PREFIXES.iter().any(|p| id.starts_with(p)) {
+                None
+            } else {
+                Some(format!("ACPI\\{}", rest))
+            }
+        }
+        _ => Some(first),
+    }
+}
+
+struct CatalogContext {
+    build: u32,
+    arch: &'static str,
+    deadline: Instant,
+    details: Mutex<HashMap<String, Result<CatalogDetails, String>>>,
+}
+
+impl CatalogContext {
+    fn details(&self, update_id: &str) -> Result<CatalogDetails, String> {
+        if let Ok(cache) = self.details.lock() {
+            if let Some(found) = cache.get(update_id) {
+                return found.clone();
+            }
+        }
+        let fetched = catalog_details(update_id);
+        if let Ok(mut cache) = self.details.lock() {
+            cache.insert(update_id.to_string(), fetched.clone());
+        }
+        fetched
+    }
+}
+
+fn supports_arch(architectures: &str, expected: &str) -> bool {
+    architectures
+        .split(',')
+        .any(|arch| arch.trim().eq_ignore_ascii_case(expected))
+}
+
+fn well_before(published: Option<DriverDate>, current: Option<DriverDate>) -> bool {
+    let day = |date: DriverDate| {
+        let year = u32::from(date.year) - u32::from(date.month < 3);
+        let month = (u32::from(date.month) + 9) % 12;
+        year * 365 + year / 4 - year / 100
+            + year / 400
+            + (153 * month + 2) / 5
+            + u32::from(date.day)
+    };
+    matches!((published, current), (Some(a), Some(b)) if a.year > 0 && b.year > 0 && day(a) + 2 < day(b))
+}
+
+fn catalog_offers(
+    key: &str,
+    devices: &[Device],
+    ctx: &CatalogContext,
+) -> Result<(Vec<DriverOffer>, Option<String>), String> {
+    let mut best = vec![None; devices.len()];
+    let mut failure = None;
+    'pages: for page in 0..CATALOG_PAGES {
+        if Instant::now() >= ctx.deadline {
+            failure = Some("Microsoft Update Catalog: timeout".into());
+            break;
+        }
+        let (rows, has_next) = match catalog_search(key, page) {
+            Ok(result) => result,
+            Err(err) if page == 0 => return Err(err),
+            Err(err) => {
+                failure = Some(err);
+                break;
+            }
+        };
+        let oldest = rows.last().and_then(|row| row.published);
+        for row in rows {
+            if Instant::now() >= ctx.deadline {
+                failure = Some("Microsoft Update Catalog: timeout".into());
+                break 'pages;
+            }
+            if !row.classification.starts_with("Drivers")
+                || row.title.to_ascii_lowercase().contains("firmware")
+                || !product_fits(&row.products, ctx.build)
+            {
+                continue;
+            }
+            let mut details = None;
+            for (device, best) in devices.iter().zip(&mut best) {
+                let current_rank = device.current_rank();
+                let current_date = if device.needs_driver() || device.is_generic() {
+                    None
+                } else {
+                    device.date
+                };
+                if well_before(row.published, current_date)
+                    || best.as_ref().is_some_and(|offer: &DriverOffer| {
+                        offer.match_rank == 0 && well_before(row.published, offer.date)
+                    })
+                {
+                    continue;
+                }
+                let details = match details.get_or_insert_with(|| ctx.details(&row.update_id)) {
+                    Ok(details) => details,
+                    Err(err) => {
+                        failure = Some(err.clone());
+                        break;
+                    }
+                };
+                if !supports_arch(&details.arch, ctx.arch) {
+                    break;
+                }
+                let Some(rank) = device
+                    .match_rank(&details.hardware_ids)
+                    .filter(|rank| *rank <= current_rank)
+                else {
+                    continue;
+                };
+                let version = if details.version.is_empty() {
+                    version_in_text(&details.title).unwrap_or_default()
+                } else {
+                    details.version.clone()
+                };
+                if parse_version(&version).is_none()
+                    || !is_newer(device, details.version_date, &version)
+                {
+                    continue;
+                }
+                let offer = DriverOffer {
+                    instance_id: device.instance_id.clone(),
+                    source: DriverSource::Catalog,
+                    title: if details.title.is_empty() {
+                        row.title.clone()
+                    } else {
+                        details.title.clone()
+                    },
+                    version,
+                    date: details.version_date,
+                    size_bytes: row.size_bytes,
+                    match_rank: rank,
+                    payload: OfferPayload::Package {
+                        update_id: row.update_id.clone(),
+                        url: None,
+                    },
+                };
+                if best
+                    .as_ref()
+                    .is_none_or(|current| better_offer(&offer, current))
+                {
+                    *best = Some(offer);
+                }
+            }
+        }
+        if !has_next
+            || devices.iter().zip(&best).all(|(device, offer)| {
+                (!device.needs_driver() && !device.is_generic() && well_before(oldest, device.date))
+                    || offer.as_ref().is_some_and(|offer| {
+                        offer.match_rank == 0 && well_before(oldest, offer.date)
+                    })
+            })
+        {
+            break;
+        }
+    }
+    Ok((best.into_iter().flatten().collect(), failure))
+}
+
+pub fn wu_blocked() -> bool {
+    read_service_start("wuauserv") == Some(4)
+}
+
+const WU_SEARCH_SCRIPT: &str = r#"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$ErrorActionPreference = 'Stop'
+try {
+  $session = New-Object -ComObject Microsoft.Update.Session
+  $session.ClientApplicationID = 'Overload Optimizer'
+  $searcher = $session.CreateUpdateSearcher()
+  $searcher.CanAutomaticallyUpgradeService = $false
+  $result = $searcher.Search("IsInstalled=0 and Type='Driver' and IsHidden=0")
+  if ([int]$result.ResultCode -ne 2) { throw ('Search result ' + [int]$result.ResultCode) }
+  $list = foreach ($u in $result.Updates) {
+    $url = ''
+    try { if ($u.DownloadContents.Count -eq 1) { $url = $u.DownloadContents.Item(0).DownloadUrl } } catch {}
+    $entries = @($u)
+    try { $entries += @($u.WindowsDriverUpdateEntries | ForEach-Object { $_ }) } catch {}
+    foreach ($entry in $entries) {
+      if (-not $entry.DriverHardwareID) { continue }
+      $date = ''
+      try { $date = $entry.DriverVerDate.ToString('yyyy-MM-dd') } catch {}
+      [pscustomobject]@{ id = $u.Identity.UpdateID; title = $u.Title; hwid = $entry.DriverHardwareID; class = $entry.DriverClass; date = $date; size = [int64]$u.MaxDownloadSize; url = $url }
+    }
+  }
+  'JSON ' + (ConvertTo-Json -InputObject @($list) -Compress)
+} catch {
+  'ERR ' + ('0x{0:X8}' -f $_.Exception.HResult)
+}"#;
+
+fn wu_offers(devices: &[Device]) -> Result<Vec<DriverOffer>, String> {
+    let (_, output) = run_with_timeout(
+        &system_tool("WindowsPowerShell\\v1.0\\powershell.exe"),
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            WU_SEARCH_SCRIPT,
+        ],
+        true,
+        Duration::from_secs(300),
+    )?;
+    let Some(json) = output
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("JSON "))
+    else {
+        let reason = output
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("ERR "))
+            .unwrap_or("Windows Update");
+        return Err(format!("Windows Update {}", reason.trim()));
+    };
+    let items: Vec<serde_json::Value> = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let mut offers = Vec::new();
+    for item in items {
+        let update_id = json_field(&item, "id");
+        let hwid = json_field(&item, "hwid").to_ascii_lowercase();
+        if !is_guid_text(&update_id)
+            || hwid.is_empty()
+            || json_field(&item, "class").eq_ignore_ascii_case("firmware")
+        {
+            continue;
+        }
+        let title = json_field(&item, "title");
+        let date = parse_iso_date(&json_field(&item, "date"));
+        let version = version_in_text(&title).unwrap_or_default();
+        let size_bytes = item.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+        let url = catalog_cab_url(&json_field(&item, "url"));
+        for device in devices {
+            if device.kind() == DeviceKind::Firmware {
+                continue;
+            }
+            let rank = device
+                .model_ids()
+                .find_map(|(rank, id)| id.eq_ignore_ascii_case(&hwid).then_some(rank));
+            let Some(rank) = rank.filter(|rank| *rank <= device.current_rank()) else {
+                continue;
+            };
+            if !is_newer(device, date, &version) {
+                continue;
+            }
+            offers.push(DriverOffer {
+                instance_id: device.instance_id.clone(),
+                source: DriverSource::WindowsUpdate,
+                title: title.clone(),
+                version: version.clone(),
+                date,
+                size_bytes,
+                match_rank: rank,
+                payload: OfferPayload::Package {
+                    update_id: update_id.clone(),
+                    url: url.clone(),
+                },
+            });
+        }
+    }
+    Ok(offers)
+}
+
+fn xml_values(xml: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for chunk in xml.split("<LookupValue").skip(1) {
+        let name = element_after(chunk, "<Name", "</Name>")
+            .map(html_text)
+            .unwrap_or_default();
+        let value = element_after(chunk, "<Value", "</Value>")
+            .map(html_text)
+            .unwrap_or_default();
+        if !name.is_empty() && !value.is_empty() {
+            out.push((name, value));
+        }
+    }
+    out
+}
+
+fn normalize_gpu(name: &str) -> String {
+    name.to_ascii_lowercase()
+        .replace("nvidia", "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn nvidia_installed_version(driver_version: &str) -> Option<String> {
+    let parts: Vec<&str> = driver_version.trim().split('.').collect();
+    if parts.len() != 4 {
+        return None;
+    }
+    let digits = format!("{}{:0>4}", parts[2], parts[3]);
+    if digits.len() < 5 || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let tail = &digits[digits.len() - 5..];
+    Some(format!("{}.{}", &tail[..3], &tail[3..]))
+}
+
+fn nvidia_version_key(version: &str) -> Option<(u32, u32)> {
+    let (major, minor) = version.trim().split_once('.')?;
+    if minor.contains('.') {
+        return None;
+    }
+    Some((major.parse().ok()?, minor.parse().ok()?))
+}
+
+fn parse_nvidia_date(text: &str) -> Option<DriverDate> {
+    const MONTHS: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    let cleaned = text.replace(',', " ");
+    let tokens: Vec<String> = cleaned
+        .split_whitespace()
+        .map(|t| t.to_ascii_lowercase())
+        .collect();
+    let (month_pos, month) = tokens.iter().enumerate().find_map(|(i, t)| {
+        MONTHS
+            .iter()
+            .position(|m| t.starts_with(m))
+            .map(|m| (i, m as u8 + 1))
+    })?;
+    let day: u8 = tokens.get(month_pos + 1)?.parse().ok()?;
+    let year: u16 = tokens.get(month_pos + 2)?.parse().ok()?;
+    Some(DriverDate { year, month, day })
+}
+
+fn json_field(value: &serde_json::Value, key: &str) -> String {
+    match value.get(key) {
+        Some(serde_json::Value::String(text)) => text.trim().to_string(),
+        Some(serde_json::Value::Number(number)) => number.to_string(),
+        _ => String::new(),
+    }
+}
+
+pub fn is_nvidia_gpu(device: &Device) -> bool {
+    device.kind() == DeviceKind::Display
+        && device
+            .hardware_ids
+            .iter()
+            .any(|id| id.to_ascii_uppercase().starts_with("PCI\\VEN_10DE&"))
+}
+
+fn nvidia_offer(device: &Device, build: u32) -> Result<Option<DriverOffer>, String> {
+    let wanted = normalize_gpu(device.display_name());
+    let laptop = wanted.contains("laptop") || wanted.contains("notebook");
+    let series = xml_values(&http::get_text(&format!(
+        "{}?TypeID=2&ParentID=1",
+        NVIDIA_LOOKUP
+    ))?);
+    let model_digits: String = wanted
+        .split_whitespace()
+        .find(|token| token.len() >= 3 && token.chars().all(|c| c.is_ascii_digit()))
+        .map(|token| token.chars().take(2).collect())
+        .unwrap_or_default();
+    let mut ordered: Vec<&(String, String)> = series
+        .iter()
+        .filter(|(name, _)| {
+            let lower = name.to_ascii_lowercase();
+            lower.contains("geforce")
+                || lower.contains("rtx")
+                || lower.contains("quadro")
+                || lower.contains("titan")
+        })
+        .filter(|(name, _)| name.to_ascii_lowercase().contains("notebook") == laptop)
+        .collect();
+    ordered.sort_by_key(|(name, _)| {
+        if !model_digits.is_empty() && name.contains(&format!(" {}", model_digits)) {
+            0
+        } else {
+            1
+        }
+    });
+    let mut found: Option<(String, String)> = None;
+    for (_, psid) in ordered.iter().take(40) {
+        let families = xml_values(&http::get_text(&format!(
+            "{}?TypeID=3&ParentID={}",
+            NVIDIA_LOOKUP, psid
+        ))?);
+        if let Some((_, pfid)) = families
+            .iter()
+            .find(|(name, _)| normalize_gpu(name) == wanted)
+        {
+            found = Some((psid.to_string(), pfid.clone()));
+            break;
+        }
+    }
+    let Some((psid, pfid)) = found else {
+        return Ok(None);
+    };
+    let systems = xml_values(&http::get_text(&format!(
+        "{}?TypeID=4&ParentID={}",
+        NVIDIA_LOOKUP, psid
+    ))?);
+    let wanted_os = if build >= 22000 {
+        "windows 11"
+    } else {
+        "windows 10 64-bit"
+    };
+    let os_id = systems
+        .iter()
+        .find(|(name, _)| name.to_ascii_lowercase() == wanted_os)
+        .map(|(_, value)| value.clone())
+        .unwrap_or_else(|| {
+            if build >= 22000 {
+                "135".to_string()
+            } else {
+                "57".to_string()
+            }
+        });
+    let url = format!(
+        "{}?func=DriverManualLookup&psid={}&pfid={}&osID={}&languageCode=1033&beta=0&isWHQL=1&dltype=-1&dch=1&upCRD=0&qnf=0&sort1=0&numberOfResults=1",
+        NVIDIA_DRIVERS, psid, pfid, os_id
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&http::get_text(&url)?).map_err(|e| e.to_string())?;
+    let Some(info) = json
+        .get("IDS")
+        .and_then(|ids| ids.as_array())
+        .and_then(|ids| ids.first())
+        .and_then(|first| first.get("downloadInfo"))
+    else {
+        return Ok(None);
+    };
+    let latest = json_field(info, "Version");
+    let download = json_field(info, "DownloadURL");
+    if latest.is_empty()
+        || !download_host(&download, ".nvidia.com")
+        || !download.to_ascii_lowercase().ends_with(".exe")
+    {
+        return Ok(None);
+    }
+    let installed = nvidia_installed_version(&device.version);
+    let newer = match (
+        nvidia_version_key(&latest),
+        installed.as_deref().and_then(nvidia_version_key),
+    ) {
+        (Some(new), Some(current)) => new > current,
+        (Some(_), None) => device.needs_driver(),
+        _ => false,
+    };
+    if !newer {
+        return Ok(None);
+    }
+    Ok(Some(DriverOffer {
+        instance_id: device.instance_id.clone(),
+        source: DriverSource::Nvidia,
+        title: format!("NVIDIA {}", latest),
+        version: latest,
+        date: parse_nvidia_date(&json_field(info, "ReleaseDateTime")),
+        size_bytes: parse_size_text(&json_field(info, "DownloadURLFileSize")),
+        match_rank: device.current_rank(),
+        payload: OfferPayload::Nvidia { url: download },
+    }))
+}
+
+pub fn driver_backup_dir() -> PathBuf {
+    AppSettings::app_data_dir().join("DriverBackup")
+}
+
+fn history_path() -> PathBuf {
+    AppSettings::app_data_dir().join("drivers.json")
+}
+
+fn safe_folder_name(text: &str) -> String {
+    let cleaned: String = text
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == ' ' || c == '-' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let short: String = cleaned.trim().trim_matches('.').chars().take(60).collect();
+    if short.trim().is_empty() {
+        "device".to_string()
+    } else {
+        short.trim().to_string()
+    }
+}
+
+pub fn system_tool(name: &str) -> String {
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut buffer = [0u16; 1024];
+    let len = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    let directory = if len > 0 && len < buffer.len() {
+        String::from_utf16_lossy(&buffer[..len])
+    } else {
+        String::from("C:\\Windows\\System32")
+    };
+    Path::new(&directory)
+        .join(name)
+        .to_string_lossy()
+        .to_string()
+}
+
+fn pnputil(args: &[&str]) -> Result<(i32, String), String> {
+    run_with_timeout(
+        &system_tool("pnputil.exe"),
+        args,
+        true,
+        Duration::from_secs(900),
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub instance_id: String,
+    pub name: String,
+    pub old_version: String,
+    pub old_date: Option<DriverDate>,
+    pub new_version: String,
+    pub new_inf: String,
+    pub backup_dir: Option<PathBuf>,
+    pub stamp: String,
+}
+
+pub fn load_history() -> Vec<HistoryEntry> {
+    std::fs::read_to_string(history_path())
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn save_history(entries: &[HistoryEntry]) -> Result<(), String> {
+    let path = history_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let text = serde_json::to_string_pretty(entries).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+}
+
+fn export_current_driver(device: &Device, stamp: &str) -> Result<Option<PathBuf>, String> {
+    let inf = device.inf.trim();
+    if !inf.to_ascii_lowercase().starts_with("oem") {
+        return Ok(None);
+    }
+    let folder = format!("{} - {}", safe_folder_name(device.display_name()), inf);
+    let target = driver_backup_dir().join(stamp).join(folder);
+    std::fs::create_dir_all(&target).map_err(|e| format!("{}: {}", target.display(), e))?;
+    let target_text = target.to_string_lossy().to_string();
+    let (code, output) = pnputil(&["/export-driver", inf, &target_text])?;
+    if code == 0 {
+        Ok(Some(target))
+    } else {
+        Err(format!("pnputil {}: {}", code, output))
+    }
+}
+
+fn download_with_progress(
+    url: &str,
+    target: &Path,
+    report: &mut dyn FnMut(TaskState),
+) -> Result<(), String> {
+    let mut last: Option<u8> = None;
+    report(TaskState::Downloading(None));
+    http::download(url, target, &mut |done, total| {
+        let percent = total
+            .filter(|t| *t > 0)
+            .map(|t| (done.saturating_mul(100) / t).min(100) as u8);
+        if percent != last {
+            last = percent;
+            report(TaskState::Downloading(percent));
+        }
+    })
+}
+
+fn install_package(
+    before: &Device,
+    offer: &DriverOffer,
+    update_id: &str,
+    direct_url: Option<&str>,
+    report: &mut dyn FnMut(TaskState),
+) -> Result<bool, String> {
+    let details = catalog_details(update_id);
+    let (version, date) = match details {
+        Ok(details) => {
+            let rank = before.match_rank(&details.hardware_ids);
+            if !supports_arch(&details.arch, native_arch())
+                || rank.is_none_or(|rank| rank > before.current_rank())
+                || !is_newer(before, details.version_date, &details.version)
+            {
+                return Err(format!("Driver match: {update_id}"));
+            }
+            (details.version, details.version_date)
+        }
+        Err(_) if direct_url.is_some() => (offer.version.clone(), offer.date),
+        Err(err) => return Err(err),
+    };
+    let version = parse_version(&version).ok_or_else(|| format!("Driver version: {update_id}"))?;
+    let url = match direct_url {
+        Some(url) => url.to_string(),
+        None => catalog_download_url(update_id)?,
+    };
+    let work = http::DownloadDirectory::new()?;
+    let files = work.path().join("files");
+    std::fs::create_dir(&files).map_err(|e| e.to_string())?;
+    let cab = work.path().join("package.cab");
+    download_with_progress(&url, &cab, report)?;
+    report(TaskState::Installing);
+    let (code, output) = run_with_timeout(
+        &system_tool("expand.exe"),
+        &[&cab.to_string_lossy(), "-F:*", &files.to_string_lossy()],
+        true,
+        Duration::from_secs(600),
+    )?;
+    if code != 0 {
+        return Err(format!("expand {code}: {output}"));
+    }
+    let pattern = files.join("*.inf");
+    let (code, output) = pnputil(&["/add-driver", &pattern.to_string_lossy(), "/subdirs"])?;
+    if !matches!(code, 0 | 259) {
+        return Err(format!("pnputil {code}: {output}"));
+    }
+    install_best_matching_driver(before, version, date)
+}
+
+fn install_best_matching_driver(
+    before: &Device,
+    version: [u32; 4],
+    date: Option<DriverDate>,
+) -> Result<bool, String> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        DiInstallDevice, SetupDiBuildDriverInfoList, SetupDiGetDeviceInstallParamsW,
+        SetupDiGetSelectedDriverW, SetupDiSelectBestCompatDrv, SetupDiSetDeviceInstallParamsW,
+        DI_QUIETINSTALL, SPDIT_COMPATDRIVER, SP_DEVINSTALL_PARAMS_W, SP_DRVINFO_DATA_V2_W,
+    };
+    with_device(&before.instance_id, |set, data| {
+        let current = read_device(set, data);
+        if current.driver_signature() != before.driver_signature() {
+            return Err(current.display_name().to_string());
+        }
+        let mut data = *data;
+        let mut params: SP_DEVINSTALL_PARAMS_W = unsafe { std::mem::zeroed() };
+        params.cbSize = std::mem::size_of::<SP_DEVINSTALL_PARAMS_W>() as u32;
+        let mut driver: SP_DRVINFO_DATA_V2_W = unsafe { std::mem::zeroed() };
+        driver.cbSize = std::mem::size_of::<SP_DRVINFO_DATA_V2_W>() as u32;
+        let picked = unsafe {
+            if SetupDiGetDeviceInstallParamsW(set, &data, &mut params) == 0 {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+            params.Flags |= DI_QUIETINSTALL;
+            SetupDiSetDeviceInstallParamsW(set, &data, &params) != 0
+                && SetupDiBuildDriverInfoList(set, &mut data, SPDIT_COMPATDRIVER) != 0
+                && SetupDiSelectBestCompatDrv(set, &mut data) != 0
+                && SetupDiGetSelectedDriverW(set, &data, &mut driver) != 0
+        };
+        if !picked {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        let selected =
+            [48, 32, 16, 0].map(|shift| ((driver.DriverVersion >> shift) & 0xffff) as u32);
+        let ft = driver.DriverDate;
+        let selected_date =
+            filetime_to_date((u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime));
+        if selected != version || date.is_some_and(|expected| selected_date != Some(expected)) {
+            return Ok(false);
+        }
+        let mut reboot = 0;
+        if unsafe { DiInstallDevice(std::ptr::null_mut(), set, &data, &driver, 0, &mut reboot) }
+            == 0
+        {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        Ok(reboot != 0)
+    })
+    .ok_or_else(|| before.display_name().to_string())?
+}
+
+fn install_nvidia(url: &str, report: &mut dyn FnMut(TaskState)) -> Result<bool, String> {
+    let work = http::DownloadDirectory::new()?;
+    let files = work.path().join("files");
+    std::fs::create_dir(&files).map_err(|e| e.to_string())?;
+    let package = work.path().join("package.exe");
+    download_with_progress(url, &package, report)?;
+    http::verify_installer(&package)?;
+    report(TaskState::Installing);
+    let (code, output) = run_with_timeout(
+        &system_tool("tar.exe"),
+        &[
+            "-xf",
+            &package.to_string_lossy(),
+            "-C",
+            &files.to_string_lossy(),
+        ],
+        true,
+        Duration::from_secs(1200),
+    )?;
+    let setup = files.join("setup.exe");
+    if code != 0 || !setup.is_file() {
+        return Err(format!("tar {code}: {output}"));
+    }
+    http::verify_installer(&setup)?;
+    let (code, _) = run_with_timeout(
+        &setup.to_string_lossy(),
+        &["-s", "-noreboot", "-noeula", "-nofinish", "Display.Driver"],
+        false,
+        Duration::from_secs(2700),
+    )?;
+    match code {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(format!("NVIDIA setup {code}")),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallOutcome {
+    Updated { reboot: bool },
+    Kept,
+}
+
+fn install_driver(
+    device: &Device,
+    offer: &DriverOffer,
+    stamp: &str,
+    report: &mut dyn FnMut(TaskState),
+) -> Result<(InstallOutcome, Option<HistoryEntry>), String> {
+    report(TaskState::Preparing);
+    let before =
+        read_device_by_id(&device.instance_id).ok_or_else(|| device.display_name().to_string())?;
+    if before.driver_signature() != device.driver_signature()
+        || before.hardware_ids != device.hardware_ids
+    {
+        return Err(before.display_name().to_string());
+    }
+    let backup_dir = export_current_driver(&before, stamp)?;
+    let reboot = match &offer.payload {
+        OfferPayload::Package { update_id, url } => {
+            install_package(&before, offer, update_id, url.as_deref(), report)?
+        }
+        OfferPayload::Nvidia { url } => install_nvidia(url, report)?,
+    };
+    let after = read_device_by_id(&device.instance_id);
+    let changed = after
+        .as_ref()
+        .is_some_and(|now| now.driver_signature() != before.driver_signature());
+    if !changed {
+        let outcome = if reboot {
+            InstallOutcome::Updated { reboot }
+        } else {
+            InstallOutcome::Kept
+        };
+        return Ok((outcome, None));
+    }
+    let now = after.unwrap_or_else(|| before.clone());
+    let entry = HistoryEntry {
+        instance_id: device.instance_id.clone(),
+        name: device.display_name().to_string(),
+        old_version: before.version.clone(),
+        old_date: before.date,
+        new_version: now.version.clone(),
+        new_inf: now.inf.clone(),
+        backup_dir,
+        stamp: stamp.to_string(),
+    };
+    Ok((InstallOutcome::Updated { reboot }, Some(entry)))
+}
+
+fn rollback(entry: &HistoryEntry) -> Result<bool, String> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        DiRollbackDriver, ROLLBACK_FLAG_NO_UI,
+    };
+    let before = read_device_by_id(&entry.instance_id).ok_or_else(|| entry.name.clone())?;
+    if !before.inf.eq_ignore_ascii_case(&entry.new_inf) || before.version != entry.new_version {
+        return Err(entry.name.clone());
+    }
+    with_device(&entry.instance_id, |set, data| {
+        let mut reboot = 0;
+        if unsafe {
+            DiRollbackDriver(
+                set,
+                data,
+                std::ptr::null_mut(),
+                ROLLBACK_FLAG_NO_UI,
+                &mut reboot,
+            )
+        } == 0
+        {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        Ok(reboot != 0)
+    })
+    .ok_or_else(|| entry.name.clone())?
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TaskKey {
+    Device(String),
+    Rollback(String),
+    Component(ComponentId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskState {
+    Queued,
+    Preparing,
+    Downloading(Option<u8>),
+    Installing,
+    Done { reboot: bool },
+    Kept,
+    Failed(String),
+}
+
+impl TaskState {
+    pub fn is_running(&self) -> bool {
+        matches!(
+            self,
+            TaskState::Queued
+                | TaskState::Preparing
+                | TaskState::Downloading(_)
+                | TaskState::Installing
+        )
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum InstallJob {
+    Driver(Device, DriverOffer),
+    Component(ComponentId),
+    Rollback(HistoryEntry),
+}
+
+impl InstallJob {
+    pub fn key(&self) -> TaskKey {
+        match self {
+            InstallJob::Driver(device, _) => TaskKey::Device(device.instance_id.clone()),
+            InstallJob::Component(id) => TaskKey::Component(*id),
+            InstallJob::Rollback(entry) => TaskKey::Rollback(entry.instance_id.clone()),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum DriverEvent {
+    Devices(Vec<Device>),
+    Offers(Vec<DriverOffer>),
+    Progress {
+        done: usize,
+        total: usize,
+    },
+    SourceFailed(DriverSource, String),
+    WuBlocked,
+    Components(Vec<ComponentStatus>),
+    ComponentRefreshed(ComponentStatus),
+    SearchFinished,
+    Task(TaskKey, TaskState),
+    DeviceRefreshed(Device),
+    RestoreFailed(Vec<InstallJob>, String),
+    History(Vec<HistoryEntry>),
+    BatchFinished {
+        reboot: bool,
+        failed: usize,
+        updated: bool,
+    },
+}
+
+pub type Notify = Arc<dyn Fn() + Send + Sync>;
+
+fn create_driver_restore_point() -> Result<(), String> {
+    let script = r#"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$ErrorActionPreference = 'Stop'
+$description = 'Overload Drivers ' + [Guid]::NewGuid().ToString('N')
+Checkpoint-Computer -Description $description -RestorePointType DEVICE_DRIVER_INSTALL
+$point = Get-ComputerRestorePoint | Where-Object Description -eq $description | Select-Object -First 1
+if (-not $point) { exit 1 }"#;
+    let (code, output) = run_with_timeout(
+        &system_tool("WindowsPowerShell\\v1.0\\powershell.exe"),
+        &["-NoProfile", "-NonInteractive", "-Command", script],
+        true,
+        Duration::from_secs(180),
+    )?;
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(output)
+    }
+}
+
+pub fn run_search(generation: u64, build: u32, tx: Sender<(u64, DriverEvent)>, notify: Notify) {
+    let send = move |event: DriverEvent| {
+        let _ = tx.send((generation, event));
+        notify();
+    };
+    let send = Arc::new(send);
+    let devices = scan_devices();
+    send(DriverEvent::Devices(devices.clone()));
+
+    let mut groups: Vec<(String, Vec<Device>)> = Vec::new();
+    for device in &devices {
+        let Some(key) = catalog_key(device) else {
+            continue;
+        };
+        match groups.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, list)) => list.push(device.clone()),
+            None => groups.push((key, vec![device.clone()])),
+        }
+    }
+    groups.sort_by_key(|(_, devices)| devices.iter().any(Device::needs_driver));
+    let arch = native_arch();
+    let nvidia: Vec<Device> = devices
+        .iter()
+        .filter(|d| arch == "amd64" && is_nvidia_gpu(d))
+        .cloned()
+        .collect();
+    let total = groups.len() + nvidia.len() + 2;
+    let done = Arc::new(AtomicUsize::new(0));
+    let step = {
+        let done = Arc::clone(&done);
+        let send = Arc::clone(&send);
+        Arc::new(move || {
+            let now = done.fetch_add(1, Ordering::SeqCst) + 1;
+            send(DriverEvent::Progress { done: now, total });
+        })
+    };
+    send(DriverEvent::Progress { done: 0, total });
+
+    let mut handles = Vec::new();
+    {
+        let send = Arc::clone(&send);
+        let step = Arc::clone(&step);
+        handles.push(std::thread::spawn(move || {
+            send(DriverEvent::Components(runtimes::detect_all()));
+            step();
+        }));
+    }
+    {
+        let send = Arc::clone(&send);
+        let step = Arc::clone(&step);
+        let devices = devices.clone();
+        handles.push(std::thread::spawn(move || {
+            if wu_blocked() {
+                send(DriverEvent::WuBlocked);
+            } else {
+                match wu_offers(&devices) {
+                    Ok(offers) => send(DriverEvent::Offers(offers)),
+                    Err(err) => send(DriverEvent::SourceFailed(DriverSource::WindowsUpdate, err)),
+                }
+            }
+            step();
+        }));
+    }
+    if !nvidia.is_empty() {
+        let send = Arc::clone(&send);
+        let step = Arc::clone(&step);
+        handles.push(std::thread::spawn(move || {
+            for device in nvidia {
+                match nvidia_offer(&device, build) {
+                    Ok(Some(offer)) => send(DriverEvent::Offers(vec![offer])),
+                    Ok(None) => {}
+                    Err(err) => send(DriverEvent::SourceFailed(DriverSource::Nvidia, err)),
+                }
+                step();
+            }
+        }));
+    }
+    let queue = Arc::new(Mutex::new(groups));
+    let ctx = Arc::new(CatalogContext {
+        build,
+        arch,
+        deadline: Instant::now() + CATALOG_TIME_BUDGET,
+        details: Mutex::new(HashMap::new()),
+    });
+    let last_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    for _ in 0..CATALOG_THREADS {
+        let queue = Arc::clone(&queue);
+        let ctx = Arc::clone(&ctx);
+        let send = Arc::clone(&send);
+        let step = Arc::clone(&step);
+        let last_error = Arc::clone(&last_error);
+        handles.push(std::thread::spawn(move || loop {
+            let next = queue.lock().ok().and_then(|mut q| q.pop());
+            let Some((key, group)) = next else {
+                break;
+            };
+            let failure = match catalog_offers(&key, &group, &ctx) {
+                Ok((offers, failure)) => {
+                    if !offers.is_empty() {
+                        send(DriverEvent::Offers(offers));
+                    }
+                    failure
+                }
+                Err(err) => Some(err),
+            };
+            if let Some(err) = failure {
+                if let Ok(mut slot) = last_error.lock() {
+                    *slot = Some(err);
+                }
+            }
+            step();
+        }));
+    }
+    for handle in handles {
+        let _ = handle.join();
+    }
+    if let Some(err) = last_error.lock().ok().and_then(|slot| slot.clone()) {
+        send(DriverEvent::SourceFailed(DriverSource::Catalog, err));
+    }
+    send(DriverEvent::SearchFinished);
+}
+
+pub fn run_installs(
+    jobs: Vec<InstallJob>,
+    skip_restore: bool,
+    tx: Sender<(u64, DriverEvent)>,
+    notify: Notify,
+) {
+    let send = move |event: DriverEvent| {
+        let _ = tx.send((0, event));
+        notify();
+    };
+    for job in &jobs {
+        send(DriverEvent::Task(job.key(), TaskState::Queued));
+    }
+    let first_driver = jobs
+        .iter()
+        .find(|job| matches!(job, InstallJob::Driver(..)))
+        .map(|job| job.key());
+    if let (Some(key), false) = (first_driver, skip_restore) {
+        send(DriverEvent::Task(key, TaskState::Preparing));
+        if let Err(err) = create_driver_restore_point() {
+            send(DriverEvent::RestoreFailed(jobs, err));
+            return;
+        }
+    }
+    let stamp = local_stamp();
+    let mut history = load_history();
+    let mut reboot_any = false;
+    let mut failed = 0usize;
+    let mut updated = false;
+    for job in jobs {
+        let key = job.key();
+        let mut report = |state: TaskState| send(DriverEvent::Task(key.clone(), state));
+        let result: Result<TaskState, String> = match &job {
+            InstallJob::Driver(device, offer) => install_driver(device, offer, &stamp, &mut report)
+                .map(|(outcome, entry)| {
+                    if let Some(entry) = entry {
+                        history.retain(|old| old.instance_id != entry.instance_id);
+                        history.push(entry);
+                        let _ = save_history(&history);
+                    }
+                    match outcome {
+                        InstallOutcome::Updated { reboot } => TaskState::Done { reboot },
+                        InstallOutcome::Kept => TaskState::Kept,
+                    }
+                }),
+            InstallJob::Component(id) => {
+                runtimes::install(*id, &mut report).map(|reboot| TaskState::Done { reboot })
+            }
+            InstallJob::Rollback(entry) => {
+                report(TaskState::Installing);
+                rollback(entry).map(|reboot| {
+                    history.retain(|old| old.instance_id != entry.instance_id);
+                    let _ = save_history(&history);
+                    TaskState::Done { reboot }
+                })
+            }
+        };
+        let state = result.unwrap_or_else(|err| {
+            failed += 1;
+            TaskState::Failed(err)
+        });
+        if let TaskState::Done { reboot } = state {
+            reboot_any |= reboot;
+            updated = true;
+        }
+        send(DriverEvent::Task(key.clone(), state));
+        match &key {
+            TaskKey::Device(id) | TaskKey::Rollback(id) => {
+                if let Some(device) = read_device_by_id(id) {
+                    send(DriverEvent::DeviceRefreshed(device));
+                }
+            }
+            TaskKey::Component(id) => {
+                send(DriverEvent::ComponentRefreshed(runtimes::detect_one(*id)))
+            }
+        }
+    }
+    send(DriverEvent::History(history));
+    send(DriverEvent::BatchFinished {
+        reboot: reboot_any,
+        failed,
+        updated,
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn device(hwids: &[&str], matching: &str, version: &str, date: Option<DriverDate>) -> Device {
+        Device {
+            instance_id: "PCI\\TEST".into(),
+            name: "Test".into(),
+            class: "Net".into(),
+            manufacturer: String::new(),
+            hardware_ids: hwids.iter().map(|s| s.to_string()).collect(),
+            compatible_ids: vec!["PCI\\CC_0280".into()],
+            version: version.into(),
+            date,
+            provider: String::new(),
+            inf: "oem12.inf".into(),
+            matching_id: matching.into(),
+            problem: 0,
+        }
+    }
+
+    fn date(year: u16, month: u8, day: u8) -> Option<DriverDate> {
+        Some(DriverDate { year, month, day })
+    }
+
+    #[test]
+    fn filetime_converts_to_calendar_date() {
+        assert_eq!(filetime_to_date(132_539_328_000_000_000), date(2021, 1, 1));
+        assert_eq!(filetime_to_date(0), None);
+    }
+
+    #[test]
+    fn newer_rule_follows_date_then_version() {
+        let d = device(
+            &["PCI\\VEN_8086&DEV_2725"],
+            "PCI\\VEN_8086&DEV_2725",
+            "23.10.0.8",
+            date(2025, 3, 1),
+        );
+        assert!(is_newer(&d, date(2026, 4, 13), "24.40.0.4"));
+        assert!(!is_newer(&d, date(2024, 1, 1), "99.0.0.0"));
+        assert!(is_newer(&d, date(2025, 3, 1), "23.10.0.9"));
+        assert!(!is_newer(&d, date(2025, 3, 1), "23.10.0.8"));
+    }
+
+    #[test]
+    fn compatible_match_is_generic() {
+        let d = device(
+            &["PCI\\VEN_8086&DEV_2725"],
+            "PCI\\CC_0280",
+            "1.0",
+            date(2006, 6, 21),
+        );
+        assert!(d.is_generic());
+        assert!(is_newer(&d, date(2001, 1, 1), "0.1"));
+    }
+
+    #[test]
+    fn rank_blocks_less_specific_driver() {
+        let d = device(
+            &[
+                "PCI\\VEN_8086&DEV_2725&SUBSYS_00248086",
+                "PCI\\VEN_8086&DEV_2725",
+            ],
+            "PCI\\VEN_8086&DEV_2725&SUBSYS_00248086",
+            "1.0",
+            date(2025, 1, 1),
+        );
+        let generic: HashSet<String> = ["pci\\ven_8086&dev_2725".to_string()].into_iter().collect();
+        assert_eq!(d.match_rank(&generic), Some(1));
+        assert_eq!(d.current_rank(), 0);
+    }
+
+    #[test]
+    fn pci_model_compatible_id_is_specific() {
+        let mut device = device(
+            &[
+                "PCI\\VEN_14E4&DEV_43A0&SUBSYS_0000106B",
+                "PCI\\VEN_14E4&DEV_43A0&CC_0280",
+            ],
+            "PCI\\VEN_14E4&DEV_43A0",
+            "7.77.119.0",
+            date(2020, 4, 21),
+        );
+        device.compatible_ids = vec!["PCI\\VEN_14E4&DEV_43A0".into(), "PCI\\CC_0280".into()];
+        assert_eq!(device.current_rank(), 2);
+        assert_eq!(
+            device.match_rank(&HashSet::from(["pci\\ven_14e4&dev_43a0".into()])),
+            Some(2)
+        );
+        assert_eq!(
+            device.match_rank(&HashSet::from(["pci\\cc_0280".into()])),
+            None
+        );
+        assert!(!is_newer(&device, date(2016, 10, 17), "7.35.351.0"));
+        assert!(supports_arch("AMD64 , X86", "amd64"));
+        assert!(!supports_arch("AMD64 , X86", "arm64"));
+    }
+
+    #[test]
+    #[ignore]
+    fn live_legacy_catalog_offer_and_download() {
+        let mut broadcom = device(&["PCI\\VEN_14E4&DEV_43A0&SUBSYS_0000106B"], "", "", None);
+        broadcom.inf.clear();
+        broadcom.compatible_ids = vec!["PCI\\VEN_14E4&DEV_43A0".into()];
+        let context = CatalogContext {
+            build: 26100,
+            arch: "amd64",
+            deadline: Instant::now() + CATALOG_TIME_BUDGET,
+            details: Mutex::new(HashMap::new()),
+        };
+        let (offers, failure) =
+            catalog_offers("PCI\\VEN_14E4&DEV_43A0", &[broadcom], &context).unwrap();
+        assert!(failure.is_none(), "{failure:?}");
+        let offer = offers.first().expect("BCM4360 driver");
+        let OfferPayload::Package { update_id, .. } = &offer.payload else {
+            panic!("Catalog package");
+        };
+        let url = catalog_download_url(update_id).expect("BCM4360 CAB link");
+        assert!(url.starts_with("https://"));
+        println!("BCM4360 {} · {}", offer.version, update_id);
+
+        let mut intel = device(&["PCI\\VEN_8086&DEV_2725&SUBSYS_00248086"], "", "", None);
+        intel.inf.clear();
+        let (offers, failure) =
+            catalog_offers("PCI\\VEN_8086&DEV_2725", &[intel], &context).unwrap();
+        assert!(failure.is_none(), "{failure:?}");
+        assert_eq!(offers.first().expect("AX210 driver").match_rank, 0);
+        assert!(!scan_devices().is_empty());
+    }
+
+    #[test]
+    fn nvidia_version_mapping() {
+        assert_eq!(
+            nvidia_installed_version("32.0.16.2147").as_deref(),
+            Some("621.47")
+        );
+        assert_eq!(
+            nvidia_installed_version("31.0.15.5222").as_deref(),
+            Some("552.22")
+        );
+        assert_eq!(
+            nvidia_installed_version("32.0.15.6094").as_deref(),
+            Some("560.94")
+        );
+        assert_eq!(parse_nvidia_date("Tue Dec 01, 2026"), date(2026, 12, 1));
+    }
+
+    #[test]
+    fn products_respect_build() {
+        let win10 = "Windows 10, version 1809 and later, Servicing Drivers, Windows 10 S, version 1809 and later, Servicing Drivers";
+        let win11_25h2 = "Windows 11 Client, version 25H2 and later, Servicing Drivers";
+        assert!(product_fits(win10, 19045));
+        assert!(product_fits(win10, 26100));
+        assert!(!product_fits(win10, 17134));
+        assert!(!product_fits(win11_25h2, 26100));
+        assert!(product_fits(win11_25h2, 26200));
+        assert!(!product_fits(win11_25h2, 19045));
+        assert!(!product_fits(
+            "Windows Server 2016 and Later Servicing Drivers",
+            26100
+        ));
+    }
+
+    #[test]
+    fn catalog_keys_for_common_buses() {
+        let mut d = device(
+            &["PCI\\VEN_14E4&DEV_43A0&SUBSYS_0000106B&REV_03"],
+            "",
+            "",
+            None,
+        );
+        assert_eq!(catalog_key(&d).as_deref(), Some("PCI\\VEN_14E4&DEV_43A0"));
+        d.hardware_ids = vec!["USB\\VID_0BDA&PID_8771&REV_0200".into()];
+        assert_eq!(catalog_key(&d).as_deref(), Some("USB\\VID_0BDA&PID_8771"));
+        d.hardware_ids = vec!["HDAUDIO\\FUNC_01&VEN_10EC&DEV_0897&SUBSYS_1458A0C3&REV_1003".into()];
+        assert_eq!(
+            catalog_key(&d).as_deref(),
+            Some("HDAUDIO\\FUNC_01&VEN_10EC&DEV_0897")
+        );
+        d.hardware_ids = vec!["ACPI\\PNP0C0A".into()];
+        assert_eq!(catalog_key(&d), None);
+    }
+
+    #[test]
+    fn version_found_in_titles() {
+        assert_eq!(
+            version_in_text("Intel - Net - 24.40.0.4").as_deref(),
+            Some("24.40.0.4")
+        );
+        assert_eq!(
+            version_in_text("Intel net Driver Update (24.40.0.4)").as_deref(),
+            Some("24.40.0.4")
+        );
+        assert_eq!(parse_size_text("23.3 MB"), (23.3 * 1024.0 * 1024.0) as u64);
+        assert_eq!(
+            parse_size_text("1.04 GB"),
+            (1.04 * 1024.0 * 1024.0 * 1024.0) as u64
+        );
+    }
+
+    #[test]
+    fn nvidia_offer_wins_only_when_newer() {
+        let catalog = DriverOffer {
+            instance_id: "x".into(),
+            source: DriverSource::Catalog,
+            title: String::new(),
+            version: "32.0.16.2147".into(),
+            date: date(2026, 11, 28),
+            size_bytes: 0,
+            match_rank: 0,
+            payload: OfferPayload::Package {
+                update_id: String::new(),
+                url: None,
+            },
+        };
+        let mut nvidia = DriverOffer {
+            source: DriverSource::Nvidia,
+            version: "621.47".into(),
+            date: date(2026, 12, 1),
+            payload: OfferPayload::Nvidia { url: String::new() },
+            ..catalog.clone()
+        };
+        assert!(!better_offer(&nvidia, &catalog));
+        assert!(better_offer(&catalog, &nvidia));
+        nvidia.version = "625.10".into();
+        assert!(better_offer(&nvidia, &catalog));
+    }
+
+    #[test]
+    #[ignore]
+    fn live_scan_and_catalog() {
+        let devices = scan_devices();
+        assert!(!devices.is_empty());
+        let ctx = CatalogContext {
+            build: 26100,
+            arch: native_arch(),
+            deadline: Instant::now() + CATALOG_TIME_BUDGET,
+            details: Mutex::new(HashMap::new()),
+        };
+        let mut keys = HashSet::new();
+        for device in &devices {
+            println!(
+                "{} | {} | {} | {:?} | {}",
+                device.display_name(),
+                device.class,
+                device.version,
+                device.date,
+                device.hardware_ids.first().cloned().unwrap_or_default()
+            );
+            if let Some(key) = catalog_key(device) {
+                if keys.insert(key.clone()) {
+                    match catalog_offers(&key, std::slice::from_ref(device), &ctx) {
+                        Ok((offers, failure)) => {
+                            assert!(failure.is_none(), "{failure:?}");
+                            for offer in offers {
+                                println!(
+                                    "    OFFER {} {} {:?} {}",
+                                    offer.title, offer.version, offer.date, offer.size_bytes
+                                );
+                            }
+                        }
+                        Err(err) => println!("    ERR {}", err),
+                    }
+                }
+            }
+            if is_nvidia_gpu(device) {
+                println!("    NVIDIA {:?}", nvidia_offer(device, 26100));
+            }
+        }
+    }
+}

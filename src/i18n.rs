@@ -1,3 +1,5 @@
+use crate::tweaks::drivers::{DriverDate, DriverSource};
+use crate::tweaks::runtimes::{ComponentId, ComponentState};
 use crate::tweaks::{ActionId, Category, PresetKind, RiskLevel, TweakId};
 use serde::{Deserialize, Serialize};
 
@@ -83,6 +85,7 @@ impl Strings {
             (Language::PtBr, Category::Maintenance) => "Limpeza",
             (Language::PtBr, Category::Network) => "Rede",
             (Language::PtBr, Category::Apps) => "Aplicativos",
+            (Language::PtBr, Category::Drivers) => "Drivers",
 
             (Language::En, Category::Overview) => "Home",
             (Language::En, Category::AiCopilot) => "AI and Copilot",
@@ -93,6 +96,7 @@ impl Strings {
             (Language::En, Category::Maintenance) => "Cleanup",
             (Language::En, Category::Network) => "Network",
             (Language::En, Category::Apps) => "Installed apps",
+            (Language::En, Category::Drivers) => "Drivers",
 
             (Language::Es, Category::Overview) => "Inicio",
             (Language::Es, Category::AiCopilot) => "IA y Copilot",
@@ -103,6 +107,7 @@ impl Strings {
             (Language::Es, Category::Maintenance) => "Limpieza",
             (Language::Es, Category::Network) => "Red",
             (Language::Es, Category::Apps) => "Aplicaciones",
+            (Language::Es, Category::Drivers) => "Controladores",
 
             (Language::De, Category::Overview) => "Start",
             (Language::De, Category::AiCopilot) => "KI und Copilot",
@@ -113,6 +118,7 @@ impl Strings {
             (Language::De, Category::Maintenance) => "Bereinigung",
             (Language::De, Category::Network) => "Netzwerk",
             (Language::De, Category::Apps) => "Installierte Apps",
+            (Language::De, Category::Drivers) => "Treiber",
 
             (Language::Ru, Category::Overview) => "Главная",
             (Language::Ru, Category::AiCopilot) => "ИИ и Copilot",
@@ -123,6 +129,7 @@ impl Strings {
             (Language::Ru, Category::Maintenance) => "Очистка",
             (Language::Ru, Category::Network) => "Сеть",
             (Language::Ru, Category::Apps) => "Все приложения",
+            (Language::Ru, Category::Drivers) => "Драйверы",
 
             (Language::Zh, Category::Overview) => "主页",
             (Language::Zh, Category::AiCopilot) => "AI 与 Copilot",
@@ -133,6 +140,7 @@ impl Strings {
             (Language::Zh, Category::Maintenance) => "清理",
             (Language::Zh, Category::Network) => "网络",
             (Language::Zh, Category::Apps) => "已安装应用",
+            (Language::Zh, Category::Drivers) => "驱动程序",
         }
     }
 
@@ -1434,6 +1442,788 @@ impl Strings {
             Language::De => format!("{} ist noch installiert", name),
             Language::Ru => format!("Не удалено: {}", name),
             Language::Zh => format!("{} 仍未卸载", name),
+        }
+    }
+
+    pub fn drivers_searching(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Procurando drivers",
+            Language::En => "Searching for drivers",
+            Language::Es => "Buscando controladores",
+            Language::De => "Treiber werden gesucht",
+            Language::Ru => "Поиск драйверов",
+            Language::Zh => "正在查找驱动程序",
+        }
+    }
+
+    pub fn drivers_progress(&self, done: usize, total: usize) -> String {
+        match self.lang {
+            Language::PtBr => format!("{} de {} verificações", done, total),
+            Language::En => format!("{} of {} checks", done, total),
+            Language::Es => format!("{} de {} comprobaciones", done, total),
+            Language::De => format!("{} von {} Prüfungen", done, total),
+            Language::Ru => format!("Проверено {} из {}", done, total),
+            Language::Zh => format!("已检查 {}/{}", done, total),
+        }
+    }
+
+    pub fn drivers_updates_count(&self, count: usize) -> String {
+        match (self.lang, count == 1) {
+            (Language::PtBr, true) => "1 atualização disponível".to_string(),
+            (Language::PtBr, false) => format!("{} atualizações disponíveis", count),
+            (Language::En, true) => "1 update available".to_string(),
+            (Language::En, false) => format!("{} updates available", count),
+            (Language::Es, true) => "1 actualización disponible".to_string(),
+            (Language::Es, false) => format!("{} actualizaciones disponibles", count),
+            (Language::De, true) => "1 Update verfügbar".to_string(),
+            (Language::De, false) => format!("{} Updates verfügbar", count),
+            (Language::Ru, _) => format!("Доступно обновлений: {}", count),
+            (Language::Zh, _) => format!("有 {} 个可用更新", count),
+        }
+    }
+
+    pub fn drivers_devices_checked(&self, count: usize) -> String {
+        match self.lang {
+            Language::PtBr => format!("{} dispositivos verificados", count),
+            Language::En => format!("{} devices checked", count),
+            Language::Es => format!("{} dispositivos revisados", count),
+            Language::De => format!("{} Geräte geprüft", count),
+            Language::Ru => format!("Проверено устройств: {}", count),
+            Language::Zh => format!("已检查 {} 个设备", count),
+        }
+    }
+
+    pub fn drivers_all_current(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Nenhuma atualização encontrada",
+            Language::En => "No updates found",
+            Language::Es => "No se encontraron actualizaciones",
+            Language::De => "Keine Updates gefunden",
+            Language::Ru => "Обновления не найдены",
+            Language::Zh => "未找到更新",
+        }
+    }
+
+    pub fn drivers_installing(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Instalando atualizações",
+            Language::En => "Installing updates",
+            Language::Es => "Instalando actualizaciones",
+            Language::De => "Updates werden installiert",
+            Language::Ru => "Установка обновлений",
+            Language::Zh => "正在安装更新",
+        }
+    }
+
+    pub fn drivers_search_incomplete(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Busca incompleta",
+            Language::En => "Search incomplete",
+            Language::Es => "Búsqueda incompleta",
+            Language::De => "Suche unvollständig",
+            Language::Ru => "Поиск выполнен не полностью",
+            Language::Zh => "搜索未完成",
+        }
+    }
+
+    pub fn drivers_batch_sensitive(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Atualize os drivers marcados com cuidado um por vez",
+            Language::En => "Update drivers marked with caution one at a time",
+            Language::Es => "Actualiza uno por uno los controladores marcados con precaución",
+            Language::De => "Treiber mit Warnhinweis einzeln aktualisieren",
+            Language::Ru => "Обновляйте драйверы с предупреждением по одному",
+            Language::Zh => "请逐个更新标有注意提示的驱动程序",
+        }
+    }
+
+    pub fn drivers_reboot_hint(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Reinicie o PC para concluir",
+            Language::En => "Restart the PC to finish",
+            Language::Es => "Reinicia el PC para terminar",
+            Language::De => "Starten Sie den PC neu, um abzuschließen",
+            Language::Ru => "Перезагрузите ПК для завершения",
+            Language::Zh => "重启电脑以完成",
+        }
+    }
+
+    pub fn drivers_source_failed(&self, sources: &str) -> String {
+        match self.lang {
+            Language::PtBr => format!("Sem resposta de {}", sources),
+            Language::En => format!("No response from {}", sources),
+            Language::Es => format!("Sin respuesta de {}", sources),
+            Language::De => format!("Keine Antwort von {}", sources),
+            Language::Ru => format!("Нет ответа от: {}", sources),
+            Language::Zh => format!("{} 没有响应", sources),
+        }
+    }
+
+    pub fn driver_source(&self, source: DriverSource) -> &'static str {
+        match (self.lang, source) {
+            (Language::Zh, DriverSource::WindowsUpdate) => "Windows 更新",
+            (_, DriverSource::WindowsUpdate) => "Windows Update",
+            (_, DriverSource::Nvidia) => "NVIDIA",
+            (Language::PtBr, DriverSource::Catalog) => "Catálogo do Microsoft Update",
+            (Language::En, DriverSource::Catalog) => "Microsoft Update Catalog",
+            (Language::Es, DriverSource::Catalog) => "Catálogo de Microsoft Update",
+            (Language::De, DriverSource::Catalog) => "Katalog von Microsoft Update",
+            (Language::Ru, DriverSource::Catalog) => "Каталог Центра обновления Майкрософт",
+            (Language::Zh, DriverSource::Catalog) => "Microsoft 更新目录",
+        }
+    }
+
+    pub fn btn_update_all(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Atualizar todos",
+            Language::En => "Update all",
+            Language::Es => "Actualizar todo",
+            Language::De => "Alle aktualisieren",
+            Language::Ru => "Обновить все",
+            Language::Zh => "全部更新",
+        }
+    }
+
+    pub fn btn_search_again(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Buscar de novo",
+            Language::En => "Search again",
+            Language::Es => "Buscar de nuevo",
+            Language::De => "Erneut suchen",
+            Language::Ru => "Искать снова",
+            Language::Zh => "重新搜索",
+        }
+    }
+
+    pub fn btn_update(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Atualizar",
+            Language::En => "Update",
+            Language::Es => "Actualizar",
+            Language::De => "Aktualisieren",
+            Language::Ru => "Обновить",
+            Language::Zh => "更新",
+        }
+    }
+
+    pub fn btn_try_again(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Tentar de novo",
+            Language::En => "Try again",
+            Language::Es => "Reintentar",
+            Language::De => "Erneut versuchen",
+            Language::Ru => "Повторить",
+            Language::Zh => "重试",
+        }
+    }
+
+    pub fn btn_install(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Instalar",
+            Language::En => "Install",
+            Language::Es => "Instalar",
+            Language::De => "Installieren",
+            Language::Ru => "Установить",
+            Language::Zh => "安装",
+        }
+    }
+
+    pub fn btn_rollback(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Voltar driver anterior",
+            Language::En => "Roll back driver",
+            Language::Es => "Revertir al controlador anterior",
+            Language::De => "Vorheriger Treiber",
+            Language::Ru => "Откатить драйвер",
+            Language::Zh => "回退驱动程序",
+        }
+    }
+
+    pub fn btn_rollback_confirm(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Voltar",
+            Language::En => "Roll back",
+            Language::Es => "Revertir",
+            Language::De => "Zurücksetzen",
+            Language::Ru => "Откатить",
+            Language::Zh => "回退",
+        }
+    }
+
+    pub fn btn_open_folder(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Abrir pasta",
+            Language::En => "Open folder",
+            Language::Es => "Abrir carpeta",
+            Language::De => "Ordner öffnen",
+            Language::Ru => "Открыть папку",
+            Language::Zh => "打开文件夹",
+        }
+    }
+
+    pub fn btn_show(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Mostrar",
+            Language::En => "Show",
+            Language::Es => "Mostrar",
+            Language::De => "Anzeigen",
+            Language::Ru => "Показать",
+            Language::Zh => "显示",
+        }
+    }
+
+    pub fn btn_hide(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Ocultar",
+            Language::En => "Hide",
+            Language::Es => "Ocultar",
+            Language::De => "Ausblenden",
+            Language::Ru => "Скрыть",
+            Language::Zh => "隐藏",
+        }
+    }
+
+    pub fn btn_continue(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Continuar",
+            Language::En => "Continue",
+            Language::Es => "Continuar",
+            Language::De => "Fortfahren",
+            Language::Ru => "Продолжить",
+            Language::Zh => "继续",
+        }
+    }
+
+    pub fn btn_unblock(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Desbloquear",
+            Language::En => "Unblock",
+            Language::Es => "Desbloquear",
+            Language::De => "Sperre aufheben",
+            Language::Ru => "Разблокировать",
+            Language::Zh => "解除禁用",
+        }
+    }
+
+    pub fn drivers_wu_blocked_title(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "O Windows Update está bloqueado",
+            Language::En => "Windows Update is blocked",
+            Language::Es => "Windows Update está bloqueado",
+            Language::De => "Windows Update ist gesperrt",
+            Language::Ru => "Windows Update заблокирован",
+            Language::Zh => "Windows 更新已禁用",
+        }
+    }
+
+    pub fn drivers_wu_blocked_desc(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Desbloqueie para incluir o Windows Update na busca. O Catálogo do Microsoft Update continua sendo usado.",
+            Language::En => "Unblock it to include Windows Update in the search. The Microsoft Update Catalog is still used.",
+            Language::Es => "Desbloquéalo para incluir Windows Update en la búsqueda. El Catálogo de Microsoft Update se sigue usando.",
+            Language::De => "Heben Sie die Sperre auf, um Windows Update in die Suche einzubeziehen. Der Katalog von Microsoft Update wird weiter genutzt.",
+            Language::Ru => "Разблокируйте его, чтобы искать и через Windows Update. Каталог Центра обновления Майкрософт используется в любом случае.",
+            Language::Zh => "解除禁用后搜索会包含 Windows 更新。Microsoft 更新目录仍会被使用。",
+        }
+    }
+
+    pub fn drivers_updates_heading(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Atualizações",
+            Language::En => "Updates",
+            Language::Es => "Actualizaciones",
+            Language::De => "Updates",
+            Language::Ru => "Обновления",
+            Language::Zh => "更新",
+        }
+    }
+
+    pub fn drivers_missing_heading(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Sem driver",
+            Language::En => "No driver",
+            Language::Es => "Sin controlador",
+            Language::De => "Kein Treiber",
+            Language::Ru => "Нет драйвера",
+            Language::Zh => "没有驱动程序",
+        }
+    }
+
+    pub fn drivers_history_heading(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Atualizados por aqui",
+            Language::En => "Updated here",
+            Language::Es => "Actualizados aquí",
+            Language::De => "Hier aktualisiert",
+            Language::Ru => "Обновлено здесь",
+            Language::Zh => "在此更新的驱动程序",
+        }
+    }
+
+    pub fn drivers_current_heading(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Outros dispositivos",
+            Language::En => "Other devices",
+            Language::Es => "Otros dispositivos",
+            Language::De => "Weitere Geräte",
+            Language::Ru => "Другие устройства",
+            Language::Zh => "其他设备",
+        }
+    }
+
+    pub fn components_heading(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Componentes de jogos",
+            Language::En => "Game components",
+            Language::Es => "Componentes para juegos",
+            Language::De => "Spielkomponenten",
+            Language::Ru => "Компоненты для игр",
+            Language::Zh => "游戏组件",
+        }
+    }
+
+    pub fn tag_caution(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Cuidado",
+            Language::En => "Caution",
+            Language::Es => "Precaución",
+            Language::De => "Vorsicht",
+            Language::Ru => "Осторожно",
+            Language::Zh => "注意",
+        }
+    }
+
+    pub fn tag_problem(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Com problema",
+            Language::En => "Problem",
+            Language::Es => "Con problema",
+            Language::De => "Fehler",
+            Language::Ru => "Ошибка",
+            Language::Zh => "有问题",
+        }
+    }
+
+    pub fn label_installed(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Instalado",
+            Language::En => "Installed",
+            Language::Es => "Instalado",
+            Language::De => "Installiert",
+            Language::Ru => "Установлен",
+            Language::Zh => "已安装",
+        }
+    }
+
+    pub fn label_available(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Disponível",
+            Language::En => "Available",
+            Language::Es => "Disponible",
+            Language::De => "Verfügbar",
+            Language::Ru => "Доступен",
+            Language::Zh => "可用",
+        }
+    }
+
+    pub fn label_before(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Antes",
+            Language::En => "Before",
+            Language::Es => "Antes",
+            Language::De => "Vorher",
+            Language::Ru => "Было",
+            Language::Zh => "之前",
+        }
+    }
+
+    pub fn label_now(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Agora",
+            Language::En => "Now",
+            Language::Es => "Ahora",
+            Language::De => "Jetzt",
+            Language::Ru => "Сейчас",
+            Language::Zh => "现在",
+        }
+    }
+
+    pub fn label_no_driver(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "nenhum driver",
+            Language::En => "no driver",
+            Language::Es => "ningún controlador",
+            Language::De => "kein Treiber",
+            Language::Ru => "нет драйвера",
+            Language::Zh => "没有驱动程序",
+        }
+    }
+
+    pub fn task_queued(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Na fila",
+            Language::En => "Queued",
+            Language::Es => "En cola",
+            Language::De => "Wartet",
+            Language::Ru => "В очереди",
+            Language::Zh => "排队中",
+        }
+    }
+
+    pub fn task_preparing(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Preparando",
+            Language::En => "Preparing",
+            Language::Es => "Preparando",
+            Language::De => "Vorbereitung",
+            Language::Ru => "Подготовка",
+            Language::Zh => "正在准备",
+        }
+    }
+
+    pub fn task_downloading(&self, percent: Option<u8>) -> String {
+        let base = match self.lang {
+            Language::PtBr => "Baixando",
+            Language::En => "Downloading",
+            Language::Es => "Descargando",
+            Language::De => "Download",
+            Language::Ru => "Загрузка",
+            Language::Zh => "正在下载",
+        };
+        match percent {
+            Some(p) => format!("{} {}%", base, p),
+            None => base.to_string(),
+        }
+    }
+
+    pub fn task_installing(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Instalando",
+            Language::En => "Installing",
+            Language::Es => "Instalando",
+            Language::De => "Installation",
+            Language::Ru => "Установка",
+            Language::Zh => "正在安装",
+        }
+    }
+
+    pub fn task_done(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Pronto",
+            Language::En => "Done",
+            Language::Es => "Listo",
+            Language::De => "Fertig",
+            Language::Ru => "Готово",
+            Language::Zh => "完成",
+        }
+    }
+
+    pub fn task_done_reboot(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Reinicie o PC",
+            Language::En => "Restart needed",
+            Language::Es => "Reinicia el PC",
+            Language::De => "Neustart nötig",
+            Language::Ru => "Нужна перезагрузка",
+            Language::Zh => "需要重启",
+        }
+    }
+
+    pub fn task_kept(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "O Windows manteve o driver atual",
+            Language::En => "Windows kept the current driver",
+            Language::Es => "Windows mantuvo el controlador actual",
+            Language::De => "Windows behält den aktuellen Treiber",
+            Language::Ru => "Windows оставила текущий драйвер",
+            Language::Zh => "Windows 保留了当前驱动程序",
+        }
+    }
+
+    pub fn task_failed(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Falhou",
+            Language::En => "Failed",
+            Language::Es => "Falló",
+            Language::De => "Fehlgeschlagen",
+            Language::Ru => "Ошибка",
+            Language::Zh => "失败",
+        }
+    }
+
+    pub fn drivers_missing_searching(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Procurando um driver",
+            Language::En => "Looking for a driver",
+            Language::Es => "Buscando un controlador",
+            Language::De => "Treiber wird gesucht",
+            Language::Ru => "Поиск драйвера",
+            Language::Zh => "正在查找驱动程序",
+        }
+    }
+
+    pub fn drivers_missing_none(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Nenhum driver encontrado",
+            Language::En => "No driver found",
+            Language::Es => "No se encontró ningún controlador",
+            Language::De => "Kein Treiber gefunden",
+            Language::Ru => "Драйвер не найден",
+            Language::Zh => "未找到驱动程序",
+        }
+    }
+
+    pub fn backups_title(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Cópias dos drivers",
+            Language::En => "Driver backups",
+            Language::Es => "Copias de los controladores",
+            Language::De => "Treibersicherungen",
+            Language::Ru => "Копии драйверов",
+            Language::Zh => "驱动程序备份",
+        }
+    }
+
+    pub fn backups_desc(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Cópias dos drivers de terceiros feitas antes das atualizações",
+            Language::En => "Copies of third-party drivers made before updates",
+            Language::Es => "Copias de los controladores de terceros hechas antes de actualizar",
+            Language::De => "Sicherungen von Drittanbietertreibern vor der Aktualisierung",
+            Language::Ru => "Копии сторонних драйверов, сделанные перед обновлением",
+            Language::Zh => "更新前保存的第三方驱动程序副本",
+        }
+    }
+
+    pub fn components_checking(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Verificando componentes",
+            Language::En => "Checking components",
+            Language::Es => "Comprobando componentes",
+            Language::De => "Komponenten werden geprüft",
+            Language::Ru => "Проверка компонентов",
+            Language::Zh => "正在检查组件",
+        }
+    }
+
+    pub fn component_name(&self, id: ComponentId) -> &'static str {
+        match (self.lang, id) {
+            (Language::PtBr, ComponentId::VcModern) => "Visual C++ 2015 a 2026",
+            (Language::En, ComponentId::VcModern) => "Visual C++ 2015 to 2026",
+            (Language::Es, ComponentId::VcModern) => "Visual C++ 2015 a 2026",
+            (Language::De, ComponentId::VcModern) => "Visual C++ 2015 bis 2026",
+            (Language::Ru, ComponentId::VcModern) => "Visual C++ с 2015 по 2026",
+            (Language::Zh, ComponentId::VcModern) => "Visual C++ 2015 至 2026",
+            (Language::PtBr, ComponentId::VcLegacy) => "Visual C++ 2005 a 2013",
+            (Language::En, ComponentId::VcLegacy) => "Visual C++ 2005 to 2013",
+            (Language::Es, ComponentId::VcLegacy) => "Visual C++ 2005 a 2013",
+            (Language::De, ComponentId::VcLegacy) => "Visual C++ 2005 bis 2013",
+            (Language::Ru, ComponentId::VcLegacy) => "Visual C++ с 2005 по 2013",
+            (Language::Zh, ComponentId::VcLegacy) => "Visual C++ 2005 至 2013",
+            (Language::PtBr, ComponentId::DirectX) => "Bibliotecas antigas do DirectX",
+            (Language::En, ComponentId::DirectX) => "Legacy DirectX libraries",
+            (Language::Es, ComponentId::DirectX) => "Bibliotecas antiguas de DirectX",
+            (Language::De, ComponentId::DirectX) => "Ältere Bibliotheken von DirectX",
+            (Language::Ru, ComponentId::DirectX) => "Старые библиотеки DirectX",
+            (Language::Zh, ComponentId::DirectX) => "旧版 DirectX 库",
+            (_, ComponentId::DotNet) => ".NET Desktop Runtime",
+            (_, ComponentId::Xna) => "XNA Framework 4.0",
+            (_, ComponentId::OpenAl) => "OpenAL",
+            (_, ComponentId::PhysX) => "NVIDIA PhysX",
+        }
+    }
+
+    pub fn component_desc(&self, id: ComponentId) -> &'static str {
+        match (self.lang, id) {
+            (Language::PtBr, ComponentId::VcModern) => "Necessário para a maioria dos jogos e programas atuais",
+            (Language::En, ComponentId::VcModern) => "Needed by most current games and programs",
+            (Language::Es, ComponentId::VcModern) => "Necesario para la mayoría de juegos y programas actuales",
+            (Language::De, ComponentId::VcModern) => "Für die meisten aktuellen Spiele und Programme nötig",
+            (Language::Ru, ComponentId::VcModern) => "Нужен большинству современных игр и программ",
+            (Language::Zh, ComponentId::VcModern) => "大多数新游戏和程序都需要",
+            (Language::PtBr, ComponentId::VcLegacy) => "Usado por jogos e programas mais antigos",
+            (Language::En, ComponentId::VcLegacy) => "Used by older games and programs",
+            (Language::Es, ComponentId::VcLegacy) => "Lo usan juegos y programas más antiguos",
+            (Language::De, ComponentId::VcLegacy) => "Wird von älteren Spielen und Programmen genutzt",
+            (Language::Ru, ComponentId::VcLegacy) => "Нужен старым играм и программам",
+            (Language::Zh, ComponentId::VcLegacy) => "较旧的游戏和程序会用到",
+            (Language::PtBr, ComponentId::DirectX) => "Arquivos d3dx e XInput que jogos antigos pedem",
+            (Language::En, ComponentId::DirectX) => "d3dx and XInput files that older games ask for",
+            (Language::Es, ComponentId::DirectX) => "Archivos d3dx y XInput que piden los juegos antiguos",
+            (Language::De, ComponentId::DirectX) => "Dateien wie d3dx und XInput für ältere Spiele",
+            (Language::Ru, ComponentId::DirectX) => "Файлы d3dx и XInput для старых игр",
+            (Language::Zh, ComponentId::DirectX) => "旧游戏需要的 d3dx 和 XInput 文件",
+            (Language::PtBr, ComponentId::DotNet) => "Necessário para programas feitos em .NET",
+            (Language::En, ComponentId::DotNet) => "Needed by programs built with .NET",
+            (Language::Es, ComponentId::DotNet) => "Necesario para programas hechos con .NET",
+            (Language::De, ComponentId::DotNet) => "Für Programme mit .NET nötig",
+            (Language::Ru, ComponentId::DotNet) => "Нужен программам на .NET",
+            (Language::Zh, ComponentId::DotNet) => "使用 .NET 开发的程序需要",
+            (Language::PtBr, ComponentId::Xna) => "Usado por jogos independentes como Terraria",
+            (Language::En, ComponentId::Xna) => "Used by indie games like Terraria",
+            (Language::Es, ComponentId::Xna) => "Lo usan juegos independientes como Terraria",
+            (Language::De, ComponentId::Xna) => "Wird von Spielen wie Terraria genutzt",
+            (Language::Ru, ComponentId::Xna) => "Нужен играм вроде Terraria",
+            (Language::Zh, ComponentId::Xna) => "Terraria 等独立游戏会用到",
+            (Language::PtBr, ComponentId::OpenAl) => "Áudio 3D usado por jogos antigos",
+            (Language::En, ComponentId::OpenAl) => "3D audio used by older games",
+            (Language::Es, ComponentId::OpenAl) => "Audio 3D que usan juegos antiguos",
+            (Language::De, ComponentId::OpenAl) => "Raumklang für ältere Spiele",
+            (Language::Ru, ComponentId::OpenAl) => "Объёмный звук для старых игр",
+            (Language::Zh, ComponentId::OpenAl) => "旧游戏使用的 3D 音频",
+            (Language::PtBr, ComponentId::PhysX) => "Física usada por alguns jogos",
+            (Language::En, ComponentId::PhysX) => "Physics used by some games",
+            (Language::Es, ComponentId::PhysX) => "Física que usan algunos juegos",
+            (Language::De, ComponentId::PhysX) => "Physik für einige Spiele",
+            (Language::Ru, ComponentId::PhysX) => "Физика для некоторых игр",
+            (Language::Zh, ComponentId::PhysX) => "部分游戏使用的物理效果",
+        }
+    }
+
+    pub fn component_state(&self, state: &ComponentState) -> String {
+        match (self.lang, state) {
+            (Language::PtBr, ComponentState::Ready) => "Em dia".to_string(),
+            (Language::En, ComponentState::Ready) => "Up to date".to_string(),
+            (Language::Es, ComponentState::Ready) => "Al día".to_string(),
+            (Language::De, ComponentState::Ready) => "Aktuell".to_string(),
+            (Language::Ru, ComponentState::Ready) => "Актуально".to_string(),
+            (Language::Zh, ComponentState::Ready) => "最新".to_string(),
+            (Language::PtBr, ComponentState::Unverified) => "Versão recente não verificada".to_string(),
+            (Language::En, ComponentState::Unverified) => "Latest version unchecked".to_string(),
+            (Language::Es, ComponentState::Unverified) => "Última versión sin verificar".to_string(),
+            (Language::De, ComponentState::Unverified) => "Aktuelle Version ungeprüft".to_string(),
+            (Language::Ru, ComponentState::Unverified) => "Последняя версия не проверена".to_string(),
+            (Language::Zh, ComponentState::Unverified) => "最新版本未确认".to_string(),
+            (Language::PtBr, ComponentState::Outdated) => "Desatualizado".to_string(),
+            (Language::En, ComponentState::Outdated) => "Outdated".to_string(),
+            (Language::Es, ComponentState::Outdated) => "Desactualizado".to_string(),
+            (Language::De, ComponentState::Outdated) => "Veraltet".to_string(),
+            (Language::Ru, ComponentState::Outdated) => "Устарело".to_string(),
+            (Language::Zh, ComponentState::Outdated) => "需要更新".to_string(),
+            (Language::PtBr, ComponentState::Missing) => "Não instalado".to_string(),
+            (Language::En, ComponentState::Missing) => "Not installed".to_string(),
+            (Language::Es, ComponentState::Missing) => "No instalado".to_string(),
+            (Language::De, ComponentState::Missing) => "Nicht installiert".to_string(),
+            (Language::Ru, ComponentState::Missing) => "Не установлено".to_string(),
+            (Language::Zh, ComponentState::Missing) => "未安装".to_string(),
+            (lang, ComponentState::Partial { installed, total }) => {
+                let missing = total.saturating_sub(*installed);
+                match lang {
+                    Language::PtBr => format!("Faltam {} de {}", missing, total),
+                    Language::En => format!("{} of {} missing", missing, total),
+                    Language::Es => format!("Faltan {} de {}", missing, total),
+                    Language::De => format!("{} von {} fehlen", missing, total),
+                    Language::Ru => format!("Не хватает {} из {}", missing, total),
+                    Language::Zh => format!("缺少 {}/{}", missing, total),
+                }
+            }
+        }
+    }
+
+    pub fn date(&self, date: &DriverDate) -> String {
+        match self.lang {
+            Language::PtBr | Language::Es => format!("{:02}/{:02}/{}", date.day, date.month, date.year),
+            Language::De | Language::Ru => format!("{:02}.{:02}.{}", date.day, date.month, date.year),
+            Language::En => format!("{}/{}/{}", date.month, date.day, date.year),
+            Language::Zh => format!("{}-{:02}-{:02}", date.year, date.month, date.day),
+        }
+    }
+
+    pub fn drivers_sensitive_title(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Atualizar drivers sensíveis?",
+            Language::En => "Update sensitive drivers?",
+            Language::Es => "¿Actualizar controladores sensibles?",
+            Language::De => "Sensible Treiber aktualisieren?",
+            Language::Ru => "Обновить важные драйверы?",
+            Language::Zh => "更新关键驱动程序？",
+        }
+    }
+
+    pub fn drivers_sensitive_body(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Drivers de vídeo, chipset, armazenamento e áudio de notebook afetam funções importantes. A tela pode piscar e o Windows pode pedir para reiniciar.",
+            Language::En => "Graphics, chipset, storage and laptop audio drivers affect important functions. The screen may flicker and Windows may ask you to restart.",
+            Language::Es => "Los controladores de vídeo, chipset, almacenamiento y audio del portátil afectan funciones importantes. La pantalla puede parpadear y Windows puede pedirte que reinicies.",
+            Language::De => "Treiber für Grafik, Chipsatz, Speicher und Notebook-Audio betreffen wichtige Funktionen. Der Bildschirm kann flackern und Windows kann einen Neustart verlangen.",
+            Language::Ru => "Драйверы видео, чипсета, накопителей и звука ноутбука влияют на важные функции. Экран может мигать, а Windows может запросить перезагрузку.",
+            Language::Zh => "显卡、芯片组、存储和笔记本音频驱动影响重要功能。屏幕可能闪烁，Windows 也可能要求重启。",
+        }
+    }
+
+    pub fn drivers_restore_failed_title(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Ponto de restauração não criado",
+            Language::En => "Restore point not created",
+            Language::Es => "No se creó el punto de restauración",
+            Language::De => "Wiederherstellungspunkt nicht erstellt",
+            Language::Ru => "Точка восстановления не создана",
+            Language::Zh => "未创建还原点",
+        }
+    }
+
+    pub fn drivers_restore_failed_body(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "O Windows não conseguiu criar o ponto de restauração. Os drivers de terceiros ainda serão copiados. Continuar mesmo assim?",
+            Language::En => "Windows could not create the restore point. Third-party drivers will still be backed up. Continue anyway?",
+            Language::Es => "Windows no pudo crear el punto de restauración. Se seguirá haciendo una copia de los controladores de terceros. ¿Continuar de todos modos?",
+            Language::De => "Windows konnte keinen Wiederherstellungspunkt erstellen. Drittanbietertreiber werden weiterhin gesichert. Trotzdem fortfahren?",
+            Language::Ru => "Windows не удалось создать точку восстановления. Копии сторонних драйверов всё равно будут сохранены. Продолжить?",
+            Language::Zh => "Windows 无法创建还原点。第三方驱动程序仍会备份。是否继续？",
+        }
+    }
+
+    pub fn drivers_rollback_title(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Voltar driver anterior?",
+            Language::En => "Roll back driver?",
+            Language::Es => "¿Revertir al controlador anterior?",
+            Language::De => "Vorherigen Treiber wiederherstellen?",
+            Language::Ru => "Откатить драйвер?",
+            Language::Zh => "回退驱动程序？",
+        }
+    }
+
+    pub fn drivers_rollback_body(&self, name: &str, version: &str) -> String {
+        match self.lang {
+            Language::PtBr => format!("{} volta a usar o driver {}. O PC pode pedir para reiniciar.", name, version),
+            Language::En => format!("{} goes back to driver {}. The PC may ask to restart.", name, version),
+            Language::Es => format!("{} vuelve a usar el controlador {}. El PC puede pedir reiniciar.", name, version),
+            Language::De => format!("{} nutzt wieder Treiber {}. Der PC kann einen Neustart verlangen.", name, version),
+            Language::Ru => format!("{} вернётся к драйверу {}. ПК может попросить перезагрузку.", name, version),
+            Language::Zh => format!("{} 将恢复使用驱动程序 {}。电脑可能会要求重启。", name, version),
+        }
+    }
+
+    pub fn toast_drivers_done(&self, reboot: bool) -> &'static str {
+        match (self.lang, reboot) {
+            (Language::PtBr, false) => "Pronto",
+            (Language::PtBr, true) => "Pronto. Reinicie o PC para concluir",
+            (Language::En, false) => "Done",
+            (Language::En, true) => "Done. Restart the PC to finish",
+            (Language::Es, false) => "Listo",
+            (Language::Es, true) => "Listo. Reinicia el PC para terminar",
+            (Language::De, false) => "Fertig",
+            (Language::De, true) => "Fertig. Starten Sie den PC neu, um abzuschließen",
+            (Language::Ru, false) => "Готово",
+            (Language::Ru, true) => "Готово. Перезагрузите ПК для завершения",
+            (Language::Zh, false) => "完成",
+            (Language::Zh, true) => "完成。请重启电脑以完成",
+        }
+    }
+
+    pub fn toast_drivers_failed(&self, count: usize) -> String {
+        match (self.lang, count == 1) {
+            (Language::PtBr, true) => "1 item não foi instalado".to_string(),
+            (Language::PtBr, false) => format!("{} itens não foram instalados", count),
+            (Language::En, true) => "1 item was not installed".to_string(),
+            (Language::En, false) => format!("{} items were not installed", count),
+            (Language::Es, true) => "1 elemento no se instaló".to_string(),
+            (Language::Es, false) => format!("{} elementos no se instalaron", count),
+            (Language::De, true) => "1 Element wurde nicht installiert".to_string(),
+            (Language::De, false) => format!("{} Elemente wurden nicht installiert", count),
+            (Language::Ru, _) => format!("Не установлено: {}", count),
+            (Language::Zh, _) => format!("{} 项未安装", count),
         }
     }
 }

@@ -71,6 +71,78 @@ fn decode_oem(bytes: &[u8]) -> String {
     String::from_utf16_lossy(&wide)
 }
 
+pub fn run_with_timeout(
+    program: &str,
+    args: &[&str],
+    capture: bool,
+    timeout: std::time::Duration,
+) -> Result<(i32, String), String> {
+    let mut command = Command::new(program);
+    command.args(args);
+    run_command_with_timeout(command, capture, timeout)
+}
+
+pub fn run_command_with_timeout(
+    mut command: Command,
+    capture: bool,
+    timeout: std::time::Duration,
+) -> Result<(i32, String), String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let program = command.get_program().to_string_lossy().into_owned();
+    command
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null());
+    if capture {
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    } else {
+        command.stdout(Stdio::null()).stderr(Stdio::null());
+    }
+    let mut child = command.spawn().map_err(|e| format!("{}: {}", program, e))?;
+    let readers: Vec<std::thread::JoinHandle<Vec<u8>>> = [
+        child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
+        child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|mut stream| {
+        std::thread::spawn(move || {
+            let mut buffer = Vec::new();
+            let _ = stream.read_to_end(&mut buffer);
+            buffer
+        })
+    })
+    .collect();
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("{}: timeout", program));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            Err(e) => return Err(format!("{}: {}", program, e)),
+        }
+    };
+    let mut text = String::new();
+    for reader in readers {
+        if let Ok(bytes) = reader.join() {
+            let part = decode_console_output(&bytes);
+            if !part.is_empty() {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(&part);
+            }
+        }
+    }
+    Ok((status.code().unwrap_or(-1), text))
+}
+
 pub fn spawn_detached(program: &str, args: &[&str]) -> Result<(), String> {
     Command::new(program)
         .args(args)

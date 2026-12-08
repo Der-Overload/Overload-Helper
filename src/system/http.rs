@@ -1,0 +1,445 @@
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::io::Write;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use windows_sys::Win32::Networking::WinHttp::{
+    WinHttpCloseHandle, WinHttpConnect, WinHttpCrackUrl, WinHttpOpen, WinHttpOpenRequest,
+    WinHttpQueryHeaders, WinHttpQueryOption, WinHttpReadData, WinHttpReceiveResponse,
+    WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts, URL_COMPONENTS,
+    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_INTERNET_SCHEME_HTTPS,
+    WINHTTP_OPTION_DECOMPRESSION, WINHTTP_OPTION_URL, WINHTTP_QUERY_CONTENT_LENGTH,
+    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_FLAG_NUMBER64, WINHTTP_QUERY_STATUS_CODE,
+};
+
+const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
+const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
+const CHUNK: usize = 64 * 1024;
+const DECOMPRESSION_ALL: u32 = 3;
+
+struct Handle(*mut c_void);
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                WinHttpCloseHandle(self.0);
+            }
+        }
+    }
+}
+
+struct Request {
+    request: Handle,
+    _connection: Rc<Connection>,
+    status: u32,
+}
+
+struct Connection {
+    host: String,
+    port: u16,
+    connect: Handle,
+    _session: Handle,
+}
+
+thread_local! {
+    static CONNECTION: RefCell<Option<Rc<Connection>>> = const { RefCell::new(None) };
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn last_error(context: &str) -> String {
+    format!("{}: {}", context, std::io::Error::last_os_error())
+}
+
+fn connect(host: &str, port: u16) -> Result<Rc<Connection>, String> {
+    CONNECTION.with(|cached| {
+        if let Some(connection) = cached
+            .borrow()
+            .as_ref()
+            .filter(|info| info.host == host && info.port == port)
+        {
+            return Ok(Rc::clone(connection));
+        }
+        let session = Handle(unsafe {
+            WinHttpOpen(
+                wide(USER_AGENT).as_ptr(),
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+            )
+        });
+        if session.0.is_null() {
+            return Err(last_error("WinHttpOpen"));
+        }
+        if unsafe { WinHttpSetTimeouts(session.0, 15_000, 15_000, 30_000, 30_000) } == 0 {
+            return Err(last_error("WinHttpSetTimeouts"));
+        }
+        let handle = Handle(unsafe { WinHttpConnect(session.0, wide(host).as_ptr(), port, 0) });
+        if handle.0.is_null() {
+            return Err(last_error(host));
+        }
+        let connection = Rc::new(Connection {
+            host: host.to_string(),
+            port,
+            connect: handle,
+            _session: session,
+        });
+        cached.replace(Some(Rc::clone(&connection)));
+        Ok(connection)
+    })
+}
+
+fn open(url: &str, method: &str, body: &[u8], headers: &str) -> Result<Request, String> {
+    let url_w: Vec<u16> = url.encode_utf16().collect();
+    let mut parts: URL_COMPONENTS = unsafe { std::mem::zeroed() };
+    parts.dwStructSize = std::mem::size_of::<URL_COMPONENTS>() as u32;
+    parts.dwSchemeLength = u32::MAX;
+    parts.dwHostNameLength = u32::MAX;
+    parts.dwUrlPathLength = u32::MAX;
+    parts.dwExtraInfoLength = u32::MAX;
+    if unsafe { WinHttpCrackUrl(url_w.as_ptr(), url_w.len() as u32, 0, &mut parts) } == 0 {
+        return Err(last_error(url));
+    }
+    let slice = |ptr: *mut u16, len: u32| -> String {
+        if ptr.is_null() || len == 0 {
+            String::new()
+        } else {
+            String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(ptr, len as usize) })
+        }
+    };
+    let host = slice(parts.lpszHostName, parts.dwHostNameLength);
+    let mut path = slice(parts.lpszUrlPath, parts.dwUrlPathLength);
+    path.push_str(&slice(parts.lpszExtraInfo, parts.dwExtraInfoLength));
+    if path.is_empty() {
+        path.push('/');
+    }
+    let secure = parts.nScheme == WINHTTP_INTERNET_SCHEME_HTTPS;
+    if !secure {
+        return Err(format!("HTTPS required: {url}"));
+    }
+
+    let connection = connect(&host, parts.nPort)?;
+    let method_w = wide(method);
+    let path_w = wide(&path);
+    let request = Handle(unsafe {
+        WinHttpOpenRequest(
+            connection.connect.0,
+            method_w.as_ptr(),
+            path_w.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            WINHTTP_FLAG_SECURE,
+        )
+    });
+    if request.0.is_null() {
+        return Err(last_error(&host));
+    }
+    unsafe {
+        WinHttpSetOption(
+            request.0,
+            WINHTTP_OPTION_DECOMPRESSION,
+            &DECOMPRESSION_ALL as *const u32 as *const c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+    let headers_w: Vec<u16> = headers.encode_utf16().collect();
+    let sent = unsafe {
+        WinHttpSendRequest(
+            request.0,
+            if headers_w.is_empty() {
+                std::ptr::null()
+            } else {
+                headers_w.as_ptr()
+            },
+            headers_w.len() as u32,
+            if body.is_empty() {
+                std::ptr::null()
+            } else {
+                body.as_ptr() as *const c_void
+            },
+            body.len() as u32,
+            body.len() as u32,
+            0,
+        )
+    };
+    if sent == 0 || unsafe { WinHttpReceiveResponse(request.0, std::ptr::null_mut()) } == 0 {
+        return Err(last_error(&host));
+    }
+    let mut status: u32 = 0;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let queried = unsafe {
+        WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            std::ptr::null(),
+            &mut status as *mut u32 as *mut c_void,
+            &mut size,
+            std::ptr::null_mut(),
+        )
+    };
+    if queried == 0 {
+        return Err(last_error(&host));
+    }
+    Ok(Request {
+        request,
+        _connection: connection,
+        status,
+    })
+}
+
+fn content_length(request: &Request) -> Option<u64> {
+    let mut value: u64 = 0;
+    let mut size = std::mem::size_of::<u64>() as u32;
+    let ok = unsafe {
+        WinHttpQueryHeaders(
+            request.request.0,
+            WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER64,
+            std::ptr::null(),
+            &mut value as *mut u64 as *mut c_void,
+            &mut size,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok != 0 && value > 0 {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+fn read_chunk(request: &Request, buffer: &mut [u8]) -> Result<usize, String> {
+    let mut read: u32 = 0;
+    let ok = unsafe {
+        WinHttpReadData(
+            request.request.0,
+            buffer.as_mut_ptr() as *mut c_void,
+            buffer.len() as u32,
+            &mut read,
+        )
+    };
+    if ok == 0 {
+        Err(last_error("WinHttpReadData"))
+    } else {
+        Ok(read as usize)
+    }
+}
+
+fn read_text(request: Request) -> Result<String, String> {
+    if request.status != 200 {
+        return Err(format!("HTTP {}", request.status));
+    }
+    let mut body: Vec<u8> = Vec::new();
+    let mut buffer = vec![0u8; CHUNK];
+    loop {
+        let read = read_chunk(&request, &mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        if body.len() + read > MAX_TEXT_BYTES {
+            return Err("HTTP response too large".to_string());
+        }
+        body.extend_from_slice(&buffer[..read]);
+    }
+    Ok(String::from_utf8_lossy(&body).into_owned())
+}
+
+pub fn get_text(url: &str) -> Result<String, String> {
+    read_text(open(url, "GET", &[], "")?)
+}
+
+pub fn post_form(url: &str, form: &str) -> Result<String, String> {
+    read_text(open(
+        url,
+        "POST",
+        form.as_bytes(),
+        "Content-Type: application/x-www-form-urlencoded\r\n",
+    )?)
+}
+
+pub fn download(
+    url: &str,
+    target: &Path,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<(), String> {
+    if !official_download(url) {
+        return Err(format!("Download source: {url}"));
+    }
+    let request = open(url, "GET", &[], "")?;
+    if request.status != 200 {
+        return Err(format!("HTTP {}", request.status));
+    }
+    let mut resolved = [0u16; 4096];
+    let mut bytes = std::mem::size_of_val(&resolved) as u32;
+    if unsafe {
+        WinHttpQueryOption(
+            request.request.0,
+            WINHTTP_OPTION_URL,
+            resolved.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    } == 0
+    {
+        return Err(last_error("WinHttpQueryOption"));
+    }
+    let end = resolved
+        .iter()
+        .position(|unit| *unit == 0)
+        .unwrap_or(resolved.len());
+    let resolved = String::from_utf16_lossy(&resolved[..end]);
+    if !official_download(&resolved) {
+        return Err(format!("Download source: {resolved}"));
+    }
+    let total = content_length(&request);
+    let partial = target.with_extension("part");
+    let mut file =
+        std::fs::File::create_new(&partial).map_err(|e| format!("{}: {}", partial.display(), e))?;
+    let mut buffer = vec![0u8; CHUNK];
+    let mut done: u64 = 0;
+    let outcome = loop {
+        let read = match read_chunk(&request, &mut buffer) {
+            Ok(read) => read,
+            Err(err) => break Err(err),
+        };
+        if read == 0 {
+            break match total {
+                Some(expected) if expected != done => {
+                    Err(format!("{} of {} bytes", done, expected))
+                }
+                _ => Ok(()),
+            };
+        }
+        if let Err(err) = file.write_all(&buffer[..read]) {
+            break Err(format!("{}: {}", partial.display(), err));
+        }
+        done += read as u64;
+        progress(done, total);
+    };
+    drop(file);
+    match outcome {
+        Ok(()) => {
+            std::fs::rename(&partial, target).map_err(|e| format!("{}: {}", target.display(), e))
+        }
+        Err(err) => {
+            let _ = std::fs::remove_file(&partial);
+            Err(err)
+        }
+    }
+}
+
+fn official_download(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let Some((host, _)) = lower
+        .strip_prefix("https://")
+        .and_then(|url| url.split_once('/'))
+    else {
+        return false;
+    };
+    host.bytes()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
+        && (matches!(host, "aka.ms" | "www.openal.org" | "openal.org")
+            || [".microsoft.com", ".windowsupdate.com", ".nvidia.com"]
+                .iter()
+                .any(|suffix| host.ends_with(suffix)))
+}
+
+pub struct DownloadDirectory(PathBuf);
+
+impl DownloadDirectory {
+    pub fn new() -> Result<Self, String> {
+        use windows_sys::Win32::System::Com::CoTaskMemFree;
+        use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let mut path = std::ptr::null_mut();
+        let result = unsafe {
+            SHGetKnownFolderPath(&FOLDERID_ProgramFiles, 0, std::ptr::null_mut(), &mut path)
+        };
+        if result < 0 || path.is_null() {
+            return Err(format!("Program Files: {result:#010X}"));
+        }
+        let base = unsafe {
+            let mut length = 0;
+            while *path.add(length) != 0 {
+                length += 1;
+            }
+            let folder = std::ffi::OsString::from_wide(std::slice::from_raw_parts(path, length));
+            CoTaskMemFree(path.cast());
+            PathBuf::from(folder)
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|err| err.to_string())?;
+        let directory = base.join(format!(
+            "Overload-{}-{}-{}",
+            std::process::id(),
+            now.as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&directory).map_err(|err| format!("{}: {err}", directory.display()))?;
+        Ok(Self(directory))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for DownloadDirectory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub fn verify_installer(path: &Path) -> Result<(), String> {
+    use windows_sys::Win32::Security::WinTrust::{
+        WinVerifyTrustEx, WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_FILE_INFO,
+        WTD_CHOICE_FILE, WTD_UI_NONE,
+    };
+    let filename: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut file = WINTRUST_FILE_INFO {
+        cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
+        pcwszFilePath: filename.as_ptr(),
+        hFile: std::ptr::null_mut(),
+        pgKnownSubject: std::ptr::null_mut(),
+    };
+    let mut data: WINTRUST_DATA = unsafe { std::mem::zeroed() };
+    data.cbStruct = std::mem::size_of::<WINTRUST_DATA>() as u32;
+    data.dwUIChoice = WTD_UI_NONE;
+    data.dwUnionChoice = WTD_CHOICE_FILE;
+    data.Anonymous.pFile = &mut file;
+    let status = unsafe {
+        WinVerifyTrustEx(
+            std::ptr::null_mut(),
+            &mut { WINTRUST_ACTION_GENERIC_VERIFY_V2 },
+            &mut data,
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(format!("{}: Authenticode {status:#010X}", path.display()))
+    }
+}
+
+pub fn url_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() * 3);
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{:02X}", byte)),
+        }
+    }
+    out
+}

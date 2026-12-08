@@ -23,6 +23,8 @@ pub struct AppSettings {
     pub language: Language,
     pub theme_mode: ThemeMode,
     pub active_category: Category,
+    #[serde(default)]
+    pub drivers_show_current: bool,
 }
 
 impl Default for AppSettings {
@@ -31,6 +33,7 @@ impl Default for AppSettings {
             language: Language::PtBr,
             theme_mode: ThemeMode::Auto,
             active_category: Category::Overview,
+            drivers_show_current: false,
         }
     }
 }

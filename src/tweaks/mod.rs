@@ -1,10 +1,12 @@
 pub mod ai;
 pub mod apps;
 pub mod debloat;
+pub mod drivers;
 pub mod maintenance;
 pub mod network;
 pub mod performance;
 pub mod privacy;
+pub mod runtimes;
 pub mod updates;
 
 use crate::backup::BackupStore;
@@ -23,6 +25,7 @@ pub enum Category {
     Maintenance,
     Network,
     Apps,
+    Drivers,
 }
 
 impl Category {
@@ -37,6 +40,7 @@ impl Category {
             Category::Maintenance,
             Category::Network,
             Category::Apps,
+            Category::Drivers,
         ]
     }
 

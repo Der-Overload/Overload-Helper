@@ -1,9 +1,11 @@
-use crate::app::{PendingCommand, ToastMessage, UiAction};
+use crate::app::{DriverPage, PendingCommand, ToastMessage, UiAction};
 use crate::backup::BackupStore;
 use crate::config::ThemeMode;
 use crate::i18n::{Language, Strings};
 use crate::system::info::SystemInfo;
 use crate::tweaks::apps::{InstalledApp, Remover};
+use crate::tweaks::drivers::{nvidia_installed_version, Device, DriverOffer, DriverSource, TaskKey, TaskState};
+use crate::tweaks::runtimes::{ComponentState, ComponentStatus};
 use crate::tweaks::{ActionId, Category, PresetKind, RiskLevel, TweakId, TweakStates};
 use crate::ui::theme::GlassPalette;
 use crate::ui::widgets::{
@@ -33,6 +35,7 @@ pub struct ViewContext<'a> {
     pub apps: &'a [InstalledApp],
     pub apps_loaded: bool,
     pub app_icons: &'a HashMap<String, Option<TextureHandle>>,
+    pub drivers: &'a DriverPage,
     pub commands: &'a mut Vec<PendingCommand>,
     pub ui_actions: &'a mut Vec<UiAction>,
 }
@@ -59,6 +62,7 @@ pub fn render_main_view(
         Category::Network => render_network(ui, vc),
         Category::DebloatUi => render_debloat_ui(ui, vc),
         Category::Apps => render_apps(ui, vc),
+        Category::Drivers => render_drivers(ui, vc),
         cat => render_category_tweaks(ui, cat, vc),
     }
 }
@@ -699,6 +703,504 @@ fn render_apps(ui: &mut Ui, vc: &mut ViewContext<'_>) {
     });
 }
 
+fn text_width(ui: &Ui, text: &str) -> f32 {
+    ui.painter()
+        .layout_no_wrap(text.to_owned(), FontId::proportional(13.0), Color32::WHITE)
+        .size()
+        .x
+}
+
+fn short_error(err: &str) -> String {
+    let line = err.lines().next().unwrap_or("").trim();
+    if line.chars().count() > 140 {
+        let cut: String = line.chars().take(140).collect();
+        format!("{}...", cut.trim_end())
+    } else {
+        line.to_string()
+    }
+}
+
+fn format_bytes(bytes: u64) -> String {
+    if bytes == 0 {
+        String::new()
+    } else {
+        format_size((bytes / 1024).max(1))
+    }
+}
+
+fn task_status(state: &TaskState, s: &Strings, pal: &GlassPalette) -> Option<(String, Color32)> {
+    match state {
+        TaskState::Queued => Some((s.task_queued().to_string(), pal.text_muted)),
+        TaskState::Preparing => Some((s.task_preparing().to_string(), pal.text_secondary)),
+        TaskState::Downloading(percent) => Some((s.task_downloading(*percent), pal.text_secondary)),
+        TaskState::Installing => Some((s.task_installing().to_string(), pal.text_secondary)),
+        TaskState::Done { reboot: false } => Some((s.task_done().to_string(), pal.success)),
+        TaskState::Done { reboot: true } => Some((s.task_done_reboot().to_string(), pal.warn)),
+        TaskState::Kept | TaskState::Failed(_) => None,
+    }
+}
+
+fn task_controls_w(ui: &Ui, task: Option<&TaskState>, button_label: &str, s: &Strings, pal: &GlassPalette) -> f32 {
+    match task.and_then(|t| task_status(t, s, pal)) {
+        Some((text, _)) => text_width(ui, &text) + 4.0,
+        None => button_width(ui, button_label),
+    }
+}
+
+fn task_controls(
+    ui: &mut Ui,
+    task: Option<&TaskState>,
+    button_label: &str,
+    enabled: bool,
+    s: &Strings,
+    pal: &GlassPalette,
+) -> bool {
+    if let Some((text, color)) = task.and_then(|t| task_status(t, s, pal)) {
+        ui.label(RichText::new(text).size(13.0).color(color));
+        return false;
+    }
+    button(ui, button_label, ButtonStyle::Secondary, enabled, pal).clicked()
+}
+
+fn append_task_note(desc: &mut String, task: Option<&TaskState>, s: &Strings) {
+    match task {
+        Some(TaskState::Kept) => {
+            desc.push('\n');
+            desc.push_str(s.task_kept());
+        }
+        Some(TaskState::Failed(err)) => {
+            desc.push('\n');
+            desc.push_str(&format!("{}: {}", s.task_failed(), short_error(err)));
+        }
+        _ => {}
+    }
+}
+
+fn installed_text(device: &Device, offer: Option<&DriverOffer>, s: &Strings) -> String {
+    if device.needs_driver() || device.version.is_empty() {
+        return s.label_no_driver().to_string();
+    }
+    let version = match offer {
+        Some(o) if o.source == DriverSource::Nvidia => {
+            nvidia_installed_version(&device.version).unwrap_or_else(|| device.version.clone())
+        }
+        _ => device.version.clone(),
+    };
+    match &device.date {
+        Some(date) => format!("{}, {}", version, s.date(date)),
+        None => version,
+    }
+}
+
+fn render_offer_row(ui: &mut Ui, first: bool, device: &Device, offer: &DriverOffer, vc: &mut ViewContext<'_>) {
+    let s = vc.strings;
+    let pal = vc.pal;
+    let task = vc.drivers.task(&TaskKey::Device(device.instance_id.clone()));
+    let mut available = offer.version.clone();
+    if let Some(date) = &offer.date {
+        available = if available.is_empty() {
+            s.date(date)
+        } else {
+            format!("{}, {}", available, s.date(date))
+        };
+    }
+    let mut desc = format!(
+        "{} {} · {} {}",
+        s.label_installed(),
+        installed_text(device, Some(offer), s),
+        s.label_available(),
+        available
+    );
+    let size = format_bytes(offer.size_bytes);
+    if !size.is_empty() {
+        desc.push_str(" · ");
+        desc.push_str(&size);
+    }
+    append_task_note(&mut desc, task, s);
+    let mut tags: Vec<(&str, Color32)> = vec![(s.driver_source(offer.source), pal.text_muted)];
+    if device.needs_driver() {
+        tags.push((s.tag_problem(), pal.danger));
+    }
+    if device.is_sensitive(vc.drivers.laptop) {
+        tags.push((s.tag_caution(), pal.warn));
+    }
+    let label = if matches!(task, Some(TaskState::Failed(_))) {
+        s.btn_try_again()
+    } else {
+        s.btn_update()
+    };
+    let controls_w = task_controls_w(ui, task, label, s, pal);
+    let enabled = !vc.drivers.installing && !vc.drivers.searching && !matches!(task, Some(TaskState::Kept));
+    row(
+        ui,
+        first,
+        RowSpec {
+            title: device.display_name(),
+            desc: &desc,
+            tags: &tags,
+            dim: false,
+            controls_w,
+        },
+        pal,
+        |ui| {
+            if task_controls(ui, task, label, enabled, s, pal) {
+                vc.ui_actions.push(UiAction::DriverInstall(device.instance_id.clone()));
+            }
+        },
+    );
+}
+
+fn render_component_row(ui: &mut Ui, first: bool, status: &ComponentStatus, vc: &mut ViewContext<'_>) {
+    let s = vc.strings;
+    let pal = vc.pal;
+    let task = vc.drivers.task(&TaskKey::Component(status.id));
+    let mut desc = s.component_desc(status.id).to_string();
+    let mut versions = Vec::new();
+    if !status.installed.is_empty() {
+        versions.push(format!("{} {}", s.label_installed(), status.installed));
+    }
+    if !status.latest.is_empty() && status.latest != status.installed && status.state != ComponentState::Ready {
+        versions.push(format!("{} {}", s.label_available(), status.latest));
+    }
+    if !versions.is_empty() {
+        desc.push('\n');
+        desc.push_str(&versions.join(" · "));
+    }
+    append_task_note(&mut desc, task, s);
+    let state_text = s.component_state(&status.state);
+    let state_color = match status.state {
+        ComponentState::Ready => pal.success,
+        ComponentState::Missing => pal.text_muted,
+        ComponentState::Outdated | ComponentState::Unverified | ComponentState::Partial { .. } => pal.warn,
+    };
+    let tags = [(state_text.as_str(), state_color)];
+    let label = match (task, &status.state) {
+        (Some(TaskState::Failed(_)), _) => s.btn_try_again(),
+        (_, ComponentState::Outdated) => s.btn_update(),
+        _ => s.btn_install(),
+    };
+    let actionable = status.needs_action() || task.map(|t| t.is_running() || matches!(t, TaskState::Done { .. })).unwrap_or(false);
+    let controls_w = if actionable {
+        task_controls_w(ui, task, label, s, pal)
+    } else {
+        0.0
+    };
+    let enabled = !vc.drivers.installing && !vc.drivers.searching;
+    row(
+        ui,
+        first,
+        RowSpec {
+            title: s.component_name(status.id),
+            desc: &desc,
+            tags: &tags,
+            dim: false,
+            controls_w,
+        },
+        pal,
+        |ui| {
+            if actionable && task_controls(ui, task, label, enabled, s, pal) {
+                vc.ui_actions.push(UiAction::ComponentInstall(status.id));
+            }
+        },
+    );
+}
+
+fn render_drivers(ui: &mut Ui, vc: &mut ViewContext<'_>) {
+    let s = vc.strings;
+    let pal = vc.pal;
+    let page = vc.drivers;
+    page_title(ui, s.category_name(Category::Drivers), pal);
+
+    if page.wu_blocked {
+        let unblock_w = button_width(ui, s.btn_unblock());
+        group(ui, pal, |ui| {
+            let tags = [(s.tag_caution(), pal.warn)];
+            row(
+                ui,
+                true,
+                RowSpec {
+                    title: s.drivers_wu_blocked_title(),
+                    desc: s.drivers_wu_blocked_desc(),
+                    tags: &tags,
+                    dim: false,
+                    controls_w: unblock_w,
+                },
+                pal,
+                |ui| {
+                    if button(ui, s.btn_unblock(), ButtonStyle::Secondary, !vc.busy, pal).clicked() {
+                        vc.commands
+                            .push(PendingCommand::ToggleTweak(TweakId::UpdatesFullBlock, false));
+                    }
+                },
+            );
+        });
+        ui.add_space(16.0);
+    }
+
+    let pending = page.pending_count();
+    let can_update_all = !page.installing && !page.searching && !page.update_all_jobs().is_empty();
+    let summary_title = if page.installing {
+        s.drivers_installing().to_string()
+    } else if page.searching {
+        s.drivers_searching().to_string()
+    } else if pending > 0 {
+        s.drivers_updates_count(pending)
+    } else if !page.failed_sources.is_empty() {
+        s.drivers_search_incomplete().to_string()
+    } else {
+        s.drivers_all_current().to_string()
+    };
+    let mut summary_desc = if page.searching && page.progress.1 > 0 {
+        s.drivers_progress(page.progress.0, page.progress.1)
+    } else if page.devices.is_empty() {
+        String::new()
+    } else {
+        s.drivers_devices_checked(page.devices.len())
+    };
+    if page.searching && pending > 0 {
+        summary_desc = format!("{} · {}", s.drivers_updates_count(pending), summary_desc);
+    }
+    if !page.searching && !page.installing && !can_update_all && pending > 0 {
+        summary_desc.push('\n');
+        summary_desc.push_str(s.drivers_batch_sensitive());
+    }
+    if !page.failed_sources.is_empty() {
+        let names: Vec<String> = page.failed_sources.iter().map(|(src, reason)| {
+            let reason = short_error(reason);
+            if reason.is_empty() { s.driver_source(*src).to_string() } else { format!("{} ({})", s.driver_source(*src), reason) }
+        }).collect();
+        summary_desc.push('\n');
+        summary_desc.push_str(&s.drivers_source_failed(&names.join(", ")));
+    }
+    if page.reboot_needed {
+        summary_desc.push('\n');
+        summary_desc.push_str(s.drivers_reboot_hint());
+    }
+    let update_w = button_width(ui, s.btn_update_all());
+    let again_w = button_width(ui, s.btn_search_again());
+    let busy_spin = page.searching || page.installing;
+    let summary_w = update_w + 8.0 + again_w + if busy_spin { 24.0 } else { 0.0 };
+    group(ui, pal, |ui| {
+        row(
+            ui,
+            true,
+            RowSpec {
+                title: &summary_title,
+                desc: &summary_desc,
+                tags: &[],
+                dim: false,
+                controls_w: summary_w,
+            },
+            pal,
+            |ui| {
+                if button(ui, s.btn_update_all(), ButtonStyle::Primary, can_update_all, pal).clicked() {
+                    vc.ui_actions.push(UiAction::DriverUpdateAll);
+                }
+                let can_search = !page.searching && !page.installing;
+                if button(ui, s.btn_search_again(), ButtonStyle::Secondary, can_search, pal).clicked() {
+                    vc.ui_actions.push(UiAction::DriverRescan);
+                }
+                if busy_spin {
+                    ui.add(egui::Spinner::new().size(14.0).color(pal.text_secondary));
+                }
+            },
+        );
+    });
+
+    let with_offers: Vec<(&Device, &DriverOffer)> = page
+        .devices
+        .iter()
+        .filter_map(|d| page.offers.get(&d.instance_id).map(|o| (d, o)))
+        .collect();
+    if !with_offers.is_empty() {
+        ui.add_space(18.0);
+        section_label(ui, s.drivers_updates_heading(), pal);
+        group(ui, pal, |ui| {
+            for (i, (device, offer)) in with_offers.iter().enumerate() {
+                render_offer_row(ui, i == 0, device, offer, vc);
+            }
+        });
+    }
+
+    let missing: Vec<&Device> = page
+        .devices
+        .iter()
+        .filter(|d| d.needs_driver() && !page.offers.contains_key(&d.instance_id))
+        .collect();
+    if !missing.is_empty() {
+        ui.add_space(18.0);
+        section_label(ui, s.drivers_missing_heading(), pal);
+        let desc = if page.searching {
+            s.drivers_missing_searching()
+        } else {
+            s.drivers_missing_none()
+        };
+        group(ui, pal, |ui| {
+            for (i, device) in missing.iter().enumerate() {
+                let tags = [(s.tag_problem(), pal.danger)];
+                row(
+                    ui,
+                    i == 0,
+                    RowSpec {
+                        title: device.display_name(),
+                        desc,
+                        tags: &tags,
+                        dim: false,
+                        controls_w: 0.0,
+                    },
+                    pal,
+                    |_| {},
+                );
+            }
+        });
+    }
+
+    if !page.history.is_empty() {
+        ui.add_space(18.0);
+        section_label(ui, s.drivers_history_heading(), pal);
+        let rollback_label = s.btn_rollback();
+        group(ui, pal, |ui| {
+            for (i, entry) in page.history.iter().rev().enumerate() {
+                let present = page.device(&entry.instance_id).is_some();
+                let task = page.task(&TaskKey::Rollback(entry.instance_id.clone()));
+                let before = match &entry.old_date {
+                    Some(date) => format!("{}, {}", entry.old_version, s.date(date)),
+                    None if entry.old_version.is_empty() => s.label_no_driver().to_string(),
+                    None => entry.old_version.clone(),
+                };
+                let mut desc = format!(
+                    "{} {} · {} {}",
+                    s.label_before(),
+                    before,
+                    s.label_now(),
+                    entry.new_version
+                );
+                append_task_note(&mut desc, task, s);
+                let controls_w = if entry.old_version.is_empty() { 0.0 } else { task_controls_w(ui, task, rollback_label, s, pal) };
+                row(
+                    ui,
+                    i == 0,
+                    RowSpec {
+                        title: &entry.name,
+                        desc: &desc,
+                        tags: &[],
+                        dim: !present,
+                        controls_w,
+                    },
+                    pal,
+                    |ui| {
+                        let enabled = present && !page.installing && !page.searching;
+                        if !entry.old_version.is_empty() && task_controls(ui, task, rollback_label, enabled, s, pal) {
+                            vc.ui_actions.push(UiAction::DriverRollback(entry.instance_id.clone()));
+                        }
+                    },
+                );
+            }
+        });
+    }
+
+    let current: Vec<&Device> = page
+        .devices
+        .iter()
+        .filter(|d| !d.needs_driver() && !page.offers.contains_key(&d.instance_id))
+        .collect();
+    if !current.is_empty() {
+        ui.add_space(18.0);
+        let count_text = current.len().to_string();
+        let toggle_label = if page.show_current { s.btn_hide() } else { s.btn_show() };
+        let toggle_w = button_width(ui, toggle_label);
+        group(ui, pal, |ui| {
+            let tags = [(count_text.as_str(), pal.text_secondary)];
+            row(
+                ui,
+                true,
+                RowSpec {
+                    title: s.drivers_current_heading(),
+                    desc: "",
+                    tags: &tags,
+                    dim: false,
+                    controls_w: toggle_w,
+                },
+                pal,
+                |ui| {
+                    if button(ui, toggle_label, ButtonStyle::Secondary, true, pal).clicked() {
+                        vc.ui_actions.push(UiAction::ToggleCurrentDrivers);
+                    }
+                },
+            );
+            if page.show_current {
+                for device in &current {
+                    let mut desc = installed_text(device, None, s);
+                    if !device.provider.is_empty() {
+                        desc = format!("{} · {}", device.provider, desc);
+                    }
+                    row(
+                        ui,
+                        false,
+                        RowSpec {
+                            title: device.display_name(),
+                            desc: &desc,
+                            tags: &[],
+                            dim: false,
+                            controls_w: 0.0,
+                        },
+                        pal,
+                        |_| {},
+                    );
+                }
+            }
+        });
+    }
+
+    if crate::tweaks::runtimes::supported() {
+        ui.add_space(18.0);
+        section_label(ui, s.components_heading(), pal);
+        group(ui, pal, |ui| {
+            if !page.components_loaded && page.components.is_empty() {
+                row(
+                    ui,
+                    true,
+                    RowSpec {
+                        title: s.components_checking(),
+                        desc: "",
+                        tags: &[],
+                        dim: false,
+                        controls_w: 0.0,
+                    },
+                    pal,
+                    |_| {},
+                );
+            } else {
+                for (i, status) in page.components.iter().enumerate() {
+                    render_component_row(ui, i == 0, status, vc);
+                }
+            }
+        });
+    }
+
+    ui.add_space(18.0);
+    let open_w = button_width(ui, s.btn_open_folder());
+    group(ui, pal, |ui| {
+        row(
+            ui,
+            true,
+            RowSpec {
+                title: s.backups_title(),
+                desc: s.backups_desc(),
+                tags: &[],
+                dim: false,
+                controls_w: open_w,
+            },
+            pal,
+            |ui| {
+                if button(ui, s.btn_open_folder(), ButtonStyle::Secondary, true, pal).clicked() {
+                    vc.ui_actions.push(UiAction::OpenDriverBackups);
+                }
+            },
+        );
+    });
+}
+
 fn render_settings(ui: &mut Ui, vc: &mut ViewContext<'_>) {
     let s = vc.strings;
     let pal = vc.pal;
@@ -843,7 +1345,7 @@ fn render_settings(ui: &mut Ui, vc: &mut ViewContext<'_>) {
         ("Ctrl+R / F5", s.shortcut_rescan()),
         ("Ctrl+Z", s.shortcut_undo()),
         ("Ctrl+T", s.shortcut_theme()),
-        ("Ctrl+1 ... 9", s.shortcut_tabs()),
+        ("Ctrl+1-9 / Ctrl+0", s.shortcut_tabs()),
         ("Ctrl+,", s.shortcut_settings()),
         ("Esc", s.shortcut_escape()),
     ];

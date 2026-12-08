@@ -1,0 +1,757 @@
+use crate::system::exec::{read_dword, run_command_with_timeout, run_with_timeout, Hive};
+use crate::system::http;
+use crate::tweaks::drivers::{native_arch, parse_version, system_tool, TaskState};
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+use winreg::enums::HKEY_LOCAL_MACHINE;
+use winreg::RegKey;
+
+const WINGET_API: &str = "https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests/";
+const DOTNET_INDEX: &str =
+    "https://builds.dotnet.microsoft.com/dotnet/release-metadata/releases-index.json";
+const VC14_KEY_X64: &str = "SOFTWARE\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\x64";
+const VC14_KEY_X86: &str =
+    "SOFTWARE\\WOW6432Node\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\x86";
+const PHYSX_KEY: &str = "{B2FE1952-0186-46C3-BAEC-A80AA35AC5B8}_Display.PhysX";
+const XNA_KEY: &str = "SOFTWARE\\WOW6432Node\\Microsoft\\XNA\\Framework\\v4.0";
+const DIRECTX_URL: &str = "https://download.microsoft.com/download/8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe";
+const XNA_URL: &str = "https://download.microsoft.com/download/A/C/2/AC2C903B-E6E8-42C2-9FD7-BEBAC362A930/xnafx40_redist.msi";
+const OPENAL_URL: &str = "https://www.openal.org/downloads/oalinst.zip";
+const DIRECTX_FILES: &[&str] = &[
+    "d3dx9_43.dll",
+    "d3dx10_43.dll",
+    "d3dx11_43.dll",
+    "D3DCompiler_43.dll",
+    "XAudio2_7.dll",
+    "xinput1_3.dll",
+    "XAPOFX1_5.dll",
+];
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(1200);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ComponentId {
+    VcModern,
+    VcLegacy,
+    DirectX,
+    DotNet,
+    Xna,
+    OpenAl,
+    PhysX,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ComponentState {
+    Ready,
+    Unverified,
+    Outdated,
+    Missing,
+    Partial { installed: usize, total: usize },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComponentStatus {
+    pub id: ComponentId,
+    pub state: ComponentState,
+    pub installed: String,
+    pub latest: String,
+}
+
+impl ComponentStatus {
+    pub fn needs_action(&self) -> bool {
+        !matches!(
+            self.state,
+            ComponentState::Ready | ComponentState::Unverified
+        )
+    }
+}
+
+struct LegacyVc {
+    year: &'static str,
+    x64: bool,
+    url: &'static str,
+    args: &'static [&'static str],
+}
+
+const LEGACY_VC: &[LegacyVc] = &[
+    LegacyVc { year: "2005", x64: true, url: "https://download.microsoft.com/download/8/B/4/8B42259F-5D70-43F4-AC2E-4B208FD8D66A/vcredist_x64.EXE", args: &["/q"] },
+    LegacyVc { year: "2005", x64: false, url: "https://download.microsoft.com/download/8/B/4/8B42259F-5D70-43F4-AC2E-4B208FD8D66A/vcredist_x86.EXE", args: &["/q"] },
+    LegacyVc { year: "2008", x64: true, url: "https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_x64.exe", args: &["/q"] },
+    LegacyVc { year: "2008", x64: false, url: "https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_x86.exe", args: &["/q"] },
+    LegacyVc { year: "2010", x64: true, url: "https://download.microsoft.com/download/1/6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x64.exe", args: &["/q", "/norestart"] },
+    LegacyVc { year: "2010", x64: false, url: "https://download.microsoft.com/download/1/6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x86.exe", args: &["/q", "/norestart"] },
+    LegacyVc { year: "2012", x64: true, url: "https://download.microsoft.com/download/1/6/B/16B06F60-3B20-4FF2-B699-5E9B7962F9AE/VSU_4/vcredist_x64.exe", args: &["/install", "/quiet", "/norestart"] },
+    LegacyVc { year: "2012", x64: false, url: "https://download.microsoft.com/download/1/6/B/16B06F60-3B20-4FF2-B699-5E9B7962F9AE/VSU_4/vcredist_x86.exe", args: &["/install", "/quiet", "/norestart"] },
+    LegacyVc { year: "2013", x64: true, url: "https://aka.ms/highdpimfc2013x64enu", args: &["/install", "/quiet", "/norestart"] },
+    LegacyVc { year: "2013", x64: false, url: "https://aka.ms/highdpimfc2013x86enu", args: &["/install", "/quiet", "/norestart"] },
+];
+
+pub fn supported() -> bool {
+    native_arch() == "amd64"
+}
+
+fn version_text(version: [u32; 4]) -> String {
+    let base = format!("{}.{}.{}", version[0], version[1], version[2]);
+    if version[3] == 0 {
+        base
+    } else {
+        format!("{base}.{}", version[3])
+    }
+}
+
+fn vc14_version(path: &str) -> Option<[u32; 4]> {
+    if read_dword(Hive::Hklm, path, "Installed") != Some(1) {
+        return None;
+    }
+    Some([
+        read_dword(Hive::Hklm, path, "Major")?,
+        read_dword(Hive::Hklm, path, "Minor")?,
+        read_dword(Hive::Hklm, path, "Bld")?,
+        read_dword(Hive::Hklm, path, "Rbld").unwrap_or(0),
+    ])
+}
+
+fn winget_latest(path: &str) -> Result<[u32; 4], String> {
+    let text = http::get_text(&format!("{}{}", WINGET_API, path))?;
+    let items: Vec<serde_json::Value> =
+        serde_json::from_str(&text).map_err(|err| err.to_string())?;
+    items
+        .iter()
+        .filter(|item| item.get("type").and_then(|t| t.as_str()) == Some("dir"))
+        .filter_map(|item| item.get("name").and_then(|n| n.as_str()))
+        .filter_map(parse_version)
+        .max()
+        .ok_or_else(|| format!("Version: {path}"))
+}
+
+fn uninstall_entries() -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    let root = RegKey::predef(HKEY_LOCAL_MACHINE);
+    for path in [
+        "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+        "SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+    ] {
+        let Ok(key) = root.open_subkey(path) else {
+            continue;
+        };
+        for name in key.enum_keys().flatten() {
+            let Ok(sub) = key.open_subkey(&name) else {
+                continue;
+            };
+            let display: String = sub.get_value("DisplayName").unwrap_or_default();
+            let version: String = sub.get_value("DisplayVersion").unwrap_or_default();
+            out.push((name, display, version));
+        }
+    }
+    out
+}
+
+fn legacy_installed(item: &LegacyVc, entries: &[(String, String, String)]) -> bool {
+    let arch = if item.x64 { "x64" } else { "x86" };
+    let registry = |base: &str, leaf: &str| {
+        [
+            format!(
+                "SOFTWARE\\Microsoft\\VisualStudio\\{}\\VC\\{}\\{}",
+                base, leaf, arch
+            ),
+            format!(
+                "SOFTWARE\\WOW6432Node\\Microsoft\\VisualStudio\\{}\\VC\\{}\\{}",
+                base, leaf, arch
+            ),
+        ]
+        .iter()
+        .any(|path| read_dword(Hive::Hklm, path, "Installed") == Some(1))
+    };
+    match item.year {
+        "2013" => registry("12.0", "Runtimes"),
+        "2012" => registry("11.0", "Runtimes"),
+        "2010" => registry("10.0", "VCRedist"),
+        year => {
+            let prefix = format!("microsoft visual c++ {} redistributable", year);
+            entries.iter().any(|(_, display, _)| {
+                let lower = display.to_ascii_lowercase();
+                lower.starts_with(&prefix) && (lower.contains("x64") == item.x64)
+            })
+        }
+    }
+}
+
+fn system_dirs() -> (PathBuf, PathBuf) {
+    let root =
+        PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string()));
+    (root.join("System32"), root.join("SysWOW64"))
+}
+
+fn count_files(files: &[&str]) -> (usize, usize) {
+    let (native, wow) = system_dirs();
+    let present = files
+        .iter()
+        .map(|file| native.join(file).is_file() as usize + wow.join(file).is_file() as usize)
+        .sum();
+    (present, files.len() * 2)
+}
+
+fn files_state(present: usize, total: usize) -> ComponentState {
+    if present == total {
+        ComponentState::Ready
+    } else if present == 0 {
+        ComponentState::Missing
+    } else {
+        ComponentState::Partial {
+            installed: present,
+            total,
+        }
+    }
+}
+
+fn dotnet_installed(x64: bool) -> Vec<[u32; 4]> {
+    let base = if x64 {
+        std::env::var("ProgramW6432").or_else(|_| std::env::var("ProgramFiles"))
+    } else {
+        std::env::var("ProgramFiles(x86)")
+    };
+    let Ok(base) = base else {
+        return Vec::new();
+    };
+    let dir = Path::new(&base)
+        .join("dotnet")
+        .join("shared")
+        .join("Microsoft.WindowsDesktop.App");
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .filter_map(|entry| entry.file_name().to_str().and_then(parse_version))
+        .collect()
+}
+
+#[derive(Debug, Clone)]
+struct DotnetChannel {
+    channel: [u32; 2],
+    latest: [u32; 4],
+    latest_text: String,
+    lts: bool,
+    releases_url: String,
+}
+
+fn dotnet_channels() -> Option<Vec<DotnetChannel>> {
+    let text = http::get_text(DOTNET_INDEX).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let list = json.get("releases-index")?.as_array()?;
+    let mut out = Vec::new();
+    for item in list {
+        let field = |key: &str| {
+            item.get(key)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+        let phase = field("support-phase");
+        if phase != "active" && phase != "maintenance" {
+            continue;
+        }
+        let Some(channel) = parse_version(&field("channel-version")) else {
+            continue;
+        };
+        let latest_text = field("latest-runtime");
+        let Some(latest) = parse_version(&latest_text) else {
+            continue;
+        };
+        out.push(DotnetChannel {
+            channel: [channel[0], channel[1]],
+            latest,
+            latest_text,
+            lts: field("release-type") == "lts",
+            releases_url: field("releases.json"),
+        });
+    }
+    Some(out)
+}
+
+fn in_channel(version: &[u32; 4], channel: &[u32; 2]) -> bool {
+    version[0] == channel[0] && version[1] == channel[1]
+}
+
+fn detect_vc_modern() -> ComponentStatus {
+    let x64 = vc14_version(VC14_KEY_X64);
+    let x86 = vc14_version(VC14_KEY_X86);
+    let latest = winget_latest("m/Microsoft/VCRedist/2015+/x64").ok();
+    let lowest = [x64, x86].iter().flatten().min().copied();
+    let state = match (x64, x86) {
+        (None, None) => ComponentState::Missing,
+        (Some(_), None) | (None, Some(_)) => ComponentState::Partial {
+            installed: 1,
+            total: 2,
+        },
+        (Some(a), Some(b)) => match latest {
+            Some(newest) if a.min(b) < newest => ComponentState::Outdated,
+            Some(_) => ComponentState::Ready,
+            None => ComponentState::Unverified,
+        },
+    };
+    ComponentStatus {
+        id: ComponentId::VcModern,
+        state,
+        installed: lowest.map(version_text).unwrap_or_default(),
+        latest: latest.map(version_text).unwrap_or_default(),
+    }
+}
+
+fn detect_vc_legacy(entries: &[(String, String, String)]) -> ComponentStatus {
+    let present = LEGACY_VC
+        .iter()
+        .filter(|item| legacy_installed(item, entries))
+        .count();
+    ComponentStatus {
+        id: ComponentId::VcLegacy,
+        state: files_state(present, LEGACY_VC.len()),
+        installed: String::new(),
+        latest: String::new(),
+    }
+}
+
+fn detect_directx() -> ComponentStatus {
+    let (present, total) = count_files(DIRECTX_FILES);
+    ComponentStatus {
+        id: ComponentId::DirectX,
+        state: files_state(present, total),
+        installed: String::new(),
+        latest: String::new(),
+    }
+}
+
+fn detect_dotnet() -> ComponentStatus {
+    let installed = [dotnet_installed(true), dotnet_installed(false)];
+    let highest = installed.iter().flatten().max().copied();
+    let mut status = ComponentStatus {
+        id: ComponentId::DotNet,
+        state: if highest.is_some() {
+            ComponentState::Unverified
+        } else {
+            ComponentState::Missing
+        },
+        installed: highest.map(version_text).unwrap_or_default(),
+        latest: String::new(),
+    };
+    let Some(channels) = dotnet_channels() else {
+        return status;
+    };
+    let mut newest_supported = None;
+    for channel in &channels {
+        for architecture in &installed {
+            let Some(version) = architecture
+                .iter()
+                .copied()
+                .filter(|v| in_channel(v, &channel.channel))
+                .max()
+            else {
+                continue;
+            };
+            if version < channel.latest {
+                status.state = ComponentState::Outdated;
+                status.installed = version_text(version);
+                status.latest = version_text(channel.latest);
+                return status;
+            }
+            newest_supported = newest_supported.max(Some(version));
+        }
+    }
+    if let Some(version) = newest_supported {
+        status.state = ComponentState::Ready;
+        status.installed = version_text(version);
+    } else {
+        status.state = ComponentState::Missing;
+        status.installed.clear();
+        status.latest = channels
+            .iter()
+            .filter(|c| c.lts)
+            .map(|c| c.latest)
+            .max()
+            .map(version_text)
+            .unwrap_or_default();
+    }
+    status
+}
+
+fn detect_xna() -> ComponentStatus {
+    let installed = read_dword(Hive::Hklm, XNA_KEY, "Installed") == Some(1)
+        || read_dword(Hive::Hklm, XNA_KEY, "Refresh1Installed") == Some(1);
+    ComponentStatus {
+        id: ComponentId::Xna,
+        state: if installed {
+            ComponentState::Ready
+        } else {
+            ComponentState::Missing
+        },
+        installed: String::new(),
+        latest: String::new(),
+    }
+}
+
+fn detect_openal() -> ComponentStatus {
+    let (present, total) = count_files(&["OpenAL32.dll"]);
+    ComponentStatus {
+        id: ComponentId::OpenAl,
+        state: files_state(present, total),
+        installed: String::new(),
+        latest: String::new(),
+    }
+}
+
+fn physx_installed(entries: &[(String, String, String)]) -> Option<[u32; 4]> {
+    entries
+        .iter()
+        .filter(|(key, _, _)| key.eq_ignore_ascii_case(PHYSX_KEY))
+        .filter_map(|(_, _, version)| parse_version(version))
+        .max()
+}
+
+fn detect_physx(entries: &[(String, String, String)]) -> ComponentStatus {
+    let installed = physx_installed(entries);
+    let latest = winget_latest("n/Nvidia/PhysX").ok();
+    let state = match (installed, latest) {
+        (None, _) => ComponentState::Missing,
+        (Some(have), Some(newest)) if have < newest => ComponentState::Outdated,
+        (_, Some(_)) => ComponentState::Ready,
+        (_, None) => ComponentState::Unverified,
+    };
+    let show = |v: [u32; 4]| format!("{}.{}.{:04}", v[0], v[1], v[2]);
+    ComponentStatus {
+        id: ComponentId::PhysX,
+        state,
+        installed: installed.map(show).unwrap_or_default(),
+        latest: latest.map(show).unwrap_or_default(),
+    }
+}
+
+pub fn detect_all() -> Vec<ComponentStatus> {
+    if !supported() {
+        return Vec::new();
+    }
+    let entries = uninstall_entries();
+    vec![
+        detect_vc_modern(),
+        detect_vc_legacy(&entries),
+        detect_directx(),
+        detect_dotnet(),
+        detect_xna(),
+        detect_openal(),
+        detect_physx(&entries),
+    ]
+}
+
+fn fetch(url: &str, target: &Path, report: &mut dyn FnMut(TaskState)) -> Result<(), String> {
+    let mut last: Option<u8> = None;
+    report(TaskState::Downloading(None));
+    http::download(url, target, &mut |done, total| {
+        let percent = total
+            .filter(|t| *t > 0)
+            .map(|t| (done.saturating_mul(100) / t).min(100) as u8);
+        if percent != last {
+            last = percent;
+            report(TaskState::Downloading(percent));
+        }
+    })
+}
+
+fn run_installer(program: &Path, args: &[&str]) -> Result<bool, String> {
+    let (code, _) = run_with_timeout(&program.to_string_lossy(), args, false, INSTALL_TIMEOUT)?;
+    let name = program
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    match code {
+        0 | 1638 => Ok(false),
+        3010 | 1641 => Ok(true),
+        _ => Err(format!("{} {}", name, code)),
+    }
+}
+
+fn install_vc_modern(report: &mut dyn FnMut(TaskState)) -> Result<bool, String> {
+    let latest = winget_latest("m/Microsoft/VCRedist/2015+/x64").ok();
+    let work = http::DownloadDirectory::new()?;
+    let dir = work.path();
+    let mut reboot = false;
+    for (arch, key) in [("x64", VC14_KEY_X64), ("x86", VC14_KEY_X86)] {
+        let current = vc14_version(key);
+        let needed = match (current, latest) {
+            (None, _) => true,
+            (Some(have), Some(newest)) => have < newest,
+            (Some(_), None) => true,
+        };
+        if !needed {
+            continue;
+        }
+        let file = dir.join(format!("vc_redist.{}.exe", arch));
+        fetch(
+            &format!("https://aka.ms/vc14/vc_redist.{}.exe", arch),
+            &file,
+            report,
+        )?;
+        report(TaskState::Installing);
+        http::verify_installer(&file)?;
+        reboot |= run_installer(&file, &["/install", "/quiet", "/norestart"])?;
+    }
+    Ok(reboot)
+}
+
+fn install_vc_legacy(report: &mut dyn FnMut(TaskState)) -> Result<bool, String> {
+    let entries = uninstall_entries();
+    let work = http::DownloadDirectory::new()?;
+    let dir = work.path();
+    let mut reboot = false;
+    for (index, item) in LEGACY_VC.iter().enumerate() {
+        if legacy_installed(item, &entries) {
+            continue;
+        }
+        let file = dir.join(format!("vcredist_{}_{}.exe", item.year, index));
+        fetch(item.url, &file, report)?;
+        report(TaskState::Installing);
+        http::verify_installer(&file)?;
+        reboot |= run_installer(&file, item.args)?;
+    }
+    Ok(reboot)
+}
+
+fn install_directx(report: &mut dyn FnMut(TaskState)) -> Result<bool, String> {
+    let work = http::DownloadDirectory::new()?;
+    let dir = work.path();
+    let package = dir.join("directx_redist.exe");
+    let files = dir.join("files");
+    std::fs::create_dir_all(&files).map_err(|e| e.to_string())?;
+    fetch(DIRECTX_URL, &package, report)?;
+    report(TaskState::Installing);
+    http::verify_installer(&package)?;
+    let mut extract = Command::new(&package);
+    extract
+        .args(["/Q", "/C"])
+        .raw_arg(format!("/T:\"{}\"", files.display()));
+    let (code, _) = run_command_with_timeout(extract, false, INSTALL_TIMEOUT)?;
+    let setup = files.join("DXSETUP.exe");
+    if code != 0 || !setup.is_file() {
+        return Err(format!("DirectX {}", code));
+    }
+    http::verify_installer(&setup)?;
+    let (code, _) = run_with_timeout(
+        &setup.to_string_lossy(),
+        &["/silent"],
+        false,
+        INSTALL_TIMEOUT,
+    )?;
+    if code == 0 {
+        Ok(false)
+    } else {
+        Err(format!("DXSETUP {}", code))
+    }
+}
+
+fn dotnet_installer_url(channel: &DotnetChannel, x64: bool) -> Result<String, String> {
+    let text = http::get_text(&channel.releases_url)?;
+    let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let releases = json
+        .get("releases")
+        .and_then(|r| r.as_array())
+        .ok_or_else(|| channel.releases_url.clone())?;
+    let release = releases
+        .iter()
+        .find(|r| {
+            r.get("windowsdesktop")
+                .and_then(|w| w.get("version"))
+                .and_then(|v| v.as_str())
+                == Some(channel.latest_text.as_str())
+        })
+        .or_else(|| releases.first())
+        .ok_or_else(|| channel.releases_url.clone())?;
+    let rid = if x64 { "win-x64" } else { "win-x86" };
+    release
+        .get("windowsdesktop")
+        .and_then(|w| w.get("files"))
+        .and_then(|f| f.as_array())
+        .and_then(|files| {
+            files.iter().find(|file| {
+                file.get("rid").and_then(|v| v.as_str()) == Some(rid)
+                    && file
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .map(|n| n.ends_with(".exe"))
+                        .unwrap_or(false)
+            })
+        })
+        .and_then(|file| file.get("url").and_then(|v| v.as_str()))
+        .filter(|url| url.starts_with("https://"))
+        .map(|url| url.to_string())
+        .ok_or_else(|| format!(".NET {}", channel.latest_text))
+}
+
+fn install_dotnet(report: &mut dyn FnMut(TaskState)) -> Result<bool, String> {
+    let channels = dotnet_channels().ok_or_else(|| ".NET".to_string())?;
+    let mut plan: Vec<(DotnetChannel, bool)> = Vec::new();
+    for x64 in [true, false] {
+        let installed = dotnet_installed(x64);
+        for channel in &channels {
+            let best = installed
+                .iter()
+                .filter(|v| in_channel(v, &channel.channel))
+                .max();
+            if matches!(best, Some(v) if *v < channel.latest) {
+                plan.push((channel.clone(), x64));
+            }
+        }
+    }
+    let any_supported = [true, false].iter().any(|x64| {
+        dotnet_installed(*x64)
+            .iter()
+            .any(|v| channels.iter().any(|c| in_channel(v, &c.channel)))
+    });
+    if !any_supported {
+        if let Some(lts) = channels.iter().filter(|c| c.lts).max_by_key(|c| c.channel) {
+            plan.push((lts.clone(), true));
+        }
+    }
+    if plan.is_empty() {
+        return Ok(false);
+    }
+    let work = http::DownloadDirectory::new()?;
+    let dir = work.path();
+    let mut reboot = false;
+    for (index, (channel, x64)) in plan.iter().enumerate() {
+        let url = dotnet_installer_url(channel, *x64)?;
+        let file = dir.join(format!("windowsdesktop-runtime-{}.exe", index));
+        fetch(&url, &file, report)?;
+        report(TaskState::Installing);
+        http::verify_installer(&file)?;
+        reboot |= run_installer(&file, &["/install", "/quiet", "/norestart"])?;
+    }
+    Ok(reboot)
+}
+
+fn install_xna(report: &mut dyn FnMut(TaskState)) -> Result<bool, String> {
+    let work = http::DownloadDirectory::new()?;
+    let dir = work.path();
+    let msi = dir.join("xnafx40_redist.msi");
+    fetch(XNA_URL, &msi, report)?;
+    report(TaskState::Installing);
+    let msiexec = system_tool("msiexec.exe");
+    let msi_text = msi.to_string_lossy().to_string();
+    http::verify_installer(&msi)?;
+    let reboot = run_installer(Path::new(&msiexec), &["/i", &msi_text, "/qn", "/norestart"])?;
+    Ok(reboot)
+}
+
+fn install_openal(report: &mut dyn FnMut(TaskState)) -> Result<bool, String> {
+    let work = http::DownloadDirectory::new()?;
+    let dir = work.path();
+    let zip = dir.join("oalinst.zip");
+    fetch(OPENAL_URL, &zip, report)?;
+    report(TaskState::Installing);
+    let tar = system_tool("tar.exe");
+    let zip_text = zip.to_string_lossy().to_string();
+    let dir_text = dir.to_string_lossy().to_string();
+    let (code, output) = run_with_timeout(
+        &tar,
+        &["-xf", &zip_text, "-C", &dir_text],
+        true,
+        INSTALL_TIMEOUT,
+    )?;
+    let setup = dir.join("oalinst.exe");
+    if code != 0 || !setup.is_file() {
+        return Err(format!("OpenAL {}: {}", code, output));
+    }
+    http::verify_installer(&setup)?;
+    let (code, _) = run_with_timeout(
+        &setup.to_string_lossy(),
+        &["-s", "-r"],
+        false,
+        INSTALL_TIMEOUT,
+    )?;
+    match code {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(format!("OpenAL {code}")),
+    }
+}
+
+fn install_physx(report: &mut dyn FnMut(TaskState)) -> Result<bool, String> {
+    let latest = winget_latest("n/Nvidia/PhysX")?;
+    if physx_installed(&uninstall_entries())
+        .map(|have| have >= latest)
+        .unwrap_or(false)
+    {
+        return Ok(false);
+    }
+    let version = format!("{}.{}.{:04}", latest[0], latest[1], latest[2]);
+    let work = http::DownloadDirectory::new()?;
+    let dir = work.path();
+    let file = dir.join("PhysX_SystemSoftware.exe");
+    fetch(
+        &format!(
+            "https://us.download.nvidia.com/Windows/{0}/PhysX_{0}_SystemSoftware.exe",
+            version
+        ),
+        &file,
+        report,
+    )?;
+    report(TaskState::Installing);
+    http::verify_installer(&file)?;
+    let reboot = run_installer(&file, &["/s"])?;
+    Ok(reboot)
+}
+
+pub fn install(id: ComponentId, report: &mut dyn FnMut(TaskState)) -> Result<bool, String> {
+    report(TaskState::Preparing);
+    let reboot = match id {
+        ComponentId::VcModern => install_vc_modern(report)?,
+        ComponentId::VcLegacy => install_vc_legacy(report)?,
+        ComponentId::DirectX => install_directx(report)?,
+        ComponentId::DotNet => install_dotnet(report)?,
+        ComponentId::Xna => install_xna(report)?,
+        ComponentId::OpenAl => install_openal(report)?,
+        ComponentId::PhysX => install_physx(report)?,
+    };
+    let after = detect_one(id);
+    if !reboot && after.needs_action() {
+        return Err(format!("{:?}", id));
+    }
+    Ok(reboot)
+}
+
+pub fn detect_one(id: ComponentId) -> ComponentStatus {
+    match id {
+        ComponentId::VcModern => detect_vc_modern(),
+        ComponentId::VcLegacy => detect_vc_legacy(&uninstall_entries()),
+        ComponentId::DirectX => detect_directx(),
+        ComponentId::DotNet => detect_dotnet(),
+        ComponentId::Xna => detect_xna(),
+        ComponentId::OpenAl => detect_openal(),
+        ComponentId::PhysX => detect_physx(&uninstall_entries()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn live_detect_components() {
+        for status in detect_all() {
+            println!("{:?}", status);
+        }
+    }
+
+    #[test]
+    fn file_state_counts() {
+        assert_eq!(files_state(14, 14), ComponentState::Ready);
+        assert_eq!(files_state(0, 14), ComponentState::Missing);
+        assert_eq!(
+            files_state(7, 14),
+            ComponentState::Partial {
+                installed: 7,
+                total: 14
+            }
+        );
+    }
+}

@@ -29,6 +29,10 @@
 18. eframe 0.31: `IconData::default()` makes eframe set no icon. Set `WM_SETICON` from exe icon resource 1 at `GetSystemMetricsForDpi` sizes so the title bar and taskbar icon stay crisp.
 19. The test binary also embeds requireAdministrator. Run `cargo test` and the screenshot harness with `__COMPAT_LAYER=RunAsInvoker`.
 20. Repeated mistake: the screenshot harness sent hotkeys without `AttachThreadInput`, so keys went to another window and shots showed the wrong page. To shoot a page, write `active_category` into the isolated settings.json instead of sending hotkeys.
+21. PCI vendor/device IDs can appear in `CompatibleIds` when a subsystem ID exists. Match those model-specific IDs, including for Broadcom BCM4360, while excluding class-only IDs. Treat the active match as model-specific too, so older packages are not offered as upgrades.
+22. The Microsoft Update Catalog can list several architectures for one driver and its table date may be one day earlier than the INF date. Check all listed architectures and compare the actual driver date from the detail page.
+23. `pnputil /add-driver /install` can update every matching device. Stage the package, then check and install the Windows-ranked driver on the selected device. Roll back through `DiRollbackDriver` without deleting driver packages shared by other devices.
+24. Check .NET Desktop Runtime updates per channel and architecture. Merging x86 and x64 versions can hide an outdated runtime.
 
 ## Design Mistakes (user rejected v1 UI as "horrível e bugado")
 1. Never use real OS transparency (`with_transparent(true)` + `DwmExtendFrameIntoClientArea(-1)` + Mica/Acrylic) with eframe/glow: the window rendered see-through and unblurred. Glass must be painted by the app on an opaque window.

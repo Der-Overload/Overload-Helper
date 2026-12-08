@@ -35,6 +35,7 @@ pub mod icon {
     pub const HISTORY: &str = "\u{E81C}";
     pub const FOLDER: &str = "\u{E8B7}";
     pub const PACKAGE: &str = "\u{E7B8}";
+    pub const DEVICES: &str = "\u{E772}";
 }
 
 pub fn semibold(size: f32) -> FontId {

@@ -4,6 +4,11 @@ use crate::i18n::{Language, Strings};
 use crate::system::dwm::apply_window_chrome;
 use crate::system::info::SystemInfo;
 use crate::tweaks::apps::{self, IconSource, InstalledApp};
+use crate::tweaks::drivers::{
+    self, Device, DriverEvent, DriverOffer, DriverSource, HistoryEntry, InstallJob, TaskKey,
+    TaskState,
+};
+use crate::tweaks::runtimes::{ComponentId, ComponentState, ComponentStatus};
 use crate::tweaks::{
     apply_tweak, debloat, network, refresh_tweak_state, run_action, scan_all, ActionId, Category,
     PresetKind, TweakId, TweakStates,
@@ -54,6 +59,104 @@ pub enum UiAction {
     ExportProfile,
     ImportProfile,
     PrepareCjkFont,
+    DriverRescan,
+    DriverInstall(String),
+    DriverUpdateAll,
+    DriverRollback(String),
+    ComponentInstall(ComponentId),
+    ToggleCurrentDrivers,
+    OpenDriverBackups,
+}
+
+pub struct DriverPage {
+    pub started: bool,
+    pub searching: bool,
+    pub installing: bool,
+    pub generation: u64,
+    pub devices: Vec<Device>,
+    pub offers: HashMap<String, DriverOffer>,
+    pub progress: (usize, usize),
+    pub wu_blocked: bool,
+    pub failed_sources: Vec<(DriverSource, String)>,
+    pub components: Vec<ComponentStatus>,
+    pub components_loaded: bool,
+    pub tasks: HashMap<TaskKey, TaskState>,
+    pub history: Vec<HistoryEntry>,
+    pub show_current: bool,
+    pub reboot_needed: bool,
+    pub laptop: bool,
+    restart_search: bool,
+}
+
+impl DriverPage {
+    fn new(show_current: bool) -> Self {
+        Self {
+            started: false,
+            searching: false,
+            installing: false,
+            generation: 0,
+            devices: Vec::new(),
+            offers: HashMap::new(),
+            progress: (0, 0),
+            wu_blocked: false,
+            failed_sources: Vec::new(),
+            components: Vec::new(),
+            components_loaded: false,
+            tasks: HashMap::new(),
+            history: drivers::load_history(),
+            show_current,
+            reboot_needed: false,
+            laptop: drivers::is_laptop(),
+            restart_search: false,
+        }
+    }
+
+    pub fn task(&self, key: &TaskKey) -> Option<&TaskState> {
+        self.tasks.get(key)
+    }
+
+    pub fn offer_settled(&self, offer: &DriverOffer) -> bool {
+        matches!(
+            self.tasks.get(&TaskKey::Device(offer.instance_id.clone())),
+            Some(TaskState::Done { .. }) | Some(TaskState::Kept)
+        )
+    }
+
+    pub fn pending_count(&self) -> usize {
+        self.offers.values().filter(|o| !self.offer_settled(o)).count()
+            + self.components.iter().filter(|component| component.state == ComponentState::Outdated).count()
+    }
+
+    pub fn device(&self, instance_id: &str) -> Option<&Device> {
+        self.devices.iter().find(|d| d.instance_id == instance_id)
+    }
+
+    fn task_running(&self, key: &TaskKey) -> bool {
+        self.tasks.get(key).map(|t| t.is_running()).unwrap_or(false)
+    }
+
+    pub fn update_all_jobs(&self) -> Vec<InstallJob> {
+        let mut jobs: Vec<InstallJob> = self
+            .devices
+            .iter()
+            .filter(|device| !device.is_sensitive(self.laptop))
+            .filter_map(|device| {
+                let offer = self.offers.get(&device.instance_id)?;
+                if self.offer_settled(offer) || self.task_running(&TaskKey::Device(device.instance_id.clone())) {
+                    return None;
+                }
+                Some(InstallJob::Driver(device.clone(), offer.clone()))
+            })
+            .collect();
+        jobs.extend(
+            self.components
+                .iter()
+                .filter(|c| c.state == ComponentState::Outdated)
+                .filter(|c| !self.task_running(&TaskKey::Component(c.id)))
+                .map(|c| InstallJob::Component(c.id)),
+        );
+        jobs
+    }
 }
 
 pub struct ToastMessage {
@@ -86,6 +189,9 @@ struct WorkerResult {
 enum ConfirmTarget {
     Tweak(TweakId),
     App(InstalledApp),
+    Drivers(Vec<InstallJob>),
+    DriversNoRestore(Vec<InstallJob>, String),
+    Rollback(HistoryEntry),
 }
 
 struct IconResult {
@@ -121,6 +227,9 @@ pub struct OverloadApp {
     toast: Option<ToastMessage>,
     rx: Receiver<WorkerResult>,
     tx: Sender<WorkerResult>,
+    drivers: DriverPage,
+    driver_rx: Receiver<(u64, DriverEvent)>,
+    driver_tx: Sender<(u64, DriverEvent)>,
 }
 
 fn category_glyph(cat: Category) -> &'static str {
@@ -134,6 +243,7 @@ fn category_glyph(cat: Category) -> &'static str {
         Category::Maintenance => icon::BROOM,
         Category::Network => icon::GLOBE,
         Category::Apps => icon::PACKAGE,
+        Category::Drivers => icon::DEVICES,
     }
 }
 
@@ -144,6 +254,7 @@ impl OverloadApp {
         let backup = BackupStore::load();
         let (tx, rx) = mpsc::channel();
         let (icon_tx, icon_rx) = mpsc::channel();
+        let (driver_tx, driver_rx) = mpsc::channel();
 
         let cjk_loaded = if settings.language == Language::Zh {
             crate::load_windows_fonts(&cc.egui_ctx, true);
@@ -158,6 +269,7 @@ impl OverloadApp {
 
         let hwnd = Self::extract_hwnd(cc);
         crate::system::dwm::apply_window_icon(hwnd);
+        let drivers = DriverPage::new(settings.drivers_show_current);
 
         let mut app = Self {
             settings,
@@ -186,6 +298,9 @@ impl OverloadApp {
             toast: None,
             rx,
             tx,
+            drivers,
+            driver_rx,
+            driver_tx,
         };
 
         app.spawn_rescan(cc.egui_ctx.clone());
@@ -369,6 +484,9 @@ impl OverloadApp {
             }
             other => other,
         };
+        if matches!(cmd, PendingCommand::RescanAll) && self.drivers_visible() {
+            self.start_driver_search(ctx);
+        }
         if self.busy {
             return;
         }
@@ -631,6 +749,7 @@ impl OverloadApp {
                     Key::Num7,
                     Key::Num8,
                     Key::Num9,
+                    Key::Num0,
                 ];
                 for (idx, key) in num_keys.iter().enumerate() {
                     if i.key_pressed(*key) {
@@ -706,6 +825,190 @@ impl OverloadApp {
         self.search_query.clear();
         self.settings.save();
     }
+
+    fn drivers_visible(&self) -> bool {
+        !self.settings_open
+            && self.search_query.trim().is_empty()
+            && self.settings.active_category == Category::Drivers
+    }
+
+    fn driver_notify(ctx: &egui::Context) -> drivers::Notify {
+        let ctx = ctx.clone();
+        Arc::new(move || ctx.request_repaint())
+    }
+
+    fn start_driver_search(&mut self, ctx: &egui::Context) {
+        if self.drivers.installing || self.drivers.searching {
+            return;
+        }
+        let page = &mut self.drivers;
+        page.started = true;
+        page.searching = true;
+        page.generation += 1;
+        page.offers.clear();
+        page.progress = (0, 0);
+        page.wu_blocked = false;
+        page.failed_sources.clear();
+        page.components_loaded = false;
+        page.tasks.clear();
+        let generation = page.generation;
+        let build = self.sys.build_number;
+        let tx = self.driver_tx.clone();
+        let notify = Self::driver_notify(ctx);
+        thread::spawn(move || drivers::run_search(generation, build, tx, notify));
+    }
+
+    fn start_driver_jobs(&mut self, jobs: Vec<InstallJob>, skip_restore: bool, ctx: &egui::Context) {
+        if jobs.is_empty() || self.drivers.installing || self.drivers.searching {
+            return;
+        }
+        self.drivers.installing = true;
+        for job in &jobs {
+            self.drivers.tasks.insert(job.key(), TaskState::Queued);
+        }
+        let tx = self.driver_tx.clone();
+        let notify = Self::driver_notify(ctx);
+        thread::spawn(move || drivers::run_installs(jobs, skip_restore, tx, notify));
+    }
+
+    fn request_driver_jobs(&mut self, jobs: Vec<InstallJob>, ctx: &egui::Context) {
+        if jobs.is_empty() || self.drivers.installing || self.drivers.searching {
+            return;
+        }
+        let laptop = self.drivers.laptop;
+        let sensitive = jobs.iter().any(|job| match job {
+            InstallJob::Driver(device, _) => device.is_sensitive(laptop),
+            _ => false,
+        });
+        if sensitive {
+            self.pending_confirm = Some(ConfirmTarget::Drivers(jobs));
+        } else {
+            self.start_driver_jobs(jobs, false, ctx);
+        }
+    }
+
+    fn open_driver_backups(&mut self) {
+        let dir = drivers::driver_backup_dir();
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            self.show_toast(err.to_string(), true);
+            return;
+        }
+        let path = dir.to_string_lossy().to_string();
+        if let Err(err) = crate::system::exec::spawn_detached("explorer.exe", &[&path]) {
+            self.show_toast(err, true);
+        }
+    }
+
+    fn handle_driver_action(&mut self, action: UiAction, ctx: &egui::Context) {
+        match action {
+            UiAction::DriverRescan => self.start_driver_search(ctx),
+            UiAction::DriverInstall(instance_id) => {
+                let job = self.drivers.device(&instance_id).cloned().and_then(|device| {
+                    let offer = self.drivers.offers.get(&instance_id)?.clone();
+                    Some(InstallJob::Driver(device, offer))
+                });
+                if let Some(job) = job {
+                    self.request_driver_jobs(vec![job], ctx);
+                }
+            }
+            UiAction::DriverUpdateAll => {
+                let jobs = self.drivers.update_all_jobs();
+                self.start_driver_jobs(jobs, false, ctx);
+            }
+            UiAction::DriverRollback(instance_id) => {
+                if self.drivers.installing || self.drivers.searching {
+                    return;
+                }
+                if let Some(entry) = self.drivers.history.iter().find(|e| e.instance_id == instance_id) {
+                    self.pending_confirm = Some(ConfirmTarget::Rollback(entry.clone()));
+                }
+            }
+            UiAction::ComponentInstall(id) => {
+                self.start_driver_jobs(vec![InstallJob::Component(id)], true, ctx);
+            }
+            UiAction::ToggleCurrentDrivers => {
+                self.drivers.show_current = !self.drivers.show_current;
+                self.settings.drivers_show_current = self.drivers.show_current;
+                self.settings.save();
+            }
+            UiAction::OpenDriverBackups => self.open_driver_backups(),
+            _ => {}
+        }
+    }
+
+    fn receive_driver_events(&mut self, strings: &Strings, ctx: &egui::Context) {
+        while let Ok((generation, event)) = self.driver_rx.try_recv() {
+            if generation != 0 && generation != self.drivers.generation {
+                continue;
+            }
+            let page = &mut self.drivers;
+            match event {
+                DriverEvent::Devices(list) => page.devices = list,
+                DriverEvent::Offers(list) => {
+                    for offer in list {
+                        let replace = page
+                            .offers
+                            .get(&offer.instance_id)
+                            .map(|current| drivers::better_offer(&offer, current))
+                            .unwrap_or(true);
+                        if replace {
+                            page.offers.insert(offer.instance_id.clone(), offer);
+                        }
+                    }
+                }
+                DriverEvent::Progress { done, total } => page.progress = (page.progress.0.max(done), total),
+                DriverEvent::SourceFailed(source, reason) => {
+                    if !page.failed_sources.iter().any(|(failed, _)| *failed == source) {
+                        page.failed_sources.push((source, reason));
+                    }
+                }
+                DriverEvent::WuBlocked => page.wu_blocked = true,
+                DriverEvent::Components(list) => {
+                    page.components = list;
+                    page.components_loaded = true;
+                }
+                DriverEvent::ComponentRefreshed(status) => {
+                    if let Some(slot) = page.components.iter_mut().find(|c| c.id == status.id) {
+                        *slot = status;
+                    }
+                }
+                DriverEvent::SearchFinished => {
+                    page.searching = false;
+                    if std::mem::take(&mut page.restart_search) {
+                        self.start_driver_search(ctx);
+                    }
+                }
+                DriverEvent::Task(key, state) => {
+                    if let (TaskKey::Rollback(id), TaskState::Done { .. }) = (&key, &state) {
+                        page.tasks.remove(&TaskKey::Device(id.clone()));
+                    }
+                    page.tasks.insert(key, state);
+                }
+                DriverEvent::DeviceRefreshed(device) => {
+                    if let Some(slot) = page.devices.iter_mut().find(|d| d.instance_id == device.instance_id) {
+                        *slot = device;
+                    }
+                }
+                DriverEvent::RestoreFailed(jobs, reason) => {
+                    page.installing = false;
+                    for job in &jobs {
+                        page.tasks.remove(&job.key());
+                    }
+                    self.pending_confirm = Some(ConfirmTarget::DriversNoRestore(jobs, reason));
+                }
+                DriverEvent::History(list) => page.history = list,
+                DriverEvent::BatchFinished { reboot, failed, updated } => {
+                    page.installing = false;
+                    page.reboot_needed |= reboot;
+                    if failed > 0 {
+                        self.show_toast(strings.toast_drivers_failed(failed), true);
+                    } else if updated {
+                        self.show_toast(strings.toast_drivers_done(reboot), false);
+                    }
+                }
+            }
+        }
+    }
 }
 
 impl eframe::App for OverloadApp {
@@ -731,6 +1034,13 @@ impl eframe::App for OverloadApp {
                 WorkerNotice::Synced => self.show_toast(strings.toast_synced(), false),
                 WorkerNotice::TweakDone(id, enabled) => {
                     self.show_toast(strings.toast_tweak_done(id, enabled), false);
+                    if id == TweakId::UpdatesFullBlock && !enabled && self.drivers.started {
+                        if self.drivers.searching {
+                            self.drivers.restart_search = true;
+                        } else {
+                            self.start_driver_search(ctx);
+                        }
+                    }
                 }
                 WorkerNotice::ActionDone(action, detail) => {
                     self.show_toast(strings.toast_action_done(action, &detail), false);
@@ -760,6 +1070,7 @@ impl eframe::App for OverloadApp {
             self.start_icon_loader(ctx);
         }
         self.receive_icons(ctx);
+        self.receive_driver_events(&strings, ctx);
 
         if let Some(ref toast) = self.toast {
             if Instant::now() >= toast.expires_at {
@@ -1038,6 +1349,7 @@ impl eframe::App for OverloadApp {
                             Category::Maintenance,
                             Category::Network,
                             Category::Apps,
+                            Category::Drivers,
                         ][..],
                     ),
                 ];
@@ -1078,10 +1390,10 @@ impl eframe::App for OverloadApp {
                         let selected = !self.settings_open
                             && !searching
                             && self.settings.active_category == *cat;
-                        let count = if *cat == Category::Overview {
-                            0
-                        } else {
-                            self.active_count_for_category(*cat)
+                        let count = match *cat {
+                            Category::Overview => 0,
+                            Category::Drivers => self.drivers.pending_count(),
+                            _ => self.active_count_for_category(*cat),
                         };
                         let resp = nav_item(
                             &mut nav_ui,
@@ -1202,6 +1514,7 @@ impl eframe::App for OverloadApp {
                                     apps: &self.apps,
                                     apps_loaded: self.apps_loaded,
                                     app_icons: &self.app_icons,
+                                    drivers: &self.drivers,
                                     commands: &mut pending,
                                     ui_actions: &mut ui_actions,
                                 };
@@ -1229,6 +1542,46 @@ impl eframe::App for OverloadApp {
                 let body = uninstall_confirm_body(app, &strings);
                 render_confirm_modal(ctx, &title, &body, strings.btn_uninstall(), &strings, &pal)
             }
+            Some(ConfirmTarget::Drivers(jobs)) => {
+                let laptop = self.drivers.laptop;
+                let names: Vec<&str> = jobs
+                    .iter()
+                    .filter_map(|job| match job {
+                        InstallJob::Driver(device, _) if device.is_sensitive(laptop) => {
+                            Some(device.display_name())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let body = format!("{}\n\n{}", strings.drivers_sensitive_body(), names.join("\n"));
+                render_confirm_modal(
+                    ctx,
+                    strings.drivers_sensitive_title(),
+                    &body,
+                    strings.btn_update(),
+                    &strings,
+                    &pal,
+                )
+            }
+            Some(ConfirmTarget::DriversNoRestore(_, reason)) => render_confirm_modal(
+                ctx,
+                strings.drivers_restore_failed_title(),
+                &format!("{}\n\n{}", strings.drivers_restore_failed_body(), reason.lines().find(|line| !line.trim().is_empty()).unwrap_or("").chars().take(140).collect::<String>()),
+                strings.btn_continue(),
+                &strings,
+                &pal,
+            ),
+            Some(ConfirmTarget::Rollback(entry)) => {
+                let body = strings.drivers_rollback_body(&entry.name, &entry.old_version);
+                render_confirm_modal(
+                    ctx,
+                    strings.drivers_rollback_title(),
+                    &body,
+                    strings.btn_rollback_confirm(),
+                    &strings,
+                    &pal,
+                )
+            }
             None => None,
         };
         if let Some(confirmed) = decision {
@@ -1239,6 +1592,13 @@ impl eframe::App for OverloadApp {
                             pending.push(PendingCommand::ToggleTweak(tweak_id, true));
                         }
                         ConfirmTarget::App(app) => pending.push(PendingCommand::UninstallApp(app)),
+                        ConfirmTarget::Drivers(jobs) => self.start_driver_jobs(jobs, false, ctx),
+                        ConfirmTarget::DriversNoRestore(jobs, _) => {
+                            self.start_driver_jobs(jobs, true, ctx)
+                        }
+                        ConfirmTarget::Rollback(entry) => {
+                            self.start_driver_jobs(vec![InstallJob::Rollback(entry)], true, ctx)
+                        }
                     }
                 }
             }
@@ -1248,6 +1608,9 @@ impl eframe::App for OverloadApp {
             || (!self.settings_open && self.settings.active_category == Category::Apps);
         if wants_apps && !self.apps_loaded && !self.busy && pending.is_empty() {
             pending.push(PendingCommand::ScanApps);
+        }
+        if self.drivers_visible() && !self.drivers.started {
+            self.start_driver_search(ctx);
         }
 
         if let Some(ref toast) = self.toast {
@@ -1261,6 +1624,7 @@ impl eframe::App for OverloadApp {
                 UiAction::ExportProfile => self.export_profile(&strings),
                 UiAction::ImportProfile => self.import_profile(ctx),
                 UiAction::PrepareCjkFont => self.ensure_cjk_font(ctx),
+                other => self.handle_driver_action(other, ctx),
             }
         }
 
