@@ -753,6 +753,15 @@ impl eframe::App for OverloadApp {
                     );
                     let has_query = !self.search_query.is_empty();
                     let clear_w = if has_query { 30.0 } else { 0.0 };
+                    if !has_query && !focused {
+                        painter.text(
+                            pos2(search_rect.right() - 16.0, cy),
+                            Align2::RIGHT_CENTER,
+                            "Ctrl+F",
+                            FontId::proportional(11.5),
+                            pal.text_muted,
+                        );
+                    }
                     let edit_rect = Rect::from_min_max(
                         pos2(search_rect.left() + 36.0, search_rect.top()),
                         pos2(search_rect.right() - 14.0 - clear_w, search_rect.bottom()),

@@ -4,12 +4,9 @@ use winreg::RegKey;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SystemInfo {
-    pub os_name: String,
     pub is_windows_11: bool,
     pub build_number: u32,
-    pub display_version: String,
     pub edition_id: String,
-    pub cpu_name: String,
     pub total_ram_gb: f64,
     pub used_ram_percent: u32,
     pub is_admin: bool,
@@ -37,49 +34,19 @@ impl SystemInfo {
 
         let is_windows_11 = build_number >= 22000;
 
-        let display_version = cur_ver
-            .as_ref()
-            .and_then(|k| {
-                k.get_value::<String, _>("DisplayVersion")
-                    .ok()
-                    .or_else(|| k.get_value::<String, _>("ReleaseId").ok())
-            })
-            .unwrap_or_else(|| "Unknown".to_string());
-
         let edition_id = cur_ver
             .as_ref()
             .and_then(|k| k.get_value::<String, _>("EditionID").ok())
             .unwrap_or_else(|| "Unknown".to_string());
-
-        let raw_product = cur_ver
-            .as_ref()
-            .and_then(|k| k.get_value::<String, _>("ProductName").ok())
-            .unwrap_or_else(|| "Windows".to_string());
-
-        let os_name = if is_windows_11 {
-            raw_product.replace("Windows 10", "Windows 11")
-        } else {
-            raw_product
-        };
-
-        let cpu_name = hklm
-            .open_subkey("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0")
-            .ok()
-            .and_then(|k| k.get_value::<String, _>("ProcessorNameString").ok())
-            .map(|s| s.trim().to_string())
-            .unwrap_or_else(|| "CPU".to_string());
 
         let (total_ram_gb, used_ram_percent) = detect_memory();
         let is_admin = detect_is_admin();
         let system_dark_mode = detect_personalization();
 
         Self {
-            os_name,
             is_windows_11,
             build_number,
-            display_version,
             edition_id,
-            cpu_name,
             total_ram_gb,
             used_ram_percent,
             is_admin,

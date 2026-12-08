@@ -87,17 +87,6 @@ fn render_overview(ui: &mut Ui, vc: &mut ViewContext<'_>) {
         pal.text_secondary,
         w.min(520.0),
     );
-    ui.add_space(8.0);
-    let sys_line = format!(
-        "{} {}  ·  Build {}  ·  {:.1} GB RAM  ·  {}",
-        vc.sys.os_name,
-        vc.sys.display_version,
-        vc.sys.build_number,
-        vc.sys.total_ram_gb,
-        vc.sys.cpu_name
-    );
-    centered_text(ui, &sys_line, FontId::proportional(12.0), pal.text_muted, w);
-
     ui.add_space(26.0);
     render_quick_chips(ui, vc);
     ui.add_space(30.0);
@@ -578,7 +567,7 @@ fn render_settings(ui: &mut Ui, vc: &mut ViewContext<'_>) {
             true,
             RowSpec {
                 title: s.theme_heading(),
-                desc: s.theme_desc(),
+                desc: "",
                 tags: &[],
                 dim: false,
                 controls_w: seg_w,
@@ -595,7 +584,7 @@ fn render_settings(ui: &mut Ui, vc: &mut ViewContext<'_>) {
             false,
             RowSpec {
                 title: s.language_heading(),
-                desc: s.language_desc(),
+                desc: "",
                 tags: &[],
                 dim: false,
                 controls_w: 190.0,

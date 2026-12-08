@@ -3,7 +3,7 @@ fn main() {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/icon.ico");
         res.set("ProductName", "Overload Optimizer");
-        res.set("FileDescription", "Overload Optimizer - Windows 10 & 11 Helper");
+        res.set("FileDescription", "Overload Optimizer");
         res.set("LegalCopyright", "Overload");
         res.set_manifest(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
