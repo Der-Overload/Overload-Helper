@@ -1,9 +1,13 @@
-use crate::backup::{BackupStore, RegBackupEntry, TweakBackup};
+use crate::backup::{BackupStore, DnsBackupEntry, RegBackupEntry, TweakBackup};
 use crate::system::exec::{
-    delete_reg_value, read_dword, run_hidden, run_powershell, snapshot_dword, write_dword, Hive,
+    delete_reg_value, read_dword, read_string, run_hidden, run_powershell, snapshot_dword,
+    write_dword, Hive,
 };
 
 const DELIVERY_OPT: &str = "SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization";
+const TCPIP_INTERFACES: &str = "SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces";
+const TCPIP6_INTERFACES: &str = "SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters\\Interfaces";
+pub const DNS_BACKUP_KEY: &str = "dns_servers";
 
 pub fn detect_delivery_opt_p2p_disabled() -> bool {
     matches!(
@@ -48,7 +52,105 @@ pub fn detect_current_dns() -> String {
         .unwrap_or_else(|| "DHCP".to_string())
 }
 
-pub fn set_dns_servers(v4: &[&str], v6: &[&str]) -> Result<String, String> {
+fn static_dns_servers(interfaces_root: &str, guid: &str) -> Vec<String> {
+    read_string(Hive::Hklm, &format!("{}\\{}", interfaces_root, guid), "NameServer")
+        .map(|raw| {
+            raw.split(|c: char| c == ',' || c.is_whitespace())
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn snapshot_active_dns() -> Vec<DnsBackupEntry> {
+    let script = "Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.HardwareInterface -eq $true } | ForEach-Object { $_.InterfaceGuid }";
+    let Ok(out) = run_powershell(script) else {
+        return Vec::new();
+    };
+    out.stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.len() == 38 && line.starts_with('{') && line.ends_with('}'))
+        .map(|guid| DnsBackupEntry {
+            interface_guid: guid.to_string(),
+            ipv4: static_dns_servers(TCPIP_INTERFACES, guid),
+            ipv6: static_dns_servers(TCPIP6_INTERFACES, guid),
+        })
+        .collect()
+}
+
+fn remember_original_dns(backup: &mut BackupStore, snapshot: Vec<DnsBackupEntry>) {
+    if snapshot.is_empty() {
+        return;
+    }
+    let entry = backup.entries.entry(DNS_BACKUP_KEY.to_string()).or_default();
+    let mut changed = false;
+    for item in snapshot {
+        let known = entry
+            .dns
+            .iter()
+            .any(|e| e.interface_guid.eq_ignore_ascii_case(&item.interface_guid));
+        if !known {
+            entry.dns.push(item);
+            changed = true;
+        }
+    }
+    if changed {
+        let _ = backup.save();
+    }
+}
+
+fn ps_string_array(values: &[String]) -> String {
+    let quoted = values
+        .iter()
+        .map(|v| format!("'{}'", v.replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("@({})", quoted)
+}
+
+pub fn restore_dns_entries(entries: &[DnsBackupEntry]) -> Result<(), String> {
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let mut script = String::from(
+        "$ErrorActionPreference = 'Stop'; function Restore-Dns([string]$Guid, [string]$Family, [string[]]$Servers) { $a = Get-NetAdapter | Where-Object { $_.InterfaceGuid -eq $Guid } | Select-Object -First 1; if (-not $a) { return }; $c = Get-DnsClientServerAddress -InterfaceIndex $a.ifIndex -AddressFamily $Family -ErrorAction SilentlyContinue; if (-not $c) { return }; if ($Servers.Count -gt 0) { $c | Set-DnsClientServerAddress -ServerAddresses $Servers } else { $c | Set-DnsClientServerAddress -ResetServerAddresses } }; ",
+    );
+    for entry in entries {
+        let guid = entry.interface_guid.replace('\'', "''");
+        script.push_str(&format!(
+            "Restore-Dns '{}' 'IPv4' {}; Restore-Dns '{}' 'IPv6' {}; ",
+            guid,
+            ps_string_array(&entry.ipv4),
+            guid,
+            ps_string_array(&entry.ipv6)
+        ));
+    }
+    let out = run_powershell(&script)?;
+    if out.success {
+        let _ = run_hidden("ipconfig.exe", &["/flushdns"]);
+        Ok(())
+    } else {
+        Err(if out.stderr.is_empty() {
+            "DNS restore failed".to_string()
+        } else {
+            out.stderr
+        })
+    }
+}
+
+pub fn restore_original_dns(backup: &mut BackupStore) -> Result<String, String> {
+    if !backup.has_backup(DNS_BACKUP_KEY) {
+        return Ok(detect_current_dns());
+    }
+    backup.restore_entry(DNS_BACKUP_KEY)?;
+    Ok(detect_current_dns())
+}
+
+pub fn set_dns_servers(v4: &[&str], v6: &[&str], backup: &mut BackupStore) -> Result<String, String> {
+    let snapshot = snapshot_active_dns();
     let all_quoted = v4
         .iter()
         .chain(v6.iter())
@@ -61,6 +163,7 @@ pub fn set_dns_servers(v4: &[&str], v6: &[&str]) -> Result<String, String> {
     );
     let out = run_powershell(&script)?;
     if out.success {
+        remember_original_dns(backup, snapshot);
         let _ = run_hidden("ipconfig.exe", &["/flushdns"]);
         Ok(v4.join(", "))
     } else {
@@ -72,10 +175,12 @@ pub fn set_dns_servers(v4: &[&str], v6: &[&str]) -> Result<String, String> {
     }
 }
 
-pub fn reset_dns_dhcp() -> Result<String, String> {
+pub fn reset_dns_dhcp(backup: &mut BackupStore) -> Result<String, String> {
+    let snapshot = snapshot_active_dns();
     let script = "$adapters = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.HardwareInterface -eq $true }; foreach ($a in $adapters) { Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ResetServerAddresses }";
     let out = run_powershell(script)?;
     if out.success {
+        remember_original_dns(backup, snapshot);
         let _ = run_hidden("ipconfig.exe", &["/flushdns"]);
         Ok("DHCP".to_string())
     } else {

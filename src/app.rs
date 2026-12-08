@@ -3,24 +3,31 @@ use crate::config::{AppSettings, ProfileExport, ThemeMode};
 use crate::i18n::{Language, Strings};
 use crate::system::dwm::apply_window_chrome;
 use crate::system::info::SystemInfo;
+use crate::tweaks::apps::{self, IconSource, InstalledApp};
 use crate::tweaks::{
     apply_tweak, debloat, network, refresh_tweak_state, run_action, scan_all, ActionId, Category,
     PresetKind, TweakId, TweakStates,
 };
 use crate::ui::theme::GlassPalette;
-use crate::ui::views::{render_confirm_modal, render_main_view, render_toast, ViewContext};
+use crate::ui::views::{
+    render_confirm_modal, render_main_view, render_toast, tweak_confirm_text,
+    uninstall_confirm_body, ViewContext,
+};
 use crate::ui::widgets::{
     caption_button, handle_window_resize_borders, icon, icon_button, icon_font, nav_item,
-    paint_background, paint_glass, semibold,
+    paint_background, paint_glass, semibold, LEAD_ICON_SIZE,
 };
 use egui::{
     load::SizedTexture, pos2, vec2, Align, Align2, ColorImage, CornerRadius, CursorIcon, FontId,
     Id, Image, Key, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind, TextEdit,
     TextureHandle, TextureId, TextureOptions, UiBuilder, ViewportCommand,
 };
+use egui::emath::GuiRounding;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -30,6 +37,9 @@ pub enum PendingCommand {
     ToggleTweak(TweakId, bool),
     UndoTweak(TweakId, bool),
     RequestConfirmation(TweakId),
+    RequestUninstall(InstalledApp),
+    UninstallApp(InstalledApp),
+    ScanApps,
     RevertSingleBackup(TweakId),
     RestoreAllBackups,
     ApplyPreset(PresetKind),
@@ -60,6 +70,8 @@ enum WorkerNotice {
     PresetDone(usize),
     RestoredAll(usize),
     Imported(usize),
+    AppRemoved(String),
+    AppKept(String),
     Error(String),
 }
 
@@ -68,6 +80,18 @@ struct WorkerResult {
     backup: BackupStore,
     notice: WorkerNotice,
     undo_entry: Option<(TweakId, bool)>,
+    apps: Option<Vec<InstalledApp>>,
+}
+
+enum ConfirmTarget {
+    Tweak(TweakId),
+    App(InstalledApp),
+}
+
+struct IconResult {
+    generation: u64,
+    id: String,
+    image: Option<image::RgbaImage>,
 }
 
 pub struct OverloadApp {
@@ -78,13 +102,21 @@ pub struct OverloadApp {
     chrome_needs_refresh: bool,
     last_dark: Option<bool>,
     cjk_loaded: bool,
-    logo_dark: Option<TextureHandle>,
-    logo_light: Option<TextureHandle>,
+    logo_src: Option<[image::RgbaImage; 2]>,
+    logo_cache: Vec<(u32, [TextureHandle; 2])>,
+    icon_ppp: f32,
     settings_open: bool,
     search_query: String,
     focus_search_next: bool,
     busy: bool,
-    pending_confirm: Option<TweakId>,
+    pending_confirm: Option<ConfirmTarget>,
+    apps: Vec<InstalledApp>,
+    apps_loaded: bool,
+    app_icons: HashMap<String, Option<TextureHandle>>,
+    icon_px: u32,
+    icon_gen: Arc<AtomicU64>,
+    icon_rx: Receiver<IconResult>,
+    icon_tx: Sender<IconResult>,
     undo_stack: Vec<(TweakId, bool)>,
     toast: Option<ToastMessage>,
     rx: Receiver<WorkerResult>,
@@ -101,6 +133,7 @@ fn category_glyph(cat: Category) -> &'static str {
         Category::Performance => icon::SPEED,
         Category::Maintenance => icon::BROOM,
         Category::Network => icon::GLOBE,
+        Category::Apps => icon::PACKAGE,
     }
 }
 
@@ -110,6 +143,7 @@ impl OverloadApp {
         let sys = SystemInfo::detect();
         let backup = BackupStore::load();
         let (tx, rx) = mpsc::channel();
+        let (icon_tx, icon_rx) = mpsc::channel();
 
         let cjk_loaded = if settings.language == Language::Zh {
             crate::load_windows_fonts(&cc.egui_ctx, true);
@@ -122,7 +156,8 @@ impl OverloadApp {
         apply_window_chrome(Self::extract_hwnd(cc), sys.build_number, is_dark);
         GlassPalette::build(is_dark).apply_to_egui(&cc.egui_ctx);
 
-        let (logo_dark, logo_light) = Self::load_logo_textures(&cc.egui_ctx);
+        let hwnd = Self::extract_hwnd(cc);
+        crate::system::dwm::apply_window_icon(hwnd);
 
         let mut app = Self {
             settings,
@@ -132,13 +167,21 @@ impl OverloadApp {
             chrome_needs_refresh: false,
             last_dark: Some(is_dark),
             cjk_loaded,
-            logo_dark,
-            logo_light,
+            logo_src: Self::load_logo_sources(),
+            logo_cache: Vec::new(),
+            icon_ppp: cc.egui_ctx.pixels_per_point(),
             settings_open: false,
             search_query: String::new(),
             focus_search_next: false,
             busy: false,
             pending_confirm: None,
+            apps: Vec::new(),
+            apps_loaded: false,
+            app_icons: HashMap::new(),
+            icon_px: 0,
+            icon_gen: Arc::new(AtomicU64::new(0)),
+            icon_rx,
+            icon_tx,
             undo_stack: Vec::new(),
             toast: None,
             rx,
@@ -149,17 +192,10 @@ impl OverloadApp {
         app
     }
 
-    fn load_logo_textures(ctx: &egui::Context) -> (Option<TextureHandle>, Option<TextureHandle>) {
-        let Ok(decoded) = image::load_from_memory(APP_LOGO_PNG) else {
-            return (None, None);
-        };
-        let rgba = decoded.to_rgba8();
-        let (w, h) = rgba.dimensions();
-        let size = [w as usize, h as usize];
-        let dark_raw = rgba.into_raw();
-
-        let mut light_raw = dark_raw.clone();
-        for px in light_raw.chunks_exact_mut(4) {
+    fn load_logo_sources() -> Option<[image::RgbaImage; 2]> {
+        let dark = image::load_from_memory(APP_LOGO_PNG).ok()?.to_rgba8();
+        let mut light = dark.clone();
+        for px in light.chunks_exact_mut(4) {
             let r = px[0] as i16;
             let g = px[1] as i16;
             let b = px[2] as i16;
@@ -170,21 +206,109 @@ impl OverloadApp {
                 px[2] = 46;
             }
         }
-
-        let dark_img = ColorImage::from_rgba_unmultiplied(size, &dark_raw);
-        let light_img = ColorImage::from_rgba_unmultiplied(size, &light_raw);
-        let dark_tex = ctx.load_texture("overload_logo_dark", dark_img, TextureOptions::LINEAR);
-        let light_tex = ctx.load_texture("overload_logo_light", light_img, TextureOptions::LINEAR);
-        (Some(dark_tex), Some(light_tex))
+        let mut pair = [dark, light];
+        for img in pair.iter_mut() {
+            for px in img.chunks_exact_mut(4) {
+                let a = px[3] as u16;
+                for c in px.iter_mut().take(3) {
+                    *c = ((*c as u16 * a + 127) / 255) as u8;
+                }
+            }
+        }
+        Some(pair)
     }
 
-    fn active_logo_id(&self, is_dark: bool) -> Option<TextureId> {
-        let tex = if is_dark {
-            self.logo_dark.as_ref()
-        } else {
-            self.logo_light.as_ref().or(self.logo_dark.as_ref())
-        };
-        tex.map(|t| t.id())
+    fn logo_texture(
+        &mut self,
+        ctx: &egui::Context,
+        logical: f32,
+        is_dark: bool,
+    ) -> Option<(TextureId, f32)> {
+        let ppp = ctx.pixels_per_point();
+        let px = (logical * ppp).round().max(1.0) as u32;
+        let slot = if is_dark { 0 } else { 1 };
+        if let Some((_, pair)) = self.logo_cache.iter().find(|(size, _)| *size == px) {
+            return Some((pair[slot].id(), px as f32 / ppp));
+        }
+        let src = self.logo_src.as_ref()?;
+        let pair = [0usize, 1usize].map(|i| {
+            let mut resized =
+                image::imageops::resize(&src[i], px, px, image::imageops::FilterType::Lanczos3);
+            for p in resized.chunks_exact_mut(4) {
+                let a = p[3];
+                p[0] = p[0].min(a);
+                p[1] = p[1].min(a);
+                p[2] = p[2].min(a);
+            }
+            let img = ColorImage::from_rgba_premultiplied([px as usize, px as usize], resized.as_raw());
+            ctx.load_texture(format!("overload_logo_{}_{}", i, px), img, TextureOptions::LINEAR)
+        });
+        let id = pair[slot].id();
+        if self.logo_cache.len() >= 4 {
+            let _ = self.logo_cache.remove(0);
+        }
+        self.logo_cache.push((px, pair));
+        Some((id, px as f32 / ppp))
+    }
+
+    fn start_icon_loader(&mut self, ctx: &egui::Context) {
+        let px = (LEAD_ICON_SIZE * ctx.pixels_per_point()).round().clamp(16.0, 256.0) as u32;
+        if px != self.icon_px {
+            self.app_icons.clear();
+            self.icon_px = px;
+        }
+        let live: HashSet<&str> = self.apps.iter().map(|a| a.id.as_str()).collect();
+        self.app_icons.retain(|id, _| live.contains(id.as_str()));
+        let mut jobs: Vec<(String, IconSource)> = Vec::new();
+        for app in &self.apps {
+            if self.app_icons.contains_key(&app.id) {
+                continue;
+            }
+            match &app.icon {
+                Some(source) => jobs.push((app.id.clone(), source.clone())),
+                None => {
+                    self.app_icons.insert(app.id.clone(), None);
+                }
+            }
+        }
+        let generation = self.icon_gen.fetch_add(1, Ordering::Relaxed) + 1;
+        if jobs.is_empty() {
+            return;
+        }
+        let current = Arc::clone(&self.icon_gen);
+        let tx = self.icon_tx.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            for (id, source) in jobs {
+                if current.load(Ordering::Relaxed) != generation {
+                    return;
+                }
+                let image = apps::load_app_icon(&source, px);
+                if tx.send(IconResult { generation, id, image }).is_err() {
+                    return;
+                }
+                ctx.request_repaint_after(Duration::from_millis(60));
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn receive_icons(&mut self, ctx: &egui::Context) {
+        let current = self.icon_gen.load(Ordering::Relaxed);
+        while let Ok(IconResult { generation, id, image }) = self.icon_rx.try_recv() {
+            if generation != current {
+                continue;
+            }
+            let texture = image.map(|img| {
+                let size = [img.width() as usize, img.height() as usize];
+                ctx.load_texture(
+                    format!("app_icon_{}", id),
+                    ColorImage::from_rgba_premultiplied(size, img.as_raw()),
+                    TextureOptions::LINEAR,
+                )
+            });
+            self.app_icons.insert(id, texture);
+        }
     }
 
     fn resolve_dark(mode: ThemeMode, sys_dark: bool) -> bool {
@@ -227,20 +351,29 @@ impl OverloadApp {
                 backup,
                 notice: WorkerNotice::None,
                 undo_entry: None,
+                apps: None,
             });
             ctx.request_repaint();
         });
     }
 
     fn dispatch_command(&mut self, cmd: PendingCommand, ctx: &egui::Context) {
-        if let PendingCommand::RequestConfirmation(id) = cmd {
-            self.pending_confirm = Some(id);
-            return;
-        }
+        let cmd = match cmd {
+            PendingCommand::RequestConfirmation(id) => {
+                self.pending_confirm = Some(ConfirmTarget::Tweak(id));
+                return;
+            }
+            PendingCommand::RequestUninstall(app) => {
+                self.pending_confirm = Some(ConfirmTarget::App(app));
+                return;
+            }
+            other => other,
+        };
         if self.busy {
             return;
         }
         self.busy = true;
+        let rescan_apps = self.apps_loaded;
         let sys = self.sys.clone();
         let mut backup = self.backup.clone();
         let mut cur_states = self.states.clone();
@@ -248,6 +381,7 @@ impl OverloadApp {
         let repaint_ctx = ctx.clone();
 
         thread::spawn(move || {
+            let mut apps_result: Option<Vec<InstalledApp>> = None;
             let (notice, undo_entry, need_full_scan) = match cmd {
                 PendingCommand::ToggleTweak(id, target) => {
                     match apply_tweak(id, target, &mut backup, &sys) {
@@ -320,10 +454,13 @@ impl OverloadApp {
                     };
                     (n, None, false)
                 }
-                PendingCommand::RunAction(action) => match run_action(action) {
+                PendingCommand::RunAction(action) => match run_action(action, &mut backup) {
                     Ok(detail) => {
                         if action == ActionId::RemoveBloatwareAppx {
-                            cur_states.bloat_count = debloat::count_installed_bloatware();
+                            cur_states.bloat_apps = debloat::installed_bloatware_names();
+                            if rescan_apps {
+                                apps_result = Some(apps::scan_installed_apps());
+                            }
                         }
                         if matches!(
                             action,
@@ -331,6 +468,7 @@ impl OverloadApp {
                                 | ActionId::SetDnsGoogle
                                 | ActionId::SetDnsQuad9
                                 | ActionId::SetDnsDhcp
+                                | ActionId::RestoreDnsOriginal
                         ) {
                             cur_states.current_dns = network::detect_current_dns();
                         }
@@ -338,7 +476,31 @@ impl OverloadApp {
                     }
                     Err(err) => (WorkerNotice::Error(err), None, false),
                 },
-                PendingCommand::RescanAll => (WorkerNotice::Synced, None, true),
+                PendingCommand::RescanAll => {
+                    if rescan_apps {
+                        apps_result = Some(apps::scan_installed_apps());
+                    }
+                    (WorkerNotice::Synced, None, true)
+                }
+                PendingCommand::ScanApps => {
+                    apps_result = Some(apps::scan_installed_apps());
+                    (WorkerNotice::None, None, false)
+                }
+                PendingCommand::UninstallApp(app) => {
+                    let outcome = apps::uninstall_app(&app);
+                    let fresh = apps::scan_installed_apps();
+                    let removed = !apps::is_still_installed(&app, &fresh);
+                    if app.bloat {
+                        cur_states.bloat_apps = debloat::installed_bloatware_names();
+                    }
+                    apps_result = Some(fresh);
+                    let notice = match outcome {
+                        Err(err) if !removed => WorkerNotice::Error(format!("{}: {}", app.name, err)),
+                        _ if removed => WorkerNotice::AppRemoved(app.name.clone()),
+                        _ => WorkerNotice::AppKept(app.name.clone()),
+                    };
+                    (notice, None, false)
+                }
                 PendingCommand::ImportProfile(map) => {
                     let mut applied = 0usize;
                     let mut errs = Vec::new();
@@ -363,7 +525,9 @@ impl OverloadApp {
                     };
                     (n, None, false)
                 }
-                PendingCommand::RequestConfirmation(_) => (WorkerNotice::None, None, false),
+                PendingCommand::RequestConfirmation(_) | PendingCommand::RequestUninstall(_) => {
+                    (WorkerNotice::None, None, false)
+                }
             };
 
             let states = if need_full_scan {
@@ -377,6 +541,7 @@ impl OverloadApp {
                 backup,
                 notice,
                 undo_entry,
+                apps: apps_result,
             });
             repaint_ctx.request_repaint();
         });
@@ -465,6 +630,7 @@ impl OverloadApp {
                     Key::Num6,
                     Key::Num7,
                     Key::Num8,
+                    Key::Num9,
                 ];
                 for (idx, key) in num_keys.iter().enumerate() {
                     if i.key_pressed(*key) {
@@ -546,6 +712,7 @@ impl eframe::App for OverloadApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let strings = Strings::new(self.settings.language);
 
+        let mut apps_changed = false;
         while let Ok(res) = self.rx.try_recv() {
             self.busy = false;
             self.states = res.states;
@@ -553,6 +720,11 @@ impl eframe::App for OverloadApp {
             self.sys.refresh_dynamic();
             if let Some(undo) = res.undo_entry {
                 self.undo_stack.push(undo);
+            }
+            if let Some(list) = res.apps {
+                self.apps = list;
+                self.apps_loaded = true;
+                apps_changed = true;
             }
             match res.notice {
                 WorkerNotice::None => {}
@@ -572,17 +744,37 @@ impl eframe::App for OverloadApp {
                 WorkerNotice::Imported(count) => {
                     self.show_toast(strings.toast_imported(count), false);
                 }
+                WorkerNotice::AppRemoved(name) => {
+                    self.show_toast(strings.toast_app_removed(&name), false);
+                }
+                WorkerNotice::AppKept(name) => {
+                    self.show_toast(strings.toast_app_kept(&name), false);
+                }
                 WorkerNotice::Error(err) => {
                     self.show_toast(err, true);
                 }
             }
         }
 
+        if apps_changed {
+            self.start_icon_loader(ctx);
+        }
+        self.receive_icons(ctx);
+
         if let Some(ref toast) = self.toast {
             if Instant::now() >= toast.expires_at {
                 self.toast = None;
             } else {
                 ctx.request_repaint_after(Duration::from_millis(250));
+            }
+        }
+
+        let ppp = ctx.pixels_per_point();
+        if (ppp - self.icon_ppp).abs() > 0.001 {
+            self.icon_ppp = ppp;
+            crate::system::dwm::apply_window_icon(Self::extract_hwnd(frame));
+            if self.apps_loaded {
+                self.start_icon_loader(ctx);
             }
         }
 
@@ -631,11 +823,11 @@ impl eframe::App for OverloadApp {
                 let caption_left = full.right() - caption_w * 3.0;
 
                 let mut x = full.left() + 16.0;
-                if let Some(logo_id) = self.active_logo_id(is_dark) {
-                    Image::from_texture(SizedTexture::new(logo_id, vec2(18.0, 18.0))).paint_at(
-                        ui,
-                        Rect::from_center_size(pos2(x + 9.0, cy), vec2(18.0, 18.0)),
-                    );
+                if let Some((logo_id, side)) = self.logo_texture(ctx, 18.0, is_dark) {
+                    let min = pos2(x + 9.0 - side * 0.5, cy - side * 0.5)
+                        .round_to_pixels(painter.pixels_per_point());
+                    Image::from_texture(SizedTexture::new(logo_id, vec2(side, side)))
+                        .paint_at(ui, Rect::from_min_size(min, vec2(side, side)));
                     x += 28.0;
                 }
                 let name_rect = painter.text(
@@ -831,21 +1023,22 @@ impl eframe::App for OverloadApp {
                 let groups = [
                     (
                         strings.group_system(),
-                        [
+                        &[
                             Category::Overview,
                             Category::AiCopilot,
                             Category::WindowsUpdate,
                             Category::Privacy,
-                        ],
+                        ][..],
                     ),
                     (
                         strings.group_tuning(),
-                        [
+                        &[
                             Category::DebloatUi,
                             Category::Performance,
                             Category::Maintenance,
                             Category::Network,
-                        ],
+                            Category::Apps,
+                        ][..],
                     ),
                 ];
                 let mut clicked_cat: Option<Category> = None;
@@ -880,7 +1073,7 @@ impl eframe::App for OverloadApp {
                             pal.text_muted,
                         );
                     }
-                    for cat in cats {
+                    for cat in cats.iter() {
                         let name = strings.category_name(*cat);
                         let selected = !self.settings_open
                             && !searching
@@ -994,17 +1187,21 @@ impl eframe::App for OverloadApp {
                                     );
                                     ui.add_space(18.0);
                                 }
+                                let overview_logo = self.logo_texture(ctx, 56.0, is_dark);
                                 let mut vc = ViewContext {
                                     strings: &strings,
                                     pal: &pal,
                                     sys: &self.sys,
                                     states: &self.states,
                                     backup: &self.backup,
-                                    logo: self.active_logo_id(is_dark),
+                                    logo: overview_logo,
                                     busy: self.busy,
                                     search_query: &self.search_query,
                                     theme_mode: self.settings.theme_mode,
                                     language: self.settings.language,
+                                    apps: &self.apps,
+                                    apps_loaded: self.apps_loaded,
+                                    app_icons: &self.app_icons,
                                     commands: &mut pending,
                                     ui_actions: &mut ui_actions,
                                 };
@@ -1022,13 +1219,35 @@ impl eframe::App for OverloadApp {
 
         handle_window_resize_borders(ctx, screen_rect, self.pending_confirm.is_some());
 
-        if let Some(tweak_id) = self.pending_confirm {
-            if let Some(confirmed) = render_confirm_modal(ctx, tweak_id, &strings, &pal) {
-                self.pending_confirm = None;
+        let decision = match &self.pending_confirm {
+            Some(ConfirmTarget::Tweak(tweak_id)) => {
+                let (title, body) = tweak_confirm_text(*tweak_id, &strings);
+                render_confirm_modal(ctx, title, body, strings.btn_confirm(), &strings, &pal)
+            }
+            Some(ConfirmTarget::App(app)) => {
+                let title = strings.uninstall_title(&app.name);
+                let body = uninstall_confirm_body(app, &strings);
+                render_confirm_modal(ctx, &title, &body, strings.btn_uninstall(), &strings, &pal)
+            }
+            None => None,
+        };
+        if let Some(confirmed) = decision {
+            if let Some(target) = self.pending_confirm.take() {
                 if confirmed {
-                    pending.push(PendingCommand::ToggleTweak(tweak_id, true));
+                    match target {
+                        ConfirmTarget::Tweak(tweak_id) => {
+                            pending.push(PendingCommand::ToggleTweak(tweak_id, true));
+                        }
+                        ConfirmTarget::App(app) => pending.push(PendingCommand::UninstallApp(app)),
+                    }
                 }
             }
+        }
+
+        let wants_apps = !self.search_query.trim().is_empty()
+            || (!self.settings_open && self.settings.active_category == Category::Apps);
+        if wants_apps && !self.apps_loaded && !self.busy && pending.is_empty() {
+            pending.push(PendingCommand::ScanApps);
         }
 
         if let Some(ref toast) = self.toast {

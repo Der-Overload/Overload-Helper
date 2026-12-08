@@ -36,7 +36,7 @@ const CONTENT_DELIVERY_KEYS: &[&str] = &[
     "RotatingLockScreenOverlayEnabled",
 ];
 
-const CURATED_BLOATWARE: &[&str] = &[
+pub const CURATED_BLOATWARE: &[&str] = &[
     "Microsoft.BingNews",
     "Microsoft.BingWeather",
     "Microsoft.BingSearch",
@@ -417,20 +417,28 @@ pub fn set_disable_edge_background(
     }
 }
 
-pub fn count_installed_bloatware() -> usize {
+pub fn installed_bloatware_names() -> Vec<String> {
     let list_ps = CURATED_BLOATWARE
         .iter()
         .map(|s| format!("'{}'", s))
         .collect::<Vec<_>>()
         .join(",");
     let script = format!(
-        "$names=@({}); (Get-AppxPackage -AllUsers | Where-Object {{ $names -contains $_.Name }}).Count",
+        "$ErrorActionPreference = 'SilentlyContinue'; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; $names=@({}); [void][Windows.Management.Deployment.PackageManager, Windows.Management.Deployment, ContentType = WindowsRuntime]; $pm = New-Object Windows.Management.Deployment.PackageManager; Get-AppxPackage -AllUsers | Where-Object {{ $names -contains $_.Name }} | Sort-Object Name -Unique | ForEach-Object {{ $d = $null; try {{ $p = $pm.FindPackagesForUser('', $_.PackageFamilyName) | Select-Object -First 1; if (-not $p) {{ $p = $pm.FindPackages($_.PackageFamilyName) | Select-Object -First 1 }}; if ($p) {{ $d = $p.DisplayName }} }} catch {{}}; if ([string]::IsNullOrWhiteSpace($d) -or $d -like 'ms-resource:*') {{ $d = $_.Name }}; $d }}",
         list_ps
     );
-    run_powershell(&script)
-        .ok()
-        .and_then(|o| o.stdout.trim().parse::<usize>().ok())
-        .unwrap_or(0)
+    let mut names: Vec<String> = run_powershell(&script)
+        .map(|o| {
+            o.stdout
+                .lines()
+                .map(|l| l.trim_start_matches('\u{feff}').trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort_by_key(|n| n.to_lowercase());
+    names.dedup();
+    names
 }
 
 pub fn remove_bloatware_appx() -> Result<String, String> {

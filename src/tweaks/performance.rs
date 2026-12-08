@@ -20,6 +20,18 @@ fn active_power_guid() -> Option<String> {
         .map(|s| s.trim().trim_matches(|c| c == '{' || c == '}').to_lowercase())
 }
 
+fn friendly_is_ultimate(schemes: &RegKey, name: &str) -> bool {
+    schemes
+        .open_subkey_with_flags(name, KEY_READ)
+        .ok()
+        .and_then(|sub| sub.get_value::<String, _>("FriendlyName").ok())
+        .map(|friendly| {
+            let fl = friendly.to_lowercase();
+            fl.contains(",-19,") || fl.contains("ultimate performance")
+        })
+        .unwrap_or(false)
+}
+
 fn find_ultimate_guid() -> Option<String> {
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
     let schemes = hklm
@@ -27,20 +39,12 @@ fn find_ultimate_guid() -> Option<String> {
         .ok()?;
 
     for name in schemes.enum_keys().flatten() {
-        let lower_guid = name.trim().to_lowercase();
+        let lower_guid = name.trim().trim_matches(|c| c == '{' || c == '}').to_lowercase();
         if lower_guid == ULTIMATE_TEMPLATE_GUID {
-            return Some(lower_guid);
+            continue;
         }
-        if let Ok(sub) = schemes.open_subkey_with_flags(&name, KEY_READ) {
-            if let Ok(friendly) = sub.get_value::<String, _>("FriendlyName") {
-                let fl = friendly.to_lowercase();
-                if fl.contains(",-19")
-                    || fl.contains("ultimate performance")
-                    || fl.contains("e9a42b02-d5df-448d-aa00-03f14749eb61")
-                {
-                    return Some(lower_guid);
-                }
-            }
+        if friendly_is_ultimate(&schemes, &name) {
+            return Some(lower_guid);
         }
     }
     None
@@ -68,23 +72,32 @@ pub fn detect_ultimate_performance() -> bool {
     if active == ULTIMATE_TEMPLATE_GUID {
         return true;
     }
-    if let Some(ult) = find_ultimate_guid() {
-        return active == ult;
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    match hklm.open_subkey_with_flags(POWER_SCHEMES_KEY, KEY_READ) {
+        Ok(schemes) => friendly_is_ultimate(&schemes, &active),
+        Err(_) => false,
     }
-    false
+}
+
+fn command_error(stderr: String, stdout: String) -> String {
+    if stderr.is_empty() {
+        stdout
+    } else {
+        stderr
+    }
 }
 
 pub fn set_ultimate_performance(enable: bool, backup: &mut BackupStore) -> Result<String, String> {
     if enable {
         let orig = active_power_guid();
-        let mut bk = TweakBackup::default();
-        bk.original_power_guid = orig;
-        backup.record_if_absent("ultimate_performance_plan", bk);
 
         let target_guid = match find_ultimate_guid() {
             Some(g) => g,
             None => {
                 let dup = run_hidden("powercfg.exe", &["-duplicatescheme", ULTIMATE_TEMPLATE_GUID])?;
+                if !dup.success {
+                    return Err(command_error(dup.stderr, dup.stdout));
+                }
                 extract_guid(&dup.stdout)
                     .or_else(find_ultimate_guid)
                     .ok_or_else(|| "Could not create Ultimate Performance plan".to_string())?
@@ -92,16 +105,19 @@ pub fn set_ultimate_performance(enable: bool, backup: &mut BackupStore) -> Resul
         };
         let res = run_hidden("powercfg.exe", &["/setactive", &target_guid])?;
         if res.success {
+            let mut bk = TweakBackup::default();
+            bk.original_power_guid = orig;
+            backup.record_if_absent("ultimate_performance_plan", bk);
             Ok(String::new())
         } else {
-            Err(res.stderr)
+            Err(command_error(res.stderr, res.stdout))
         }
     } else {
         let res = run_hidden("powercfg.exe", &["/setactive", BALANCED_GUID])?;
         if res.success {
             Ok(String::new())
         } else {
-            Err(res.stderr)
+            Err(command_error(res.stderr, res.stdout))
         }
     }
 }

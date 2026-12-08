@@ -82,6 +82,7 @@ impl Strings {
             (Language::PtBr, Category::Performance) => "Desempenho",
             (Language::PtBr, Category::Maintenance) => "Limpeza",
             (Language::PtBr, Category::Network) => "Rede",
+            (Language::PtBr, Category::Apps) => "Aplicativos",
 
             (Language::En, Category::Overview) => "Home",
             (Language::En, Category::AiCopilot) => "AI and Copilot",
@@ -91,6 +92,7 @@ impl Strings {
             (Language::En, Category::Performance) => "Performance",
             (Language::En, Category::Maintenance) => "Cleanup",
             (Language::En, Category::Network) => "Network",
+            (Language::En, Category::Apps) => "Installed apps",
 
             (Language::Es, Category::Overview) => "Inicio",
             (Language::Es, Category::AiCopilot) => "IA y Copilot",
@@ -100,6 +102,7 @@ impl Strings {
             (Language::Es, Category::Performance) => "Rendimiento",
             (Language::Es, Category::Maintenance) => "Limpieza",
             (Language::Es, Category::Network) => "Red",
+            (Language::Es, Category::Apps) => "Aplicaciones",
 
             (Language::De, Category::Overview) => "Start",
             (Language::De, Category::AiCopilot) => "KI und Copilot",
@@ -109,6 +112,7 @@ impl Strings {
             (Language::De, Category::Performance) => "Leistung",
             (Language::De, Category::Maintenance) => "Bereinigung",
             (Language::De, Category::Network) => "Netzwerk",
+            (Language::De, Category::Apps) => "Installierte Apps",
 
             (Language::Ru, Category::Overview) => "Главная",
             (Language::Ru, Category::AiCopilot) => "ИИ и Copilot",
@@ -118,6 +122,7 @@ impl Strings {
             (Language::Ru, Category::Performance) => "Производительность",
             (Language::Ru, Category::Maintenance) => "Очистка",
             (Language::Ru, Category::Network) => "Сеть",
+            (Language::Ru, Category::Apps) => "Все приложения",
 
             (Language::Zh, Category::Overview) => "主页",
             (Language::Zh, Category::AiCopilot) => "AI 与 Copilot",
@@ -127,6 +132,7 @@ impl Strings {
             (Language::Zh, Category::Performance) => "性能",
             (Language::Zh, Category::Maintenance) => "清理",
             (Language::Zh, Category::Network) => "网络",
+            (Language::Zh, Category::Apps) => "已安装应用",
         }
     }
 
@@ -530,6 +536,7 @@ impl Strings {
             (Language::PtBr, ActionId::SetDnsGoogle) => "Google",
             (Language::PtBr, ActionId::SetDnsQuad9) => "Quad9",
             (Language::PtBr, ActionId::SetDnsDhcp) => "Automático",
+            (Language::PtBr, ActionId::RestoreDnsOriginal) => "Original",
             (Language::PtBr, ActionId::RestartExplorer) => "Reiniciar o Explorador",
 
             (Language::En, ActionId::CleanTempFiles) => "Clean temporary files",
@@ -544,6 +551,7 @@ impl Strings {
             (Language::En, ActionId::SetDnsGoogle) => "Google",
             (Language::En, ActionId::SetDnsQuad9) => "Quad9",
             (Language::En, ActionId::SetDnsDhcp) => "Automatic",
+            (Language::En, ActionId::RestoreDnsOriginal) => "Original",
             (Language::En, ActionId::RestartExplorer) => "Restart Explorer",
 
             (Language::Es, ActionId::CleanTempFiles) => "Limpiar archivos temporales",
@@ -558,6 +566,7 @@ impl Strings {
             (Language::Es, ActionId::SetDnsGoogle) => "Google",
             (Language::Es, ActionId::SetDnsQuad9) => "Quad9",
             (Language::Es, ActionId::SetDnsDhcp) => "Automático",
+            (Language::Es, ActionId::RestoreDnsOriginal) => "Original",
             (Language::Es, ActionId::RestartExplorer) => "Reiniciar Explorador",
 
             (Language::De, ActionId::CleanTempFiles) => "Temporäre Dateien löschen",
@@ -572,6 +581,7 @@ impl Strings {
             (Language::De, ActionId::SetDnsGoogle) => "Google",
             (Language::De, ActionId::SetDnsQuad9) => "Quad9",
             (Language::De, ActionId::SetDnsDhcp) => "Automatisch",
+            (Language::De, ActionId::RestoreDnsOriginal) => "Original",
             (Language::De, ActionId::RestartExplorer) => "Explorer neu starten",
 
             (Language::Ru, ActionId::CleanTempFiles) => "Очистить временные файлы",
@@ -586,6 +596,7 @@ impl Strings {
             (Language::Ru, ActionId::SetDnsGoogle) => "Google",
             (Language::Ru, ActionId::SetDnsQuad9) => "Quad9",
             (Language::Ru, ActionId::SetDnsDhcp) => "Автоматически",
+            (Language::Ru, ActionId::RestoreDnsOriginal) => "Исходный",
             (Language::Ru, ActionId::RestartExplorer) => "Перезапустить Проводник",
 
             (Language::Zh, ActionId::CleanTempFiles) => "清理临时文件",
@@ -600,6 +611,7 @@ impl Strings {
             (Language::Zh, ActionId::SetDnsGoogle) => "Google",
             (Language::Zh, ActionId::SetDnsQuad9) => "Quad9",
             (Language::Zh, ActionId::SetDnsDhcp) => "自动",
+            (Language::Zh, ActionId::RestoreDnsOriginal) => "原始",
             (Language::Zh, ActionId::RestartExplorer) => "重启资源管理器",
         }
     }
@@ -1279,6 +1291,149 @@ impl Strings {
             Language::De => "Prüfung abgeschlossen",
             Language::Ru => "Проверка завершена",
             Language::Zh => "检查完成",
+        }
+    }
+
+    pub fn apps_count(&self, count: usize) -> String {
+        match self.lang {
+            Language::PtBr => format!("{} apps instalados", count),
+            Language::En => format!("{} installed apps", count),
+            Language::Es => format!("{} aplicaciones instaladas", count),
+            Language::De => format!("{} installierte Apps", count),
+            Language::Ru => format!("Установлено приложений: {}", count),
+            Language::Zh => format!("已安装 {} 个应用", count),
+        }
+    }
+
+    pub fn apps_loading(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Procurando apps instalados",
+            Language::En => "Looking for installed apps",
+            Language::Es => "Buscando aplicaciones instaladas",
+            Language::De => "Installierte Apps werden gesucht",
+            Language::Ru => "Поиск установленных приложений",
+            Language::Zh => "正在查找已安装的应用",
+        }
+    }
+
+    pub fn apps_hint(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Use a busca para achar um app pelo nome",
+            Language::En => "Use search to find an app by name",
+            Language::Es => "Usa la búsqueda para encontrar una aplicación por su nombre",
+            Language::De => "Nutzen Sie die Suche, um eine App zu finden",
+            Language::Ru => "Найдите приложение через поиск",
+            Language::Zh => "使用搜索按名称查找应用",
+        }
+    }
+
+    pub fn btn_uninstall(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Desinstalar",
+            Language::En => "Uninstall",
+            Language::Es => "Desinstalar",
+            Language::De => "Deinstallieren",
+            Language::Ru => "Удалить",
+            Language::Zh => "卸载",
+        }
+    }
+
+    pub fn tag_bloat(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Desnecessário",
+            Language::En => "Unneeded",
+            Language::Es => "Innecesaria",
+            Language::De => "Unnötig",
+            Language::Ru => "Лишнее",
+            Language::Zh => "不需要",
+        }
+    }
+
+    pub fn tag_protected(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Protegido",
+            Language::En => "Protected",
+            Language::Es => "Protegida",
+            Language::De => "Geschützt",
+            Language::Ru => "Защищено",
+            Language::Zh => "受保护",
+        }
+    }
+
+    pub fn uninstall_title(&self, name: &str) -> String {
+        match self.lang {
+            Language::PtBr => format!("Desinstalar {}?", name),
+            Language::En => format!("Uninstall {}?", name),
+            Language::Es => format!("¿Desinstalar {}?", name),
+            Language::De => format!("{} deinstallieren?", name),
+            Language::Ru => format!("Удалить {}?", name),
+            Language::Zh => format!("卸载 {}？", name),
+        }
+    }
+
+    pub fn uninstall_store_body(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "O app será removido de todas as contas deste PC.",
+            Language::En => "The app will be removed from every account on this PC.",
+            Language::Es => "La aplicación se quitará de todas las cuentas de este PC.",
+            Language::De => "Die App wird von allen Konten auf diesem PC entfernt.",
+            Language::Ru => "Приложение будет удалено для всех учётных записей на этом ПК.",
+            Language::Zh => "将从此电脑上的所有帐户中删除该应用。",
+        }
+    }
+
+    pub fn uninstall_desktop_body(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "O desinstalador do programa vai abrir. Siga as etapas dele.",
+            Language::En => "The program's uninstaller will open. Follow its steps.",
+            Language::Es => "Se abrirá el desinstalador del programa. Sigue sus pasos.",
+            Language::De => "Das Deinstallationsprogramm wird geöffnet. Folgen Sie den Schritten.",
+            Language::Ru => "Откроется программа удаления. Следуйте её шагам.",
+            Language::Zh => "将打开该程序的卸载程序。请按其步骤操作。",
+        }
+    }
+
+    pub fn uninstall_edge_body(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "O Edge será fechado e removido. O WebView2 continua instalado para outros apps funcionarem. Uma atualização grande do Windows pode trazer o Edge de volta.",
+            Language::En => "Edge will be closed and removed. WebView2 stays installed so other apps keep working. A major Windows update can bring Edge back.",
+            Language::Es => "Edge se cerrará y se quitará. WebView2 sigue instalado para que otras aplicaciones funcionen. Una actualización grande de Windows puede volver a instalar Edge.",
+            Language::De => "Edge wird geschlossen und entfernt. WebView2 bleibt installiert, damit andere Apps weiter funktionieren. Ein großes Windows-Update kann Edge zurückbringen.",
+            Language::Ru => "Edge будет закрыт и удалён. WebView2 останется, чтобы другие приложения работали. Крупное обновление Windows может вернуть Edge.",
+            Language::Zh => "Edge 将被关闭并删除。WebView2 会保留，以便其他应用正常运行。Windows 大版本更新可能会重新装回 Edge。",
+        }
+    }
+
+    pub fn uninstall_caution(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Outros programas ou o próprio Windows podem precisar dele.",
+            Language::En => "Other programs or Windows itself may need it.",
+            Language::Es => "Otros programas o el propio Windows pueden necesitarlo.",
+            Language::De => "Andere Programme oder Windows selbst benötigen es möglicherweise.",
+            Language::Ru => "Оно может быть нужно другим программам или самой Windows.",
+            Language::Zh => "其他程序或 Windows 本身可能需要它。",
+        }
+    }
+
+    pub fn toast_app_removed(&self, name: &str) -> String {
+        match self.lang {
+            Language::PtBr => format!("{} foi desinstalado", name),
+            Language::En => format!("{} was uninstalled", name),
+            Language::Es => format!("Se desinstaló {}", name),
+            Language::De => format!("{} wurde deinstalliert", name),
+            Language::Ru => format!("Удалено: {}", name),
+            Language::Zh => format!("已卸载 {}", name),
+        }
+    }
+
+    pub fn toast_app_kept(&self, name: &str) -> String {
+        match self.lang {
+            Language::PtBr => format!("{} continua instalado", name),
+            Language::En => format!("{} is still installed", name),
+            Language::Es => format!("{} sigue instalado", name),
+            Language::De => format!("{} ist noch installiert", name),
+            Language::Ru => format!("Не удалено: {}", name),
+            Language::Zh => format!("{} 仍未卸载", name),
         }
     }
 }

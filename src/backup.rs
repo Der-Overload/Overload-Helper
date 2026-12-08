@@ -30,12 +30,21 @@ pub struct TaskBackupEntry {
     pub originally_enabled: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DnsBackupEntry {
+    pub interface_guid: String,
+    pub ipv4: Vec<String>,
+    pub ipv6: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TweakBackup {
     pub registry: Vec<RegBackupEntry>,
     pub services: Vec<ServiceBackupEntry>,
     pub tasks: Vec<TaskBackupEntry>,
     pub original_power_guid: Option<String>,
+    #[serde(default)]
+    pub dns: Vec<DnsBackupEntry>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -121,6 +130,12 @@ impl BackupStore {
 
         if let Some(ref guid) = entry.original_power_guid {
             let _ = crate::system::exec::run_hidden("powercfg.exe", &["/setactive", guid]);
+        }
+
+        if !entry.dns.is_empty() {
+            if let Err(e) = crate::tweaks::network::restore_dns_entries(&entry.dns) {
+                errors.push(e);
+            }
         }
 
         if errors.is_empty() {

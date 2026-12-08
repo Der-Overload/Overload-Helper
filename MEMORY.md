@@ -20,6 +20,15 @@
 9. Undo (`Ctrl+Z`) must dispatch a dedicated `UndoTweak` command that does not push back onto `undo_stack`, preventing infinite ping-pong.
 10. Load CJK font (`msyh.ttc`) lazily only when `Language::Zh` is active to keep idle RAM minimal on low-end PCs, and prioritize `segoeui.ttf` (Regular) over `seguisb.ttf` (Semibold).
 11. The remote GitHub repo `Der-Overload/Overload-Helper` uses `object-format=sha256`; always initialize/keep the local repo in SHA-256 format.
+12. The Ultimate Performance template `e9a42b02-d5df-448d-aa00-03f14749eb61` cannot be activated directly ("configuração sem suporte"). Run `powercfg -duplicatescheme` first, activate the copy, and detect it by the registry FriendlyName containing `,-19,`.
+13. Console tools (powercfg, cmd, PowerShell errors) write in the OEM code page (CP850 on PT-BR), so `from_utf8_lossy` shows "??". Decode with `MultiByteToWideChar(CP_OEMCP)` when bytes are not UTF-8, and set `[Console]::OutputEncoding` to UTF-8 in scripts that print names.
+14. Record a backup entry only after the change succeeded. Recording before a failed attempt left a stray revert icon on the row.
+15. Scripted edits through a Git Bash heredoc collapsed `\\` to `\` inside Rust string literals twice (`\u{...}` and registry paths). Make Rust edits with the Edit tool, or grep the result for single backslashes after any scripted edit.
+16. Store app logos in AppxManifest are unqualified. Real files are `name.targetsize-N_altform-unplated.png` or `name.scale-N.png`, with qualifiers in any order. Microsoft codec extensions ship only white glyphs, even the unplated ones, so draw them on the manifest BackgroundColor plate or they vanish in the light theme.
+17. MSI apps without DisplayIcon keep their icon in `Installer\Products\{packed GUID}\ProductIcon` (REG_EXPAND_SZ, often `%APPDATA%`). The screenshot harness overrides APPDATA, so per-user MSI icons fall back there. That is not an app bug.
+18. eframe 0.31: `IconData::default()` makes eframe set no icon. Set `WM_SETICON` from exe icon resource 1 at `GetSystemMetricsForDpi` sizes so the title bar and taskbar icon stay crisp.
+19. The test binary also embeds requireAdministrator. Run `cargo test` and the screenshot harness with `__COMPAT_LAYER=RunAsInvoker`.
+20. Repeated mistake: the screenshot harness sent hotkeys without `AttachThreadInput`, so keys went to another window and shots showed the wrong page. To shoot a page, write `active_category` into the isolated settings.json instead of sending hotkeys.
 
 ## Design Mistakes (user rejected v1 UI as "horrível e bugado")
 1. Never use real OS transparency (`with_transparent(true)` + `DwmExtendFrameIntoClientArea(-1)` + Mica/Acrylic) with eframe/glow: the window rendered see-through and unblurred. Glass must be painted by the app on an opaque window.

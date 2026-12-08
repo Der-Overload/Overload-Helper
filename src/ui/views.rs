@@ -3,18 +3,21 @@ use crate::backup::BackupStore;
 use crate::config::ThemeMode;
 use crate::i18n::{Language, Strings};
 use crate::system::info::SystemInfo;
+use crate::tweaks::apps::{InstalledApp, Remover};
 use crate::tweaks::{ActionId, Category, PresetKind, RiskLevel, TweakId, TweakStates};
 use crate::ui::theme::GlassPalette;
 use crate::ui::widgets::{
     button, button_width, chip_at, chip_width, group, icon, icon_button, icon_font, keycap_row,
-    page_title, paint_floating_glass, paint_glass, paint_tag, row, section_label, segmented,
-    semibold, tag_width, toggle, ButtonStyle, RowSpec,
+    page_title, paint_floating_glass, paint_glass, paint_tag, row, row_with_lead, section_label,
+    segmented, semibold, tag_width, toggle, ButtonStyle, RowLead, RowSpec,
 };
+use egui::emath::GuiRounding;
 use egui::text::LayoutJob;
 use egui::{
     load::SizedTexture, pos2, vec2, Align, Align2, Color32, FontId, Image, Rect, RichText, Sense,
-    Stroke, TextureId, Ui,
+    Stroke, TextureHandle, TextureId, Ui,
 };
+use std::collections::HashMap;
 
 pub struct ViewContext<'a> {
     pub strings: &'a Strings,
@@ -22,11 +25,14 @@ pub struct ViewContext<'a> {
     pub sys: &'a SystemInfo,
     pub states: &'a TweakStates,
     pub backup: &'a BackupStore,
-    pub logo: Option<TextureId>,
+    pub logo: Option<(TextureId, f32)>,
     pub busy: bool,
     pub search_query: &'a str,
     pub theme_mode: ThemeMode,
     pub language: Language,
+    pub apps: &'a [InstalledApp],
+    pub apps_loaded: bool,
+    pub app_icons: &'a HashMap<String, Option<TextureHandle>>,
     pub commands: &'a mut Vec<PendingCommand>,
     pub ui_actions: &'a mut Vec<UiAction>,
 }
@@ -52,6 +58,7 @@ pub fn render_main_view(
         Category::Maintenance => render_maintenance(ui, vc),
         Category::Network => render_network(ui, vc),
         Category::DebloatUi => render_debloat_ui(ui, vc),
+        Category::Apps => render_apps(ui, vc),
         cat => render_category_tweaks(ui, cat, vc),
     }
 }
@@ -72,10 +79,11 @@ fn render_overview(ui: &mut Ui, vc: &mut ViewContext<'_>) {
     let w = ui.available_width();
 
     ui.add_space(4.0);
-    if let Some(logo_id) = vc.logo {
+    if let Some((logo_id, side)) = vc.logo {
         let (rect, _) = ui.allocate_exact_size(vec2(w, 56.0), Sense::hover());
-        Image::from_texture(SizedTexture::new(logo_id, vec2(56.0, 56.0)))
-            .paint_at(ui, Rect::from_center_size(rect.center(), vec2(56.0, 56.0)));
+        let min = (rect.center() - vec2(side, side) * 0.5).round_to_pixels(ui.pixels_per_point());
+        Image::from_texture(SizedTexture::new(logo_id, vec2(side, side)))
+            .paint_at(ui, Rect::from_min_size(min, vec2(side, side)));
         ui.add_space(14.0);
     }
     centered_text(ui, s.hero_title(), semibold(28.0), pal.text, w);
@@ -347,8 +355,17 @@ fn render_debloat_ui(ui: &mut Ui, vc: &mut ViewContext<'_>) {
 
     let s = vc.strings;
     let pal = vc.pal;
-    let count = vc.states.bloat_count;
+    let count = vc.states.bloat_apps.len();
     let found = s.bloat_found_label(count);
+    let bloat_desc = if count > 0 {
+        format!(
+            "{}\n{}",
+            s.action_desc(ActionId::RemoveBloatwareAppx),
+            vc.states.bloat_apps.join(", ")
+        )
+    } else {
+        s.action_desc(ActionId::RemoveBloatwareAppx).to_string()
+    };
     let tag_color = if count > 0 { pal.warn } else { pal.success };
     let run_w = button_width(ui, s.btn_run());
     group(ui, pal, |ui| {
@@ -358,7 +375,7 @@ fn render_debloat_ui(ui: &mut Ui, vc: &mut ViewContext<'_>) {
             true,
             RowSpec {
                 title: s.action_title(ActionId::RemoveBloatwareAppx),
-                desc: s.action_desc(ActionId::RemoveBloatwareAppx),
+                desc: &bloat_desc,
                 tags: &tags,
                 dim: false,
                 controls_w: run_w,
@@ -419,7 +436,11 @@ fn render_network(ui: &mut Ui, vc: &mut ViewContext<'_>) {
             (ActionId::SetDnsGoogle, icon::GLOBE),
             (ActionId::SetDnsQuad9, icon::SHIELD),
             (ActionId::SetDnsDhcp, icon::SYNC),
+            (ActionId::RestoreDnsOriginal, icon::UNDO),
         ];
+        let has_dns_backup = vc
+            .backup
+            .has_backup(crate::tweaks::network::DNS_BACKUP_KEY);
         let avail = ui.available_width() - 36.0;
         let gap = 8.0;
         let widths: Vec<f32> = options
@@ -449,7 +470,9 @@ fn render_network(ui: &mut Ui, vc: &mut ViewContext<'_>) {
             for i in items {
                 let (action, glyph) = options[*i];
                 let rect = Rect::from_min_size(pos2(x, y), vec2(widths[*i], h));
-                if chip_at(ui, rect, glyph, s.action_title(action), !vc.busy, pal).clicked() {
+                let enabled = !vc.busy
+                    && (action != ActionId::RestoreDnsOriginal || has_dns_backup);
+                if chip_at(ui, rect, glyph, s.action_title(action), enabled, pal).clicked() {
                     vc.commands.push(PendingCommand::RunAction(action));
                 }
                 x += widths[*i] + gap;
@@ -498,6 +521,7 @@ fn render_search_results(ui: &mut Ui, query: &str, vc: &mut ViewContext<'_>) {
         ActionId::SetDnsGoogle,
         ActionId::SetDnsQuad9,
         ActionId::SetDnsDhcp,
+        ActionId::RestoreDnsOriginal,
     ]
     .into_iter()
     .filter(|&a| {
@@ -506,7 +530,16 @@ fn render_search_results(ui: &mut Ui, query: &str, vc: &mut ViewContext<'_>) {
     })
     .collect();
 
-    if tweaks.is_empty() && actions.is_empty() {
+    let apps: Vec<InstalledApp> = vc
+        .apps
+        .iter()
+        .filter(|a| {
+            a.name.to_lowercase().contains(query) || a.publisher.to_lowercase().contains(query)
+        })
+        .cloned()
+        .collect();
+
+    if tweaks.is_empty() && actions.is_empty() && apps.is_empty() {
         ui.add_space(40.0);
         let w = ui.available_width();
         let (rect, _) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
@@ -520,7 +553,11 @@ fn render_search_results(ui: &mut Ui, query: &str, vc: &mut ViewContext<'_>) {
         ui.add_space(10.0);
         centered_text(
             ui,
-            s.search_no_results(),
+            if vc.apps_loaded {
+                s.search_no_results()
+            } else {
+                s.apps_loading()
+            },
             FontId::proportional(14.0),
             pal.text_secondary,
             w,
@@ -528,15 +565,136 @@ fn render_search_results(ui: &mut Ui, query: &str, vc: &mut ViewContext<'_>) {
         return;
     }
 
-    group(ui, pal, |ui| {
-        let mut first = true;
-        for id in tweaks {
-            render_tweak_row(ui, first, id, vc);
-            first = false;
+    let has_options = !tweaks.is_empty() || !actions.is_empty();
+    if has_options {
+        group(ui, pal, |ui| {
+            let mut first = true;
+            for id in tweaks {
+                render_tweak_row(ui, first, id, vc);
+                first = false;
+            }
+            for action in actions {
+                render_action_row(ui, first, action, false, vc);
+                first = false;
+            }
+        });
+    }
+
+    if !apps.is_empty() {
+        if has_options {
+            ui.add_space(18.0);
         }
-        for action in actions {
-            render_action_row(ui, first, action, false, vc);
-            first = false;
+        section_label(ui, s.category_name(Category::Apps), pal);
+        group(ui, pal, |ui| {
+            for (i, app) in apps.iter().enumerate() {
+                render_app_row(ui, i == 0, app, vc);
+            }
+        });
+    }
+}
+
+fn format_size(kb: u64) -> String {
+    let mb = kb as f64 / 1024.0;
+    if mb >= 1024.0 {
+        format!("{:.1} GB", mb / 1024.0)
+    } else if mb >= 1.0 {
+        format!("{:.0} MB", mb)
+    } else {
+        format!("{} KB", kb)
+    }
+}
+
+fn render_app_row(ui: &mut Ui, first: bool, app: &InstalledApp, vc: &mut ViewContext<'_>) {
+    let s = vc.strings;
+    let pal = vc.pal;
+    let mut desc = app.publisher.clone();
+    if app.size_kb > 0 {
+        if !desc.is_empty() {
+            desc.push_str(" · ");
+        }
+        desc.push_str(&format_size(app.size_kb));
+    }
+    let mut tags: Vec<(&str, Color32)> = Vec::new();
+    if app.bloat {
+        tags.push((s.tag_bloat(), pal.warn));
+    }
+    if !app.can_uninstall() {
+        tags.push((s.tag_protected(), pal.text_muted));
+    }
+    let controls_w = if app.can_uninstall() {
+        button_width(ui, s.btn_uninstall())
+    } else {
+        0.0
+    };
+    let ppp = ui.pixels_per_point();
+    let lead = match vc.app_icons.get(&app.id) {
+        Some(Some(texture)) => RowLead::Texture(texture.id(), texture.size_vec2() / ppp),
+        Some(None) => RowLead::Glyph(icon::PACKAGE),
+        None => RowLead::Blank,
+    };
+    row_with_lead(
+        ui,
+        first,
+        lead,
+        RowSpec {
+            title: &app.name,
+            desc: &desc,
+            tags: &tags,
+            dim: false,
+            controls_w,
+        },
+        pal,
+        |ui| {
+            if app.can_uninstall()
+                && button(ui, s.btn_uninstall(), ButtonStyle::Secondary, !vc.busy, pal).clicked()
+            {
+                vc.commands
+                    .push(PendingCommand::RequestUninstall(app.clone()));
+            }
+        },
+    );
+}
+
+fn render_apps(ui: &mut Ui, vc: &mut ViewContext<'_>) {
+    let s = vc.strings;
+    let pal = vc.pal;
+    page_title(ui, s.category_name(Category::Apps), pal);
+
+    let refresh_w = button_width(ui, s.btn_rescan());
+    let count_label = s.apps_count(vc.apps.len());
+    let (title, desc) = if vc.apps_loaded {
+        (count_label.as_str(), s.apps_hint())
+    } else {
+        (s.apps_loading(), "")
+    };
+    group(ui, pal, |ui| {
+        row(
+            ui,
+            true,
+            RowSpec {
+                title,
+                desc,
+                tags: &[],
+                dim: false,
+                controls_w: refresh_w,
+            },
+            pal,
+            |ui| {
+                if button(ui, s.btn_rescan(), ButtonStyle::Secondary, !vc.busy, pal).clicked() {
+                    vc.commands.push(PendingCommand::ScanApps);
+                }
+            },
+        );
+    });
+
+    if vc.apps.is_empty() {
+        return;
+    }
+    ui.add_space(16.0);
+    let apps = vc.apps;
+    group(ui, pal, |ui| {
+        for (i, app) in apps.iter().enumerate() {
+            render_app_row(ui, i == 0, app, vc);
         }
     });
 }
@@ -685,7 +843,7 @@ fn render_settings(ui: &mut Ui, vc: &mut ViewContext<'_>) {
         ("Ctrl+R / F5", s.shortcut_rescan()),
         ("Ctrl+Z", s.shortcut_undo()),
         ("Ctrl+T", s.shortcut_theme()),
-        ("Ctrl+1 ... 8", s.shortcut_tabs()),
+        ("Ctrl+1 ... 9", s.shortcut_tabs()),
         ("Ctrl+,", s.shortcut_settings()),
         ("Esc", s.shortcut_escape()),
     ];
@@ -772,7 +930,10 @@ fn render_action_row(
             } else {
                 ButtonStyle::Secondary
             };
-            if button(ui, s.btn_run(), style, !vc.busy, pal).clicked() {
+            let enabled = !vc.busy
+                && (action != ActionId::RestoreDnsOriginal
+                    || vc.backup.has_backup(crate::tweaks::network::DNS_BACKUP_KEY));
+            if button(ui, s.btn_run(), style, enabled, pal).clicked() {
                 vc.commands.push(PendingCommand::RunAction(action));
             }
         },
@@ -817,9 +978,40 @@ pub fn render_toast(ctx: &egui::Context, toast: &ToastMessage, pal: &GlassPalett
         });
 }
 
+pub fn tweak_confirm_text(tweak: TweakId, strings: &Strings) -> (&'static str, &'static str) {
+    let title = match tweak {
+        TweakId::UpdatesFullBlock => strings.full_block_warning_title(),
+        TweakId::RemoveOneDrive => strings.onedrive_warning_title(),
+        _ => strings.tweak_title(tweak),
+    };
+    let body = match tweak {
+        TweakId::UpdatesFullBlock => strings.full_block_warning_body(),
+        TweakId::RemoveOneDrive => strings.onedrive_warning_body(),
+        _ => strings.tweak_desc(tweak),
+    };
+    (title, body)
+}
+
+pub fn uninstall_confirm_body(app: &InstalledApp, strings: &Strings) -> String {
+    let base = if matches!(app.remover, Remover::Edge { .. }) {
+        strings.uninstall_edge_body()
+    } else if app.is_store() {
+        strings.uninstall_store_body()
+    } else {
+        strings.uninstall_desktop_body()
+    };
+    if app.caution {
+        format!("{}\n\n{}", base, strings.uninstall_caution())
+    } else {
+        base.to_string()
+    }
+}
+
 pub fn render_confirm_modal(
     ctx: &egui::Context,
-    tweak: TweakId,
+    title: &str,
+    body: &str,
+    confirm_label: &str,
     strings: &Strings,
     pal: &GlassPalette,
 ) -> Option<bool> {
@@ -837,17 +1029,6 @@ pub fn render_confirm_modal(
                 decision = Some(false);
             }
         });
-
-    let title = match tweak {
-        TweakId::UpdatesFullBlock => strings.full_block_warning_title(),
-        TweakId::RemoveOneDrive => strings.onedrive_warning_title(),
-        _ => strings.tweak_title(tweak),
-    };
-    let body = match tweak {
-        TweakId::UpdatesFullBlock => strings.full_block_warning_body(),
-        TweakId::RemoveOneDrive => strings.onedrive_warning_body(),
-        _ => strings.tweak_desc(tweak),
-    };
 
     egui::Area::new(egui::Id::new("confirm_modal_card"))
         .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
@@ -900,7 +1081,7 @@ pub fn render_confirm_modal(
                     .layout(egui::Layout::right_to_left(Align::Center)),
             );
             child.spacing_mut().item_spacing.x = 8.0;
-            if button(&mut child, strings.btn_confirm(), ButtonStyle::Primary, true, pal).clicked() {
+            if button(&mut child, confirm_label, ButtonStyle::Primary, true, pal).clicked() {
                 decision = Some(true);
             }
             if button(&mut child, strings.btn_cancel(), ButtonStyle::Secondary, true, pal).clicked()

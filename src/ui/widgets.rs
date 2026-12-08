@@ -1,13 +1,15 @@
 use crate::ui::theme::GlassPalette;
+use egui::emath::GuiRounding;
 use egui::epaint::{tessellator::path::rounded_rectangle, CornerRadiusF32, PathShape, PathStroke};
 use egui::{
     pos2, vec2, Align, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Layout,
-    Mesh, Pos2, Rect, ResizeDirection, Response, Sense, Shadow, Shape, Stroke, StrokeKind, Ui,
-    UiBuilder, Vec2, ViewportCommand,
+    Mesh, Pos2, Rect, ResizeDirection, Response, Sense, Shadow, Shape, Stroke, StrokeKind,
+    TextureId, Ui, UiBuilder, Vec2, ViewportCommand,
 };
 
 pub const FONT_SEMIBOLD: &str = "semibold";
 pub const FONT_ICONS: &str = "icons";
+pub const LEAD_ICON_SIZE: f32 = 28.0;
 
 pub mod icon {
     pub const MINIMIZE: &str = "\u{E921}";
@@ -32,6 +34,7 @@ pub mod icon {
     pub const PAUSE: &str = "\u{E769}";
     pub const HISTORY: &str = "\u{E81C}";
     pub const FOLDER: &str = "\u{E8B7}";
+    pub const PACKAGE: &str = "\u{E7B8}";
 }
 
 pub fn semibold(size: f32) -> FontId {
@@ -444,6 +447,12 @@ pub struct RowSpec<'a> {
     pub controls_w: f32,
 }
 
+pub enum RowLead<'a> {
+    Texture(TextureId, Vec2),
+    Glyph(&'a str),
+    Blank,
+}
+
 pub fn row<R>(
     ui: &mut Ui,
     first: bool,
@@ -451,11 +460,34 @@ pub fn row<R>(
     pal: &GlassPalette,
     controls: impl FnOnce(&mut Ui) -> R,
 ) -> R {
+    row_body(ui, first, None, spec, pal, controls)
+}
+
+pub fn row_with_lead<R>(
+    ui: &mut Ui,
+    first: bool,
+    lead: RowLead<'_>,
+    spec: RowSpec<'_>,
+    pal: &GlassPalette,
+    controls: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    row_body(ui, first, Some(lead), spec, pal, controls)
+}
+
+fn row_body<R>(
+    ui: &mut Ui,
+    first: bool,
+    lead: Option<RowLead<'_>>,
+    spec: RowSpec<'_>,
+    pal: &GlassPalette,
+    controls: impl FnOnce(&mut Ui) -> R,
+) -> R {
     let pad_x = 18.0;
     let pad_y = 14.0;
     let gap = 16.0;
+    let lead_w = if lead.is_some() { LEAD_ICON_SIZE + 14.0 } else { 0.0 };
     let w = ui.available_width();
-    let text_w = (w - pad_x * 2.0 - spec.controls_w - gap).max(80.0);
+    let text_w = (w - pad_x * 2.0 - lead_w - spec.controls_w - gap).max(80.0);
     let title_color = if spec.dim { pal.text_muted } else { pal.text };
 
     let painter = ui.painter().clone();
@@ -493,8 +525,28 @@ pub fn row<R>(
         );
     }
 
+    if let Some(lead) = lead {
+        let center = pos2(rect.left() + pad_x + LEAD_ICON_SIZE * 0.5, rect.center().y);
+        match lead {
+            RowLead::Texture(id, size) => {
+                let min = (center - size * 0.5).round_to_pixels(ui.pixels_per_point());
+                painter.image(
+                    id,
+                    Rect::from_min_size(min, size),
+                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+            RowLead::Glyph(glyph) => {
+                painter.text(center, Align2::CENTER_CENTER, glyph, icon_font(20.0), pal.text_muted);
+            }
+            RowLead::Blank => {}
+        }
+    }
+
+    let text_left = rect.left() + pad_x + lead_w;
     let text_top = rect.center().y - text_h * 0.5;
-    let title_pos = pos2(rect.left() + pad_x, text_top);
+    let title_pos = pos2(text_left, text_top);
     let (last_right, last_cy) = title_g
         .rows
         .last()
@@ -510,7 +562,7 @@ pub fn row<R>(
 
     if let Some(g) = desc_g {
         painter.galley(
-            pos2(rect.left() + pad_x, text_top + title_h + 3.0),
+            pos2(text_left, text_top + title_h + 3.0),
             g,
             pal.text_secondary,
         );

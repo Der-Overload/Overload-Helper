@@ -1,4 +1,5 @@
 pub mod ai;
+pub mod apps;
 pub mod debloat;
 pub mod maintenance;
 pub mod network;
@@ -21,6 +22,7 @@ pub enum Category {
     Performance,
     Maintenance,
     Network,
+    Apps,
 }
 
 impl Category {
@@ -34,6 +36,7 @@ impl Category {
             Category::Performance,
             Category::Maintenance,
             Category::Network,
+            Category::Apps,
         ]
     }
 
@@ -282,6 +285,7 @@ pub enum ActionId {
     SetDnsGoogle,
     SetDnsQuad9,
     SetDnsDhcp,
+    RestoreDnsOriginal,
     RestartExplorer,
 }
 
@@ -289,7 +293,7 @@ pub enum ActionId {
 pub struct TweakStates {
     pub active: BTreeMap<TweakId, bool>,
     pub current_dns: String,
-    pub bloat_count: usize,
+    pub bloat_apps: Vec<String>,
 }
 
 pub fn scan_all(sys: &SystemInfo) -> TweakStates {
@@ -299,11 +303,11 @@ pub fn scan_all(sys: &SystemInfo) -> TweakStates {
         active.insert(id, state);
     }
     let current_dns = network::detect_current_dns();
-    let bloat_count = debloat::count_installed_bloatware();
+    let bloat_apps = debloat::installed_bloatware_names();
     TweakStates {
         active,
         current_dns,
-        bloat_count,
+        bloat_apps,
     }
 }
 
@@ -428,7 +432,7 @@ pub fn apply_tweak(
     }
 }
 
-pub fn run_action(action: ActionId) -> Result<String, String> {
+pub fn run_action(action: ActionId, backup: &mut BackupStore) -> Result<String, String> {
     match action {
         ActionId::CleanTempFiles => maintenance::clean_temp_files(),
         ActionId::CleanUpdateCache => maintenance::clean_update_cache(),
@@ -441,16 +445,20 @@ pub fn run_action(action: ActionId) -> Result<String, String> {
         ActionId::SetDnsCloudflare => network::set_dns_servers(
             &["1.1.1.1", "1.0.0.1"],
             &["2606:4700:4700::1111", "2606:4700:4700::1001"],
+            backup,
         ),
         ActionId::SetDnsGoogle => network::set_dns_servers(
             &["8.8.8.8", "8.8.4.4"],
             &["2001:4860:4860::8888", "2001:4860:4860::8844"],
+            backup,
         ),
         ActionId::SetDnsQuad9 => network::set_dns_servers(
             &["9.9.9.9", "149.112.112.112"],
             &["2620:fe::fe", "2620:fe::9"],
+            backup,
         ),
-        ActionId::SetDnsDhcp => network::reset_dns_dhcp(),
+        ActionId::SetDnsDhcp => network::reset_dns_dhcp(backup),
+        ActionId::RestoreDnsOriginal => network::restore_original_dns(backup),
         ActionId::RestartExplorer => {
             crate::system::exec::restart_explorer();
             Ok(String::new())
