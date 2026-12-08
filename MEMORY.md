@@ -30,3 +30,4 @@
 6. `RichText::strong()` only changes color; real weight needs a separate Semibold font family (`seguisb.ttf`), and every named `FontFamily` must always be bound (fallback to regular) or egui panics.
 7. `Color32::from_rgba_unmultiplied` / `from_white_alpha` premultiply in linear space, so low-alpha white overlays come out far too bright (alpha 7 looks like ~46) and the glass turns gray. Translucent white overlays must use `Color32::from_rgba_premultiplied(a, a, a, a)`.
 8. Window-to-front for screenshots: `SetForegroundWindow` alone is refused; use `AttachThreadInput` with the foreground thread first, and abort the capture if the app is not foreground.
+9. Loading the CJK font (`msyh.ttc`) costs ~38 MB of private RAM (measured 87 -> 125 MB). Never load it on page open; only when the language is Chinese or the language menu is hovered/focused.
