@@ -36,6 +36,12 @@ pub mod icon {
     pub const FOLDER: &str = "\u{E8B7}";
     pub const PACKAGE: &str = "\u{E7B8}";
     pub const DEVICES: &str = "\u{E772}";
+    pub const CODE: &str = "\u{E943}";
+    pub const MONITOR: &str = "\u{E7F4}";
+    pub const COMPONENT: &str = "\u{E950}";
+    pub const GAME: &str = "\u{E7FC}";
+    pub const HEADPHONES: &str = "\u{E7F6}";
+    pub const LIGHTNING: &str = "\u{E945}";
 }
 
 pub fn semibold(size: f32) -> FontId {

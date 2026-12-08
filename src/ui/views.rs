@@ -5,7 +5,7 @@ use crate::i18n::{Language, Strings};
 use crate::system::info::SystemInfo;
 use crate::tweaks::apps::{InstalledApp, Remover};
 use crate::tweaks::drivers::{nvidia_installed_version, Device, DriverOffer, DriverSource, TaskKey, TaskState};
-use crate::tweaks::runtimes::{ComponentState, ComponentStatus};
+use crate::tweaks::runtimes::{ComponentId, ComponentState, ComponentStatus};
 use crate::tweaks::{ActionId, Category, PresetKind, RiskLevel, TweakId, TweakStates};
 use crate::ui::theme::GlassPalette;
 use crate::ui::widgets::{
@@ -894,9 +894,18 @@ fn render_component_row(ui: &mut Ui, first: bool, status: &ComponentStatus, vc: 
         0.0
     };
     let enabled = !vc.drivers.installing && !vc.drivers.searching;
-    row(
+    let glyph = match status.id {
+        ComponentId::VcModern | ComponentId::VcLegacy => icon::CODE,
+        ComponentId::DirectX => icon::MONITOR,
+        ComponentId::DotNet => icon::COMPONENT,
+        ComponentId::Xna => icon::GAME,
+        ComponentId::OpenAl => icon::HEADPHONES,
+        ComponentId::PhysX => icon::LIGHTNING,
+    };
+    row_with_lead(
         ui,
         first,
+        RowLead::Glyph(glyph),
         RowSpec {
             title: s.component_name(status.id),
             desc: &desc,

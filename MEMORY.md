@@ -34,6 +34,7 @@
 23. `pnputil /add-driver /install` can update every matching device. Stage the package, then check and install the Windows-ranked driver on the selected device. Roll back through `DiRollbackDriver` without deleting driver packages shared by other devices.
 24. Check .NET Desktop Runtime updates per channel and architecture. Merging x86 and x64 versions can hide an outdated runtime.
 25. An empty instance ID passed to SetupAPI can yield a fallback device icon. Reject empty IDs before requesting an icon.
+26. Check both device rows and Game components when updating icon coverage in the Drivers tab. Each section has its own row renderer.
 
 ## Design Mistakes (user rejected v1 UI as "horrível e bugado")
 1. Never use real OS transparency (`with_transparent(true)` + `DwmExtendFrameIntoClientArea(-1)` + Mica/Acrylic) with eframe/glow: the window rendered see-through and unblurred. Glass must be painted by the app on an opaque window.
