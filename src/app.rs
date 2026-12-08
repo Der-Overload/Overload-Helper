@@ -74,6 +74,9 @@ pub struct DriverPage {
     pub installing: bool,
     pub generation: u64,
     pub devices: Vec<Device>,
+    pub icons: HashMap<String, TextureHandle>,
+    icon_px: u32,
+    icon_request: Arc<AtomicU64>,
     pub offers: HashMap<String, DriverOffer>,
     pub progress: (usize, usize),
     pub wu_blocked: bool,
@@ -96,6 +99,9 @@ impl DriverPage {
             installing: false,
             generation: 0,
             devices: Vec::new(),
+            icons: HashMap::new(),
+            icon_px: 0,
+            icon_request: Arc::new(AtomicU64::new(0)),
             offers: HashMap::new(),
             progress: (0, 0),
             wu_blocked: false,
@@ -837,6 +843,44 @@ impl OverloadApp {
         Arc::new(move || ctx.request_repaint())
     }
 
+    fn start_driver_icon_loader(&mut self, ctx: &egui::Context, refresh: bool) {
+        let page = &mut self.drivers;
+        let px = (LEAD_ICON_SIZE * ctx.pixels_per_point()).round().clamp(16.0, 256.0) as u32;
+        if !refresh && page.icon_px == px {
+            return;
+        }
+        if page.icon_px != px {
+            page.icons.clear();
+            page.icon_px = px;
+        }
+        let request = page.icon_request.fetch_add(1, Ordering::Relaxed) + 1;
+        let ids: Vec<_> = page
+            .devices
+            .iter()
+            .map(|device| device.instance_id.clone())
+            .collect();
+        if ids.is_empty() {
+            page.icons.clear();
+            return;
+        }
+        let current = Arc::clone(&page.icon_request);
+        let tx = self.driver_tx.clone();
+        let notify = Self::driver_notify(ctx);
+        thread::spawn(move || {
+            let mut images = Vec::with_capacity(ids.len());
+            for id in ids {
+                if current.load(Ordering::Relaxed) != request {
+                    return;
+                }
+                if let Some(image) = drivers::load_device_icon(&id, px) {
+                    images.push((id, image));
+                }
+            }
+            let _ = tx.send((0, DriverEvent::Icons { request, images }));
+            notify();
+        });
+    }
+
     fn start_driver_search(&mut self, ctx: &egui::Context) {
         if self.drivers.installing || self.drivers.searching {
             return;
@@ -937,13 +981,36 @@ impl OverloadApp {
     }
 
     fn receive_driver_events(&mut self, strings: &Strings, ctx: &egui::Context) {
+        let mut refresh_icons = false;
         while let Ok((generation, event)) = self.driver_rx.try_recv() {
             if generation != 0 && generation != self.drivers.generation {
                 continue;
             }
             let page = &mut self.drivers;
             match event {
-                DriverEvent::Devices(list) => page.devices = list,
+                DriverEvent::Devices(list) => {
+                    let live: HashSet<_> = list.iter().map(|device| device.instance_id.as_str()).collect();
+                    page.icons.retain(|id, _| live.contains(id.as_str()));
+                    page.devices = list;
+                    refresh_icons = true;
+                }
+                DriverEvent::Icons { request, images } => {
+                    if refresh_icons || request != page.icon_request.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    page.icons = images
+                        .into_iter()
+                        .map(|(id, image)| {
+                            let size = [image.width() as usize, image.height() as usize];
+                            let texture = ctx.load_texture(
+                                format!("driver_icon_{id}"),
+                                ColorImage::from_rgba_premultiplied(size, image.as_raw()),
+                                TextureOptions::LINEAR,
+                            );
+                            (id, texture)
+                        })
+                        .collect();
+                }
                 DriverEvent::Offers(list) => {
                     for offer in list {
                         let replace = page
@@ -1000,6 +1067,7 @@ impl OverloadApp {
                 DriverEvent::BatchFinished { reboot, failed, updated } => {
                     page.installing = false;
                     page.reboot_needed |= reboot;
+                    refresh_icons |= updated;
                     if failed > 0 {
                         self.show_toast(strings.toast_drivers_failed(failed), true);
                     } else if updated {
@@ -1007,6 +1075,9 @@ impl OverloadApp {
                     }
                 }
             }
+        }
+        if refresh_icons {
+            self.start_driver_icon_loader(ctx, true);
         }
     }
 }
@@ -1086,6 +1157,9 @@ impl eframe::App for OverloadApp {
             crate::system::dwm::apply_window_icon(Self::extract_hwnd(frame));
             if self.apps_loaded {
                 self.start_icon_loader(ctx);
+            }
+            if self.drivers.started {
+                self.start_driver_icon_loader(ctx, false);
             }
         }
 

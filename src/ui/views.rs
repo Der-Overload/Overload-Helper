@@ -792,6 +792,13 @@ fn installed_text(device: &Device, offer: Option<&DriverOffer>, s: &Strings) -> 
     }
 }
 
+fn driver_row_lead(ui: &Ui, page: &DriverPage, instance_id: &str) -> RowLead<'static> {
+    match page.icons.get(instance_id) {
+        Some(texture) => RowLead::Texture(texture.id(), texture.size_vec2() / ui.pixels_per_point()),
+        None => RowLead::Glyph(icon::DEVICES),
+    }
+}
+
 fn render_offer_row(ui: &mut Ui, first: bool, device: &Device, offer: &DriverOffer, vc: &mut ViewContext<'_>) {
     let s = vc.strings;
     let pal = vc.pal;
@@ -831,9 +838,10 @@ fn render_offer_row(ui: &mut Ui, first: bool, device: &Device, offer: &DriverOff
     };
     let controls_w = task_controls_w(ui, task, label, s, pal);
     let enabled = !vc.drivers.installing && !vc.drivers.searching && !matches!(task, Some(TaskState::Kept));
-    row(
+    row_with_lead(
         ui,
         first,
+        driver_row_lead(ui, vc.drivers, &device.instance_id),
         RowSpec {
             title: device.display_name(),
             desc: &desc,
@@ -1038,9 +1046,10 @@ fn render_drivers(ui: &mut Ui, vc: &mut ViewContext<'_>) {
         group(ui, pal, |ui| {
             for (i, device) in missing.iter().enumerate() {
                 let tags = [(s.tag_problem(), pal.danger)];
-                row(
+                row_with_lead(
                     ui,
                     i == 0,
+                    driver_row_lead(ui, page, &device.instance_id),
                     RowSpec {
                         title: device.display_name(),
                         desc,
@@ -1077,9 +1086,10 @@ fn render_drivers(ui: &mut Ui, vc: &mut ViewContext<'_>) {
                 );
                 append_task_note(&mut desc, task, s);
                 let controls_w = if entry.old_version.is_empty() { 0.0 } else { task_controls_w(ui, task, rollback_label, s, pal) };
-                row(
+                row_with_lead(
                     ui,
                     i == 0,
+                    driver_row_lead(ui, page, &entry.instance_id),
                     RowSpec {
                         title: &entry.name,
                         desc: &desc,
@@ -1134,9 +1144,10 @@ fn render_drivers(ui: &mut Ui, vc: &mut ViewContext<'_>) {
                     if !device.provider.is_empty() {
                         desc = format!("{} · {}", device.provider, desc);
                     }
-                    row(
+                    row_with_lead(
                         ui,
                         false,
+                        driver_row_lead(ui, page, &device.instance_id),
                         RowSpec {
                             title: device.display_name(),
                             desc: &desc,

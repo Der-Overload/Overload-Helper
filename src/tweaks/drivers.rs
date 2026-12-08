@@ -586,6 +586,23 @@ pub fn read_device_by_id(instance_id: &str) -> Option<Device> {
     with_device(instance_id, read_device)
 }
 
+pub fn load_device_icon(instance_id: &str, px: u32) -> Option<image::RgbaImage> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::SetupDiLoadDeviceIcon;
+
+    if instance_id.is_empty() {
+        return None;
+    }
+    with_device(instance_id, |set, data| {
+        let mut icon = std::ptr::null_mut();
+        let loaded = unsafe { SetupDiLoadDeviceIcon(set, data, px, px, 0, &mut icon) };
+        if loaded == 0 || icon.is_null() {
+            return None;
+        }
+        super::apps::take_icon_image(icon, px)
+            .filter(|image| image.pixels().any(|pixel| pixel[3] != 0))
+    })?
+}
+
 fn html_text(fragment: &str) -> String {
     let mut out = String::with_capacity(fragment.len());
     let mut in_tag = false;
@@ -1734,6 +1751,10 @@ impl InstallJob {
 #[derive(Debug)]
 pub enum DriverEvent {
     Devices(Vec<Device>),
+    Icons {
+        request: u64,
+        images: Vec<(String, image::RgbaImage)>,
+    },
     Offers(Vec<DriverOffer>),
     Progress {
         done: usize,
@@ -1987,6 +2008,41 @@ pub fn run_installs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore]
+    fn live_device_icons_at_multiple_dpis() {
+        let devices = scan_devices();
+        assert!(!devices.is_empty());
+        assert!(load_device_icon("", 28).is_none());
+        let app_source = super::super::apps::IconSource::Resource {
+            path: std::env::current_exe().unwrap(),
+            index: 0,
+        };
+
+        for px in [28, 42] {
+            let app_icon = super::super::apps::load_app_icon(&app_source, px)
+                .expect("application resource icon");
+            assert_eq!(app_icon.dimensions(), (px, px));
+            let started = Instant::now();
+            let mut loaded = 0;
+            for device in &devices {
+                if let Some(icon) = load_device_icon(&device.instance_id, px) {
+                    assert_eq!(icon.dimensions(), (px, px));
+                    assert!(icon.pixels().all(|pixel| {
+                        pixel.0[..3].iter().all(|&value| value <= pixel[3])
+                    }));
+                    loaded += 1;
+                }
+            }
+            assert!(loaded > 0);
+            println!(
+                "{loaded}/{} icons at {px}px in {:?}",
+                devices.len(),
+                started.elapsed()
+            );
+        }
+    }
 
     fn device(hwids: &[&str], matching: &str, version: &str, date: Option<DriverDate>) -> Device {
         Device {

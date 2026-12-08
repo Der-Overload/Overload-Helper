@@ -886,7 +886,7 @@ fn fit_icon(mut img: image::RgbaImage, px: u32) -> Option<image::RgbaImage> {
 
 fn extract_resource_icon(path: &Path, index: i32, px: u32) -> Option<image::RgbaImage> {
     use windows_sys::Win32::UI::Shell::SHDefExtractIconW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
+    use windows_sys::Win32::UI::WindowsAndMessaging::HICON;
 
     if !path.is_file() {
         return None;
@@ -899,6 +899,15 @@ fn extract_resource_icon(path: &Path, index: i32, px: u32) -> Option<image::Rgba
     if hr < 0 || icon.is_null() {
         return None;
     }
+    take_icon_image(icon, px)
+}
+
+pub(super) fn take_icon_image(
+    icon: windows_sys::Win32::UI::WindowsAndMessaging::HICON,
+    px: u32,
+) -> Option<image::RgbaImage> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::DestroyIcon;
+
     let pixels = hicon_to_rgba(icon);
     unsafe {
         DestroyIcon(icon);
