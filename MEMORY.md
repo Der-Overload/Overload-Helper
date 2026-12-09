@@ -22,7 +22,7 @@
 11. The remote GitHub repo `Der-Overload/Overload-Helper` uses `object-format=sha256`; always initialize/keep the local repo in SHA-256 format.
 12. The Ultimate Performance template `e9a42b02-d5df-448d-aa00-03f14749eb61` cannot be activated directly ("configuração sem suporte"). Run `powercfg -duplicatescheme` first, activate the copy, and detect it by the registry FriendlyName containing `,-19,`.
 13. Console tools (powercfg, cmd, PowerShell errors) write in the OEM code page (CP850 on PT-BR), so `from_utf8_lossy` shows "??". Decode with `MultiByteToWideChar(CP_OEMCP)` when bytes are not UTF-8, and set `[Console]::OutputEncoding` to UTF-8 in scripts that print names.
-14. Record a backup entry only after the change succeeded. Recording before a failed attempt left a stray revert icon on the row.
+14. Persist the original state before the first system write. Retain the backup if a change or its restoration may be partial. Report the detected state separately from backup availability.
 15. Scripted edits through a Git Bash heredoc collapsed `\\` to `\` inside Rust string literals twice (`\u{...}` and registry paths). Make Rust edits with the Edit tool, or grep the result for single backslashes after any scripted edit.
 16. Store app logos in AppxManifest are unqualified. Real files are `name.targetsize-N_altform-unplated.png` or `name.scale-N.png`, with qualifiers in any order. Microsoft codec extensions ship only white glyphs, even the unplated ones, so draw them on the manifest BackgroundColor plate or they vanish in the light theme.
 17. MSI apps without DisplayIcon keep their icon in `Installer\Products\{packed GUID}\ProductIcon` (REG_EXPAND_SZ, often `%APPDATA%`). The screenshot harness overrides APPDATA, so per-user MSI icons fall back there. That is not an app bug.
@@ -35,6 +35,10 @@
 24. Check .NET Desktop Runtime updates per channel and architecture. Merging x86 and x64 versions can hide an outdated runtime.
 25. An empty instance ID passed to SetupAPI can yield a fallback device icon. Reject empty IDs before requesting an icon.
 26. Check both device rows and Game components when updating icon coverage in the Drivers tab. Each section has its own row renderer.
+27. Keep the existing 3650-day Windows Update pause. A full-block rollback must preserve an independently configured pause, including when both backups are from older versions.
+28. Preview profile deltas before applying them. A false value without a local backup must never reset registry policies or launch a reinstall.
+29. Verify Appx removals by rechecking installed and provisioned packages in the requested scope. Keep results partial when the requested scope cannot be verified.
+30. Keep machine-wide startup backups in a protected system directory. Preserve the registry value type and shortcut file streams, and refuse to overwrite a live startup entry during restoration.
 
 ## Design Mistakes (user rejected v1 UI as "horrível e bugado")
 1. Never use real OS transparency (`with_transparent(true)` + `DwmExtendFrameIntoClientArea(-1)` + Mica/Acrylic) with eframe/glow: the window rendered see-through and unblurred. Glass must be painted by the app on an opaque window.

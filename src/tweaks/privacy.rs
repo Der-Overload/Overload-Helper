@@ -41,7 +41,7 @@ pub fn set_disable_telemetry(enable: bool, backup: &mut BackupStore) -> Result<S
                 protected: false,
             });
         }
-        backup.record_if_absent("disable_telemetry", bk);
+        backup.record_if_absent("disable_telemetry", bk)?;
 
         write_dword(Hive::Hklm, DATA_COLLECTION, "AllowTelemetry", 0)?;
         stop_service("DiagTrack");
@@ -74,7 +74,7 @@ pub fn set_disable_advertising_id(
             name: "DisabledByGroupPolicy".to_string(),
             original: snapshot_dword(Hive::Hklm, ADVERTISING_INFO, "DisabledByGroupPolicy"),
         });
-        backup.record_if_absent("disable_advertising_id", bk);
+        backup.record_if_absent("disable_advertising_id", bk)?;
         write_dword(Hive::Hklm, ADVERTISING_INFO, "DisabledByGroupPolicy", 1)?;
         Ok("Advertising ID disabled".to_string())
     } else {
@@ -107,7 +107,7 @@ pub fn set_disable_activity_history(
                 original: snapshot_dword(Hive::Hklm, SYSTEM_POLICY, name),
             });
         }
-        backup.record_if_absent("disable_activity_history", bk);
+        backup.record_if_absent("disable_activity_history", bk)?;
         for name in names {
             write_dword(Hive::Hklm, SYSTEM_POLICY, name, 0)?;
         }
@@ -143,7 +143,7 @@ pub fn set_disable_feedback(enable: bool, backup: &mut BackupStore) -> Result<St
             name: "NumberOfSIUFInPeriod".to_string(),
             original: snapshot_dword(Hive::Hkcu, SIUF_RULES, "NumberOfSIUFInPeriod"),
         });
-        backup.record_if_absent("disable_feedback", bk);
+        backup.record_if_absent("disable_feedback", bk)?;
 
         write_dword(Hive::Hklm, DATA_COLLECTION, "DoNotShowFeedbackNotifications", 1)?;
         write_dword(Hive::Hkcu, SIUF_RULES, "NumberOfSIUFInPeriod", 0)?;
@@ -182,7 +182,7 @@ pub fn set_disable_telemetry_tasks(
                 });
             }
         }
-        backup.record_if_absent("disable_telemetry_tasks", bk);
+        backup.record_if_absent("disable_telemetry_tasks", bk)?;
         for &task in TELEMETRY_TASKS {
             let _ = set_task_enabled(task, false);
         }

@@ -7,9 +7,11 @@ pub mod network;
 pub mod performance;
 pub mod privacy;
 pub mod runtimes;
+pub mod startup;
 pub mod updates;
 
-use crate::backup::BackupStore;
+use crate::backup::{BackupStore, RegBackupEntry, TweakBackup};
+use crate::system::exec::{delete_reg_value, read_dword, snapshot_dword, write_dword, Hive};
 use crate::system::info::SystemInfo;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -73,6 +75,13 @@ pub enum TweakId {
     ClassicContextMenu,
     DisableAdsAndSuggestions,
     DisableEdgeBackground,
+    DisableSetupPrompts,
+    ShowFileExtensions,
+    ExplorerThisPc,
+    TaskbarEndTask,
+    CleanEdge,
+    ExcludeUpdateDrivers,
+    DeferFeatureUpdates,
     RemoveOneDrive,
     UltimatePerformancePlan,
     EnableGameMode,
@@ -102,6 +111,13 @@ impl TweakId {
             TweakId::ClassicContextMenu,
             TweakId::DisableAdsAndSuggestions,
             TweakId::DisableEdgeBackground,
+            TweakId::DisableSetupPrompts,
+            TweakId::ShowFileExtensions,
+            TweakId::ExplorerThisPc,
+            TweakId::TaskbarEndTask,
+            TweakId::CleanEdge,
+            TweakId::ExcludeUpdateDrivers,
+            TweakId::DeferFeatureUpdates,
             TweakId::RemoveOneDrive,
             TweakId::UltimatePerformancePlan,
             TweakId::EnableGameMode,
@@ -131,6 +147,13 @@ impl TweakId {
             TweakId::ClassicContextMenu => "classic_context_menu",
             TweakId::DisableAdsAndSuggestions => "disable_ads_and_suggestions",
             TweakId::DisableEdgeBackground => "disable_edge_background",
+            TweakId::DisableSetupPrompts => "disable_setup_prompts",
+            TweakId::ShowFileExtensions => "show_file_extensions",
+            TweakId::ExplorerThisPc => "explorer_this_pc",
+            TweakId::TaskbarEndTask => "taskbar_end_task",
+            TweakId::CleanEdge => "clean_edge",
+            TweakId::ExcludeUpdateDrivers => "exclude_update_drivers",
+            TweakId::DeferFeatureUpdates => "defer_feature_updates",
             TweakId::RemoveOneDrive => "remove_onedrive",
             TweakId::UltimatePerformancePlan => "ultimate_performance_plan",
             TweakId::EnableGameMode => "enable_game_mode",
@@ -152,7 +175,8 @@ impl TweakId {
             | TweakId::DisableRecall
             | TweakId::DisableClickToDo
             | TweakId::DisableEdgeCopilot => Category::AiCopilot,
-            TweakId::UpdatesSafePause | TweakId::UpdatesFullBlock => Category::WindowsUpdate,
+            TweakId::UpdatesSafePause | TweakId::UpdatesFullBlock | TweakId::ExcludeUpdateDrivers
+            | TweakId::DeferFeatureUpdates => Category::WindowsUpdate,
             TweakId::DisableTelemetry
             | TweakId::DisableAdvertisingId
             | TweakId::DisableActivityHistory
@@ -163,6 +187,11 @@ impl TweakId {
             | TweakId::ClassicContextMenu
             | TweakId::DisableAdsAndSuggestions
             | TweakId::DisableEdgeBackground
+            | TweakId::DisableSetupPrompts
+            | TweakId::ShowFileExtensions
+            | TweakId::ExplorerThisPc
+            | TweakId::TaskbarEndTask
+            | TweakId::CleanEdge
             | TweakId::RemoveOneDrive => Category::DebloatUi,
             TweakId::UltimatePerformancePlan
             | TweakId::EnableGameMode
@@ -184,7 +213,7 @@ impl TweakId {
     }
 
     pub fn requires_confirmation(&self) -> bool {
-        matches!(self, TweakId::UpdatesFullBlock | TweakId::RemoveOneDrive)
+        matches!(self, TweakId::UpdatesFullBlock | TweakId::RemoveOneDrive | TweakId::RemoveCopilot | TweakId::DisableRecall)
     }
 
     pub fn requires_win11(&self) -> bool {
@@ -200,6 +229,47 @@ impl TweakId {
             .copied()
             .filter(|t| t.category() == cat)
             .collect()
+    }
+
+    fn registry_settings(self) -> Option<&'static [(Hive, &'static str, &'static str, u32)]> {
+        const EXPLORER: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+        const EDGE: &str = r"SOFTWARE\Policies\Microsoft\Edge";
+        const UPDATE: &str = r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate";
+        match self {
+            Self::DisableSetupPrompts => Some(&[
+                (Hive::Hkcu, r"Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement", "ScoobeSystemSettingEnabled", 0),
+                (Hive::Hkcu, r"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "SubscribedContent-310093Enabled", 0),
+            ]),
+            Self::ShowFileExtensions => Some(&[(Hive::Hkcu, EXPLORER, "HideFileExt", 0)]),
+            Self::ExplorerThisPc => Some(&[(Hive::Hkcu, EXPLORER, "LaunchTo", 1)]),
+            Self::TaskbarEndTask => Some(&[(Hive::Hkcu, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings", "TaskbarEndTask", 1)]),
+            Self::CleanEdge => Some(&[
+                (Hive::Hklm, EDGE, "NewTabPageContentEnabled", 0),
+                (Hive::Hklm, EDGE, "EdgeShoppingAssistantEnabled", 0),
+                (Hive::Hklm, EDGE, "ShowRecommendationsEnabled", 0),
+            ]),
+            Self::ExcludeUpdateDrivers => Some(&[(Hive::Hklm, UPDATE, "ExcludeWUDriversInQualityUpdate", 1)]),
+            Self::DeferFeatureUpdates => Some(&[
+                (Hive::Hklm, UPDATE, "DeferFeatureUpdates", 1),
+                (Hive::Hklm, UPDATE, "DeferFeatureUpdatesPeriodInDays", 90),
+            ]),
+            _ => None,
+        }
+    }
+
+    fn available(self, sys: &SystemInfo) -> bool {
+        if self.requires_win11() && !sys.is_windows_11 {
+            return false;
+        }
+        match self {
+            Self::DisableRecall | Self::DisableClickToDo => sys.build_number >= 26100,
+            Self::TaskbarEndTask => sys.build_number >= 22631,
+            Self::ExcludeUpdateDrivers | Self::DeferFeatureUpdates => {
+                sys.build_number >= 15063
+                    && (sys.enterprise_policy_edition() || sys.edition_id.starts_with("Professional"))
+            }
+            _ => true,
+        }
     }
 }
 
@@ -231,7 +301,6 @@ impl PresetKind {
                 TweakId::DisableRecall,
                 TweakId::DisableClickToDo,
                 TweakId::DisableEdgeCopilot,
-                TweakId::UpdatesSafePause,
                 TweakId::DisableTelemetry,
                 TweakId::DisableAdvertisingId,
                 TweakId::DisableActivityHistory,
@@ -249,7 +318,6 @@ impl PresetKind {
             PresetKind::Gamer => vec![
                 TweakId::RemoveCopilot,
                 TweakId::DisableEdgeCopilot,
-                TweakId::UpdatesSafePause,
                 TweakId::DisableTelemetry,
                 TweakId::DisableAdvertisingId,
                 TweakId::DisableFeedback,
@@ -293,32 +361,94 @@ pub enum ActionId {
     RestartExplorer,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TweakStatus {
+    On,
+    Off,
+    Partial,
+    Absent,
+    Unavailable,
+    Unverified,
+    RestartNeeded,
+}
+
+impl TweakStatus {
+    pub fn applied(self) -> bool {
+        matches!(self, Self::On | Self::Absent)
+    }
+
+    pub fn available(self) -> bool {
+        !matches!(self, Self::Unavailable | Self::RestartNeeded)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct TweakStates {
     pub active: BTreeMap<TweakId, bool>,
+    pub statuses: BTreeMap<TweakId, TweakStatus>,
     pub current_dns: String,
-    pub bloat_apps: Vec<String>,
+    pub bloat_apps: Vec<debloat::AppxPackageState>,
+    pub bloat_scan_error: Option<String>,
+}
+
+impl TweakStates {
+    pub fn status(&self, id: TweakId) -> TweakStatus {
+        self.statuses.get(&id).copied().unwrap_or(TweakStatus::Unverified)
+    }
+
+    pub fn refresh_bloat_apps(&mut self) {
+        match debloat::inspect_factory_apps() {
+            Ok(inventory) => {
+                self.bloat_apps = inventory.packages.into_iter()
+                    .filter(|pkg| pkg.installed || pkg.provisioned).collect();
+                self.bloat_scan_error = inventory.provisioned_error;
+            }
+            Err(err) => {
+                self.bloat_apps.clear();
+                self.bloat_scan_error = Some(err);
+            }
+        }
+    }
+
+    fn refresh(&mut self, id: TweakId, sys: &SystemInfo) {
+        let status = read_tweak_status(id, sys);
+        self.active.insert(id, status.applied());
+        self.statuses.insert(id, status);
+    }
 }
 
 pub fn scan_all(sys: &SystemInfo) -> TweakStates {
-    let mut active = BTreeMap::new();
+    let mut states = TweakStates::default();
     for &id in TweakId::all() {
-        let state = detect_tweak(id, sys);
-        active.insert(id, state);
+        states.refresh(id, sys);
     }
-    let current_dns = network::detect_current_dns();
-    let bloat_apps = debloat::installed_bloatware_names();
-    TweakStates {
-        active,
-        current_dns,
-        bloat_apps,
-    }
+    states.current_dns = network::detect_current_dns();
+    states.refresh_bloat_apps();
+    states
 }
 
-pub fn detect_tweak(id: TweakId, sys: &SystemInfo) -> bool {
+pub fn read_tweak_status(id: TweakId, sys: &SystemInfo) -> TweakStatus {
+    if !id.available(sys) {
+        return TweakStatus::Unavailable;
+    }
+    if let Some(settings) = id.registry_settings() {
+        let active = settings.iter().filter(|&&(hive, path, name, expected)| {
+            read_dword(hive, path, name) == Some(expected)
+        }).count();
+        return match active {
+            0 => TweakStatus::Off,
+            n if n == settings.len() => TweakStatus::On,
+            _ => TweakStatus::Partial,
+        };
+    }
     match id {
-        TweakId::RemoveCopilot => ai::detect_remove_copilot(),
-        TweakId::DisableRecall => ai::detect_disable_recall(),
+        TweakId::RemoveCopilot => return ai::copilot_status(),
+        TweakId::DisableRecall => return ai::recall_status(),
+        TweakId::DisableAdsAndSuggestions => return debloat::ads_suggestions_status(),
+        TweakId::RemoveOneDrive => return debloat::onedrive_status(),
+        _ => {}
+    }
+    let applied = match id {
         TweakId::DisableClickToDo => ai::detect_disable_click_to_do(),
         TweakId::DisableEdgeCopilot => ai::detect_disable_edge_copilot(),
         TweakId::UpdatesSafePause => updates::detect_safe_pause(),
@@ -337,9 +467,7 @@ pub fn detect_tweak(id: TweakId, sys: &SystemInfo) -> bool {
                 debloat::detect_classic_context_menu()
             }
         }
-        TweakId::DisableAdsAndSuggestions => debloat::detect_disable_ads_suggestions(),
         TweakId::DisableEdgeBackground => debloat::detect_disable_edge_background(),
-        TweakId::RemoveOneDrive => debloat::detect_remove_onedrive(),
         TweakId::UltimatePerformancePlan => performance::detect_ultimate_performance(),
         TweakId::EnableGameMode => performance::detect_game_mode(),
         TweakId::DisableHibernation => performance::detect_hibernation_disabled(),
@@ -347,28 +475,28 @@ pub fn detect_tweak(id: TweakId, sys: &SystemInfo) -> bool {
         TweakId::DisableBackgroundApps => performance::detect_background_apps_disabled(),
         TweakId::DisableSysMain => performance::detect_sysmain_disabled(),
         TweakId::DisableDeliveryOptP2p => network::detect_delivery_opt_p2p_disabled(),
+        _ => return TweakStatus::Unverified,
+    };
+    if !applied {
+        TweakStatus::Off
+    } else if id == TweakId::DisableTelemetry && !sys.enterprise_policy_edition() {
+        TweakStatus::Partial
+    } else {
+        TweakStatus::On
     }
 }
 
 pub fn refresh_tweak_state(states: &mut TweakStates, id: TweakId, sys: &SystemInfo) {
-    states.active.insert(id, detect_tweak(id, sys));
-    if matches!(id, TweakId::UpdatesSafePause | TweakId::UpdatesFullBlock) {
-        states
-            .active
-            .insert(TweakId::UpdatesSafePause, detect_tweak(TweakId::UpdatesSafePause, sys));
-        states
-            .active
-            .insert(TweakId::UpdatesFullBlock, detect_tweak(TweakId::UpdatesFullBlock, sys));
-    }
-    if matches!(id, TweakId::DisableHibernation | TweakId::DisableFastStartup) {
-        states.active.insert(
-            TweakId::DisableHibernation,
-            detect_tweak(TweakId::DisableHibernation, sys),
-        );
-        states.active.insert(
-            TweakId::DisableFastStartup,
-            detect_tweak(TweakId::DisableFastStartup, sys),
-        );
+    states.refresh(id, sys);
+    let related = match id {
+        TweakId::UpdatesSafePause => Some(TweakId::UpdatesFullBlock),
+        TweakId::UpdatesFullBlock => Some(TweakId::UpdatesSafePause),
+        TweakId::DisableHibernation => Some(TweakId::DisableFastStartup),
+        TweakId::DisableFastStartup => Some(TweakId::DisableHibernation),
+        _ => None,
+    };
+    if let Some(related) = related {
+        states.refresh(related, sys);
     }
 }
 
@@ -378,31 +506,56 @@ pub fn apply_tweak(
     backup: &mut BackupStore,
     sys: &SystemInfo,
 ) -> Result<String, String> {
+    if let Some(error) = backup.load_error() {
+        return Err(error.to_string());
+    }
+    if enable && !id.available(sys) {
+        return Err("This setting is unavailable on this version or edition of Windows".into());
+    }
+    if !enable && id == TweakId::UpdatesSafePause {
+        return updates::set_safe_pause(false, backup);
+    }
+    if !enable && id == TweakId::UpdatesFullBlock {
+        return updates::set_full_block(false, backup);
+    }
     if !enable && backup.has_backup(id.key()) {
-        if id == TweakId::ClassicContextMenu {
-            debloat::set_classic_context_menu(false, backup)?;
-            let _ = backup.restore_entry(id.key());
-            return Ok(String::new());
-        }
-        if id == TweakId::DisableHibernation {
-            performance::set_hibernation_disabled(false, backup)?;
-            let _ = backup.restore_entry(id.key());
-            return Ok(String::new());
-        }
-        if id == TweakId::DisableRecall {
-            ai::set_disable_recall(false, backup)?;
-            let _ = backup.restore_entry(id.key());
-            return Ok(String::new());
-        }
-        if id == TweakId::RemoveOneDrive {
-            backup.restore_entry(id.key())?;
-            debloat::spawn_onedrive_reinstall();
-            return Ok(String::new());
+        match id {
+            TweakId::ClassicContextMenu if backup.entries[id.key()].registry.is_empty() => {
+                debloat::set_classic_context_menu(false, backup)?;
+            }
+            TweakId::DisableHibernation => {
+                performance::set_hibernation_disabled(false, backup)?;
+            }
+            TweakId::DisableRecall => {
+                ai::restore_recall_feature(backup.entries[id.key()].recall_was_enabled)?;
+            }
+            _ => {}
         }
         backup.restore_entry(id.key())?;
         return Ok(String::new());
     }
 
+    if let Some(settings) = id.registry_settings() {
+        if enable {
+            let snapshot = settings.iter().map(|&(hive, path, name, _)| RegBackupEntry {
+                hive,
+                path: path.into(),
+                name: name.into(),
+                original: snapshot_dword(hive, path, name),
+            }).collect();
+            backup.record_if_absent(id.key(), TweakBackup { registry: snapshot, ..TweakBackup::default() })?;
+            for &(hive, path, name, value) in settings {
+                write_dword(hive, path, name, value)?;
+            }
+        } else {
+            for &(hive, path, name, expected) in settings {
+                if read_dword(hive, path, name) == Some(expected) {
+                    delete_reg_value(hive, path, name)?;
+                }
+            }
+        }
+        return Ok(String::new());
+    }
     match id {
         TweakId::RemoveCopilot => ai::set_remove_copilot(enable, backup),
         TweakId::DisableRecall => ai::set_disable_recall(enable, backup),
@@ -433,6 +586,7 @@ pub fn apply_tweak(
         TweakId::DisableBackgroundApps => performance::set_background_apps_disabled(enable, backup),
         TweakId::DisableSysMain => performance::set_sysmain_disabled(enable, backup),
         TweakId::DisableDeliveryOptP2p => network::set_delivery_opt_p2p_disabled(enable, backup),
+        _ => unreachable!(),
     }
 }
 
@@ -443,7 +597,7 @@ pub fn run_action(action: ActionId, backup: &mut BackupStore) -> Result<String, 
         ActionId::EmptyRecycleBin => maintenance::empty_recycle_bin(),
         ActionId::CleanupWinSxs => maintenance::cleanup_winsxs(),
         ActionId::CreateRestorePoint => maintenance::create_restore_point(),
-        ActionId::RemoveBloatwareAppx => debloat::remove_bloatware_appx(),
+        ActionId::RemoveBloatwareAppx => Err("App removal requires confirmed package selection".into()),
         ActionId::FlushDns => network::flush_dns(),
         ActionId::ResetNetworkStack => network::reset_network_stack(),
         ActionId::SetDnsCloudflare => network::set_dns_servers(

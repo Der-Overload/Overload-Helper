@@ -1,12 +1,14 @@
 use crate::app::{DriverPage, PendingCommand, ToastMessage, UiAction};
 use crate::backup::BackupStore;
-use crate::config::ThemeMode;
+use crate::config::{AppsSection, FactoryRemoval, ThemeMode};
 use crate::i18n::{Language, Strings};
 use crate::system::info::SystemInfo;
 use crate::tweaks::apps::{InstalledApp, Remover};
+use crate::tweaks::debloat::{factory_store_page, AppxRemovalRequest, AppxScope};
 use crate::tweaks::drivers::{nvidia_installed_version, Device, DriverOffer, DriverSource, TaskKey, TaskState};
 use crate::tweaks::runtimes::{ComponentId, ComponentState, ComponentStatus};
-use crate::tweaks::{ActionId, Category, PresetKind, RiskLevel, TweakId, TweakStates};
+use crate::tweaks::startup::{StartupItem, StartupStatus};
+use crate::tweaks::{ActionId, Category, PresetKind, RiskLevel, TweakId, TweakStates, TweakStatus};
 use crate::ui::theme::GlassPalette;
 use crate::ui::widgets::{
     button, button_width, chip_at, chip_width, group, icon, icon_button, icon_font, keycap_row,
@@ -19,7 +21,7 @@ use egui::{
     load::SizedTexture, pos2, vec2, Align, Align2, Color32, FontId, Image, Rect, RichText, Sense,
     Stroke, TextureHandle, TextureId, Ui,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub struct ViewContext<'a> {
     pub strings: &'a Strings,
@@ -34,6 +36,12 @@ pub struct ViewContext<'a> {
     pub language: Language,
     pub apps: &'a [InstalledApp],
     pub apps_loaded: bool,
+    pub apps_section: AppsSection,
+    pub startup_items: Option<&'a Result<Vec<StartupItem>, String>>,
+    pub factory_selection: &'a HashSet<String>,
+    pub factory_all_users: bool,
+    pub factory_deprovision: bool,
+    pub factory_removals: &'a BTreeMap<String, FactoryRemoval>,
     pub app_icons: &'a HashMap<String, Option<TextureHandle>>,
     pub drivers: &'a DriverPage,
     pub commands: &'a mut Vec<PendingCommand>,
@@ -47,7 +55,10 @@ pub fn render_main_view(
     vc: &mut ViewContext<'_>,
 ) {
     let query = vc.search_query.trim().to_lowercase();
-    if !query.is_empty() {
+    let search_app_section = !settings_open
+        && active_category == Category::Apps
+        && vc.apps_section != AppsSection::Installed;
+    if !query.is_empty() && !search_app_section {
         render_search_results(ui, &query, vc);
         return;
     }
@@ -61,7 +72,7 @@ pub fn render_main_view(
         Category::Maintenance => render_maintenance(ui, vc),
         Category::Network => render_network(ui, vc),
         Category::DebloatUi => render_debloat_ui(ui, vc),
-        Category::Apps => render_apps(ui, vc),
+        Category::Apps => render_apps(ui, &query, vc),
         Category::Drivers => render_drivers(ui, vc),
         cat => render_category_tweaks(ui, cat, vc),
     }
@@ -359,38 +370,29 @@ fn render_debloat_ui(ui: &mut Ui, vc: &mut ViewContext<'_>) {
 
     let s = vc.strings;
     let pal = vc.pal;
-    let count = vc.states.bloat_apps.len();
+    let count = vc.states.bloat_apps.iter().filter(|app| !app.protected).count();
     let found = s.bloat_found_label(count);
-    let bloat_desc = if count > 0 {
-        format!(
-            "{}\n{}",
-            s.action_desc(ActionId::RemoveBloatwareAppx),
-            vc.states.bloat_apps.join(", ")
-        )
-    } else {
-        s.action_desc(ActionId::RemoveBloatwareAppx).to_string()
-    };
-    let tag_color = if count > 0 { pal.warn } else { pal.success };
-    let run_w = button_width(ui, s.btn_run());
+    let run_w = button_width(ui, s.btn_show());
     group(ui, pal, |ui| {
-        let tags = [(found.as_str(), tag_color)];
+        let tags = [(found.as_str(), pal.text_muted)];
+        let tags = if count > 0 { tags.as_slice() } else { &[] };
         row(
             ui,
             true,
             RowSpec {
-                title: s.action_title(ActionId::RemoveBloatwareAppx),
-                desc: &bloat_desc,
-                tags: &tags,
+                title: s.apps_factory_tab(),
+                desc: s.factory_hint(),
+                tags,
                 dim: false,
                 controls_w: run_w,
             },
             pal,
             |ui| {
-                if button(ui, s.btn_run(), ButtonStyle::Primary, !vc.busy && count > 0, pal)
+                if button(ui, s.btn_show(), ButtonStyle::Secondary, !vc.busy, pal)
                     .clicked()
                 {
                     vc.commands
-                        .push(PendingCommand::RunAction(ActionId::RemoveBloatwareAppx));
+                        .push(PendingCommand::ConfirmBloatRemoval);
                 }
             },
         );
@@ -659,11 +661,28 @@ fn render_app_row(ui: &mut Ui, first: bool, app: &InstalledApp, vc: &mut ViewCon
     );
 }
 
-fn render_apps(ui: &mut Ui, vc: &mut ViewContext<'_>) {
+fn render_apps(ui: &mut Ui, query: &str, vc: &mut ViewContext<'_>) {
     let s = vc.strings;
     let pal = vc.pal;
     page_title(ui, s.category_name(Category::Apps), pal);
 
+    let sections = [AppsSection::Installed, AppsSection::Startup, AppsSection::Factory];
+    let labels = [s.apps_installed_tab(), s.apps_startup_tab(), s.apps_factory_tab()];
+    let selected = sections.iter().position(|&tab| tab == vc.apps_section).unwrap_or(0);
+    if let Some(index) = segmented(ui, &labels, selected, pal) {
+        vc.ui_actions.push(UiAction::SelectAppsSection(sections[index]));
+    }
+    ui.add_space(16.0);
+    match vc.apps_section {
+        AppsSection::Installed => render_installed_apps(ui, vc),
+        AppsSection::Startup => render_startup_apps(ui, query, vc),
+        AppsSection::Factory => render_factory_apps(ui, query, vc),
+    }
+}
+
+fn render_installed_apps(ui: &mut Ui, vc: &mut ViewContext<'_>) {
+    let s = vc.strings;
+    let pal = vc.pal;
     let refresh_w = button_width(ui, s.btn_rescan());
     let count_label = s.apps_count(vc.apps.len());
     let (title, desc) = if vc.apps_loaded {
@@ -701,6 +720,182 @@ fn render_apps(ui: &mut Ui, vc: &mut ViewContext<'_>) {
             render_app_row(ui, i == 0, app, vc);
         }
     });
+}
+
+fn render_startup_apps(ui: &mut Ui, query: &str, vc: &mut ViewContext<'_>) {
+    let s = vc.strings;
+    let pal = vc.pal;
+    let (title, desc) = match vc.startup_items {
+        Some(Ok(items)) if items.is_empty() => (s.startup_empty(), s.startup_hint().to_string()),
+        Some(Ok(_)) => (s.apps_startup_tab(), s.startup_hint().to_string()),
+        Some(Err(error)) => (s.startup_scan_failed(), short_error(error)),
+        None => (s.apps_loading(), String::new()),
+    };
+    group(ui, pal, |ui| {
+        row(ui, true, RowSpec {
+            title, desc: &desc, tags: &[], dim: false,
+            controls_w: button_width(ui, s.btn_rescan()),
+        }, pal, |ui| {
+            if button(ui, s.btn_rescan(), ButtonStyle::Secondary, !vc.busy, pal).clicked() {
+                vc.commands.push(PendingCommand::ScanStartup);
+            }
+        });
+    });
+    let Some(Ok(items)) = vc.startup_items else { return };
+    let items = items.iter().filter(|item| {
+        item.name.to_lowercase().contains(query) || item.command.to_lowercase().contains(query)
+    });
+    ui.add_space(16.0);
+    group(ui, pal, |ui| {
+        for (index, item) in items.enumerate() {
+            let origin = s.startup_location(item.location.is_machine_wide(), item.location.is_folder());
+            let desc = format!("{origin} · {}", item.command);
+            let tag = if item.has_backup_conflict {
+                Some((s.startup_conflict(), pal.warn))
+            } else if item.status == StartupStatus::DisabledByWindows {
+                Some((s.startup_windows_disabled(), pal.text_muted))
+            } else {
+                None
+            };
+            let lead = vc.app_icons.get(&item.id).and_then(Option::as_ref)
+                .map_or(RowLead::Glyph(icon::SPEED), |texture| {
+                    RowLead::Texture(texture.id(), texture.size_vec2() / ui.pixels_per_point())
+                });
+            ui.push_id(&item.id, |ui| {
+                row_with_lead(ui, index == 0, lead, RowSpec {
+                    title: &item.name,
+                    desc: &desc,
+                    tags: tag.as_slice(),
+                    dim: false,
+                    controls_w: 44.0,
+                }, pal, |ui| {
+                    let can_toggle = !vc.busy && !item.has_backup_conflict && item.status.can_toggle();
+                    if toggle(ui, item.status.is_enabled(), can_toggle, pal).clicked() {
+                        vc.commands.push(PendingCommand::ToggleStartup(item.clone()));
+                    }
+                });
+            });
+        }
+    });
+}
+
+fn render_factory_apps(ui: &mut Ui, query: &str, vc: &mut ViewContext<'_>) {
+    let s = vc.strings;
+    let pal = vc.pal;
+    let eligible = |app: &&crate::tweaks::debloat::AppxPackageState| {
+        !app.protected && (app.installed || (app.provisioned && vc.factory_deprovision))
+    };
+    let selection: Vec<_> = vc.states.bloat_apps.iter()
+        .filter(eligible)
+        .filter(|app| vc.factory_selection.contains(&app.package_id))
+        .map(|app| app.package_id.clone())
+        .collect();
+    let label = s.factory_remove_selected(selection.len());
+    let desc = if let Some(error) = &vc.states.bloat_scan_error {
+        short_error(error)
+    } else {
+        s.factory_hint().to_string()
+    };
+    group(ui, pal, |ui| {
+        row(ui, true, RowSpec {
+            title: s.apps_factory_tab(), desc: &desc, tags: &[], dim: false,
+            controls_w: button_width(ui, &label),
+        }, pal, |ui| {
+            if button(ui, &label, ButtonStyle::Primary, !vc.busy && !selection.is_empty(), pal).clicked() {
+                vc.commands.push(PendingCommand::ReviewAppxRemoval(AppxRemovalRequest {
+                    package_ids: selection,
+                    scope: if vc.factory_all_users { AppxScope::AllUsers } else { AppxScope::CurrentUser },
+                    deprovision: vc.factory_deprovision,
+                }));
+            }
+        });
+        for (label, value, action) in [
+            (s.bloat_scope_all(), vc.factory_all_users, UiAction::SetFactoryAllUsers(!vc.factory_all_users)),
+            (s.bloat_scope_future(), vc.factory_deprovision, UiAction::SetFactoryDeprovision(!vc.factory_deprovision)),
+        ] {
+            row(ui, false, RowSpec {
+                title: label, desc: "", tags: &[], dim: false, controls_w: 44.0,
+            }, pal, |ui| {
+                if toggle(ui, value, !vc.busy, pal).clicked() {
+                    vc.ui_actions.push(action);
+                }
+            });
+        }
+    });
+
+    let packages: Vec<_> = vc.states.bloat_apps.iter().filter(|app| {
+        app.display_name.to_lowercase().contains(query) || app.package_id.to_lowercase().contains(query)
+    }).collect();
+    if !packages.is_empty() {
+        ui.add_space(16.0);
+        group(ui, pal, |ui| {
+            for (index, app) in packages.iter().copied().enumerate() {
+                let mut tags = Vec::with_capacity(3);
+                if app.provisioned {
+                    tags.push((s.factory_provisioned(), pal.text_muted));
+                }
+                if app.protected {
+                    tags.push((s.tag_protected(), pal.text_muted));
+                }
+                if vc.factory_removals.get(&app.package_id).is_some_and(|entry|
+                    (entry.uninstalled_from_all_users && app.installed) || (entry.deprovisioned && app.provisioned)
+                ) {
+                    tags.push((s.factory_returned(), pal.warn));
+                }
+                let selectable = eligible(&app);
+                ui.push_id(&app.package_id, |ui| {
+                    row_with_lead(ui, index == 0, RowLead::Glyph(icon::PACKAGE), RowSpec {
+                        title: &app.display_name,
+                        desc: &app.package_id,
+                        tags: &tags,
+                        dim: false,
+                        controls_w: 44.0,
+                    }, pal, |ui| {
+                        let checked = selectable && vc.factory_selection.contains(&app.package_id);
+                        if toggle(ui, checked, selectable && !vc.busy, pal).clicked() {
+                            vc.ui_actions.push(UiAction::SelectFactoryApp(app.package_id.clone()));
+                        }
+                    });
+                });
+            }
+        });
+    }
+    let oem_apps: Vec<_> = vc.apps.iter().filter(|app| {
+        app.is_factory_utility() && (app.name.to_lowercase().contains(query)
+            || app.publisher.to_lowercase().contains(query))
+    }).collect();
+    if !oem_apps.is_empty() {
+        ui.add_space(16.0);
+        section_label(ui, s.factory_manufacturer_apps(), pal);
+        group(ui, pal, |ui| {
+            for (index, app) in oem_apps.into_iter().enumerate() {
+                render_app_row(ui, index == 0, app, vc);
+            }
+        });
+    }
+    let history: Vec<_> = vc.factory_removals.iter().filter(|(id, app)| {
+        id.to_lowercase().contains(query) || app.name.to_lowercase().contains(query)
+    }).collect();
+    if !history.is_empty() {
+        ui.add_space(16.0);
+        section_label(ui, s.factory_history(), pal);
+        group(ui, pal, |ui| {
+            for (index, (id, app)) in history.into_iter().enumerate() {
+                let url = factory_store_page(id);
+                let label = s.factory_open_store();
+                row_with_lead(ui, index == 0, RowLead::Glyph(icon::HISTORY), RowSpec {
+                    title: &app.name, desc: id, tags: &[], dim: false,
+                    controls_w: url.map_or(0.0, |_| button_width(ui, label)),
+                }, pal, |ui| {
+                    if let Some(url) = url {
+                        if button(ui, label, ButtonStyle::Secondary, true, pal).clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                        }
+                    }
+                });
+            }
+        });
+    }
 }
 
 fn text_width(ui: &Ui, text: &str) -> f32 {
@@ -929,7 +1124,8 @@ fn render_drivers(ui: &mut Ui, vc: &mut ViewContext<'_>) {
     page_title(ui, s.category_name(Category::Drivers), pal);
 
     if page.wu_blocked {
-        let unblock_w = button_width(ui, s.btn_unblock());
+        let app_can_unblock = vc.backup.has_backup(TweakId::UpdatesFullBlock.key());
+        let unblock_w = if app_can_unblock { button_width(ui, s.btn_unblock()) } else { 0.0 };
         group(ui, pal, |ui| {
             let tags = [(s.tag_caution(), pal.warn)];
             row(
@@ -944,7 +1140,9 @@ fn render_drivers(ui: &mut Ui, vc: &mut ViewContext<'_>) {
                 },
                 pal,
                 |ui| {
-                    if button(ui, s.btn_unblock(), ButtonStyle::Secondary, !vc.busy, pal).clicked() {
+                    if app_can_unblock
+                        && button(ui, s.btn_unblock(), ButtonStyle::Secondary, !vc.busy, pal).clicked()
+                    {
                         vc.commands
                             .push(PendingCommand::ToggleTweak(TweakId::UpdatesFullBlock, false));
                     }
@@ -962,7 +1160,7 @@ fn render_drivers(ui: &mut Ui, vc: &mut ViewContext<'_>) {
         s.drivers_searching().to_string()
     } else if pending > 0 {
         s.drivers_updates_count(pending)
-    } else if !page.failed_sources.is_empty() {
+    } else if page.search_cancelled || !page.failed_sources.is_empty() {
         s.drivers_search_incomplete().to_string()
     } else {
         s.drivers_all_current().to_string()
@@ -976,6 +1174,10 @@ fn render_drivers(ui: &mut Ui, vc: &mut ViewContext<'_>) {
     };
     if page.searching && pending > 0 {
         summary_desc = format!("{} · {}", s.drivers_updates_count(pending), summary_desc);
+    }
+    if page.search_cancelled && pending > 0 {
+        summary_desc.push('\n');
+        summary_desc.push_str(s.drivers_search_incomplete());
     }
     if !page.searching && !page.installing && !can_update_all && pending > 0 {
         summary_desc.push('\n');
@@ -994,7 +1196,8 @@ fn render_drivers(ui: &mut Ui, vc: &mut ViewContext<'_>) {
         summary_desc.push_str(s.drivers_reboot_hint());
     }
     let update_w = button_width(ui, s.btn_update_all());
-    let again_w = button_width(ui, s.btn_search_again());
+    let search_label = if page.searching { s.btn_cancel() } else { s.btn_search_again() };
+    let again_w = button_width(ui, search_label);
     let busy_spin = page.searching || page.installing;
     let summary_w = update_w + 8.0 + again_w + if busy_spin { 24.0 } else { 0.0 };
     group(ui, pal, |ui| {
@@ -1013,9 +1216,8 @@ fn render_drivers(ui: &mut Ui, vc: &mut ViewContext<'_>) {
                 if button(ui, s.btn_update_all(), ButtonStyle::Primary, can_update_all, pal).clicked() {
                     vc.ui_actions.push(UiAction::DriverUpdateAll);
                 }
-                let can_search = !page.searching && !page.installing;
-                if button(ui, s.btn_search_again(), ButtonStyle::Secondary, can_search, pal).clicked() {
-                    vc.ui_actions.push(UiAction::DriverRescan);
+                if button(ui, search_label, ButtonStyle::Secondary, !page.installing, pal).clicked() {
+                    vc.ui_actions.push(if page.searching { UiAction::DriverCancelSearch } else { UiAction::DriverRescan });
                 }
                 if busy_spin {
                     ui.add(egui::Spinner::new().size(14.0).color(pal.text_secondary));
@@ -1380,16 +1582,20 @@ fn render_tweak_row(ui: &mut Ui, first: bool, id: TweakId, vc: &mut ViewContext<
     let s = vc.strings;
     let pal = vc.pal;
     let is_on = vc.states.active.get(&id).copied().unwrap_or(false);
-    let win11_locked = id.requires_win11() && !vc.sys.is_windows_11;
-    let can_interact = !vc.busy && !win11_locked;
+    let status = vc.states.status(id);
+    let can_interact = !vc.busy && status.available() && status != TweakStatus::Absent;
     let has_bk = vc.backup.has_backup(id.key());
 
     let mut tags: Vec<(&str, Color32)> = Vec::new();
     if id.risk() == RiskLevel::Advanced {
         tags.push((s.risk_label(RiskLevel::Advanced), pal.warn));
     }
-    if win11_locked {
-        tags.push((s.win11_only_note(), pal.text_muted));
+    match status {
+        TweakStatus::On | TweakStatus::Off => {}
+        TweakStatus::Absent | TweakStatus::Unavailable => {
+            tags.push((s.tweak_status_label(status), pal.text_muted));
+        }
+        _ => tags.push((s.tweak_status_label(status), pal.warn)),
     }
     let controls_w = 40.0 + if has_bk { 40.0 } else { 0.0 };
 
@@ -1400,7 +1606,7 @@ fn render_tweak_row(ui: &mut Ui, first: bool, id: TweakId, vc: &mut ViewContext<
             title: s.tweak_title(id),
             desc: s.tweak_desc(id),
             tags: &tags,
-            dim: win11_locked,
+            dim: !status.available(),
             controls_w,
         },
         pal,
@@ -1509,6 +1715,8 @@ pub fn tweak_confirm_text(tweak: TweakId, strings: &Strings) -> (&'static str, &
     let body = match tweak {
         TweakId::UpdatesFullBlock => strings.full_block_warning_body(),
         TweakId::RemoveOneDrive => strings.onedrive_warning_body(),
+        TweakId::RemoveCopilot => strings.copilot_remove_warning(),
+        TweakId::DisableRecall => strings.recall_remove_warning(),
         _ => strings.tweak_desc(tweak),
     };
     (title, body)
@@ -1572,7 +1780,9 @@ pub fn render_confirm_modal(
                 pal.text_secondary,
                 inner_w,
             );
-            let height = pad + title_g.size().y.max(22.0) + 12.0 + body_g.size().y + 24.0 + 32.0 + pad;
+            let chrome_height = pad * 2.0 + title_g.size().y.max(22.0) + 12.0 + 24.0 + 32.0;
+            let body_height = body_g.size().y.min((screen.height() - chrome_height - 24.0).max(40.0));
+            let height = chrome_height + body_height;
             let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
             paint_floating_glass(&painter, rect, 18, pal);
 
@@ -1591,7 +1801,17 @@ pub fn render_confirm_modal(
                 pal.text,
             );
             let body_top = title_top + title_h.max(22.0) + 12.0;
-            painter.galley(pos2(rect.left() + pad, body_top), body_g, pal.text_secondary);
+            let body_pos = pos2(rect.left() + pad, body_top);
+            if body_g.size().y > body_height {
+                let body_rect = Rect::from_min_size(body_pos, vec2(inner_w, body_height));
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body_rect));
+                child.set_clip_rect(body_rect);
+                egui::ScrollArea::vertical().max_height(body_height).show(&mut child, |ui| {
+                    ui.add(egui::Label::new(RichText::new(body).size(13.5).color(pal.text_secondary)).wrap());
+                });
+            } else {
+                painter.galley(body_pos, body_g, pal.text_secondary);
+            }
 
             let btn_rect = Rect::from_min_max(
                 pos2(rect.left() + pad, rect.bottom() - pad - 32.0),

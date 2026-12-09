@@ -94,6 +94,18 @@ impl InstalledApp {
     pub fn can_uninstall(&self) -> bool {
         self.remover != Remover::Locked
     }
+
+    pub fn is_factory_utility(&self) -> bool {
+        let publisher = self.publisher.trim().to_ascii_lowercase();
+        ["dell", "hp inc", "hp development", "hewlett-packard", "lenovo", "asustek",
+            "acer", "micro-star", "samsung electronics", "mcafee", "nortonlifelock"]
+            .iter()
+            .any(|name| {
+                publisher.strip_prefix(name).is_some_and(|suffix| {
+                    suffix.is_empty() || suffix.starts_with([' ', ',', '.'])
+                })
+            })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -515,10 +527,12 @@ fn ps_quote(text: &str) -> String {
 }
 
 fn uninstall_store(full_name: &str) -> Result<(), String> {
-    let name = ps_quote(full_name);
+    let (name, _) = full_name.split_once('_').ok_or_else(|| "Invalid Appx full name".to_string())?;
+    let (_, publisher) = full_name.rsplit_once('_').ok_or_else(|| "Invalid Appx publisher".to_string())?;
+    let family = ps_quote(&format!("{name}_{publisher}"));
+    let package = ps_quote(full_name);
     let script = format!(
-        "$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; try {{ Remove-AppxPackage -Package {0} -AllUsers }} catch {{ Remove-AppxPackage -Package {0} }}",
-        name
+        "$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; Remove-AppxPackage -Package {package}; if (Get-AppxPackage | Where-Object PackageFamilyName -eq {family}) {{ throw 'App remains registered for the current account' }}"
     );
     let out = run_powershell(&script)?;
     if out.success {

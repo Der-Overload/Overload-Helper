@@ -99,6 +99,7 @@ pub fn run_command_with_timeout(
         command.stdout(Stdio::null()).stderr(Stdio::null());
     }
     let mut child = command.spawn().map_err(|e| format!("{}: {}", program, e))?;
+    let job = ProcessJob::attach(&child);
     let readers: Vec<std::thread::JoinHandle<Vec<u8>>> = [
         child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
         child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
@@ -115,18 +116,27 @@ pub fn run_command_with_timeout(
     .collect();
     let started = std::time::Instant::now();
     let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                if started.elapsed() >= timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!("{}: timeout", program));
-                }
-                std::thread::sleep(std::time::Duration::from_millis(250));
+        if started.elapsed() >= timeout {
+            if let Some(job) = &job {
+                job.terminate();
             }
-            Err(e) => return Err(format!("{}: {}", program, e)),
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("{}: timeout", program));
         }
+        match child.try_wait() {
+            Ok(Some(exit)) if readers.iter().all(std::thread::JoinHandle::is_finished) => break exit,
+            Ok(_) => {}
+            Err(e) => {
+                if let Some(job) = &job {
+                    job.terminate();
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{}: {}", program, e));
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
     };
     let mut text = String::new();
     for reader in readers {
@@ -141,6 +151,35 @@ pub fn run_command_with_timeout(
         }
     }
     Ok((status.code().unwrap_or(-1), text))
+}
+
+struct ProcessJob(windows_sys::Win32::Foundation::HANDLE);
+
+impl ProcessJob {
+    fn attach(child: &std::process::Child) -> Option<Self> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+        let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if raw.is_null() {
+            return None;
+        }
+        let job = Self(raw);
+        (unsafe { AssignProcessToJobObject(raw, child.as_raw_handle()) } != 0).then_some(job)
+    }
+
+    fn terminate(&self) {
+        unsafe {
+            windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0, 1);
+        }
+    }
+}
+
+impl Drop for ProcessJob {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
 }
 
 pub fn spawn_detached(program: &str, args: &[&str]) -> Result<(), String> {
@@ -182,11 +221,6 @@ pub fn read_string(hive: Hive, path: &str, name: &str) -> Option<String> {
     let root = root_key(hive);
     let key = root.open_subkey_with_flags(path, KEY_READ).ok()?;
     key.get_value::<String, _>(name).ok()
-}
-
-pub fn key_exists(hive: Hive, path: &str) -> bool {
-    let root = root_key(hive);
-    root.open_subkey_with_flags(path, KEY_READ).is_ok()
 }
 
 pub fn snapshot_dword(hive: Hive, path: &str, name: &str) -> RegValueSnapshot {
@@ -231,15 +265,6 @@ pub fn delete_reg_value(hive: Hive, path: &str, name: &str) -> Result<(), String
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(format!("Reg open {}: {}", path, e)),
-    }
-}
-
-pub fn delete_reg_tree(hive: Hive, path: &str) -> Result<(), String> {
-    let root = root_key(hive);
-    match root.delete_subkey_all(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("Reg del tree {}: {}", path, e)),
     }
 }
 

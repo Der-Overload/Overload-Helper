@@ -1,18 +1,50 @@
 use crate::backup::{BackupStore, RegBackupEntry, TweakBackup};
 use crate::system::exec::{
-    delete_reg_value, read_dword, run_hidden, run_powershell, snapshot_dword, write_dword, Hive,
+    delete_reg_value, read_dword, run_powershell, snapshot_dword, write_dword, Hive,
 };
 
 const POLICY_AI: &str = "SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsAI";
 const POLICY_COPILOT: &str = "SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsCopilot";
 const POLICY_EDGE: &str = "SOFTWARE\\Policies\\Microsoft\\Edge";
 
-pub fn detect_remove_copilot() -> bool {
+fn copilot_policy_set() -> bool {
     let policy_new = read_dword(Hive::Hklm, POLICY_AI, "RemoveMicrosoftCopilotApp") == Some(1)
         || read_dword(Hive::Hkcu, POLICY_AI, "RemoveMicrosoftCopilotApp") == Some(1);
     let policy_old = read_dword(Hive::Hklm, POLICY_COPILOT, "TurnOffWindowsCopilot") == Some(1)
         || read_dword(Hive::Hkcu, POLICY_COPILOT, "TurnOffWindowsCopilot") == Some(1);
     policy_new || policy_old
+}
+
+fn checked_powershell(script: &str) -> Result<String, String> {
+    let output = run_powershell(script)?;
+    if output.success {
+        Ok(output.stdout.trim().to_string())
+    } else if !output.stderr.is_empty() {
+        Err(output.stderr)
+    } else {
+        Err(output.stdout)
+    }
+}
+
+fn copilot_present() -> Result<bool, String> {
+    let inventory = super::debloat::inspect_appx_packages(
+        &["Microsoft.Copilot"], super::debloat::AppxScope::AllUsers, true
+    )?;
+    if !inventory.provisioned_checked {
+        return Err(inventory.provisioned_error.unwrap_or_else(|| "Could not verify Copilot provisioning".into()));
+    }
+    Ok(inventory.packages.iter().any(|pkg| pkg.installed || pkg.provisioned))
+}
+
+pub fn copilot_status() -> super::TweakStatus {
+    use super::TweakStatus;
+    match (copilot_present(), copilot_policy_set()) {
+        (Ok(false), true) => TweakStatus::On,
+        (Ok(false), false) => TweakStatus::Absent,
+        (Ok(true), true) => TweakStatus::Partial,
+        (Ok(true), false) => TweakStatus::Off,
+        (Err(_), _) => TweakStatus::Unverified,
+    }
 }
 
 pub fn set_remove_copilot(enable: bool, backup: &mut BackupStore) -> Result<String, String> {
@@ -31,16 +63,24 @@ pub fn set_remove_copilot(enable: bool, backup: &mut BackupStore) -> Result<Stri
                 original: snapshot_dword(hive, path, name),
             });
         }
-        backup.record_if_absent("remove_copilot", bk);
+        backup.record_if_absent("remove_copilot", bk)?;
 
         write_dword(Hive::Hklm, POLICY_AI, "RemoveMicrosoftCopilotApp", 1)?;
         write_dword(Hive::Hkcu, POLICY_AI, "RemoveMicrosoftCopilotApp", 1)?;
         write_dword(Hive::Hklm, POLICY_COPILOT, "TurnOffWindowsCopilot", 1)?;
         write_dword(Hive::Hkcu, POLICY_COPILOT, "TurnOffWindowsCopilot", 1)?;
 
-        let _ = run_powershell(
-            "Get-AppxPackage -AllUsers *Microsoft.Copilot* | Remove-AppxPackage -AllUsers -ErrorAction SilentlyContinue; Get-AppxProvisionedPackage -Online | Where-Object { $_.DisplayName -like '*Copilot*' } | Remove-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue",
-        );
+        if copilot_present()? {
+            let report = super::debloat::remove_appx_packages(&super::debloat::AppxRemovalRequest {
+                package_ids: vec!["Microsoft.Copilot".into()],
+                scope: super::debloat::AppxScope::AllUsers,
+                deprovision: true,
+            })?;
+            if copilot_present()? {
+                return Err(report.outcomes.into_iter().find_map(|outcome| outcome.error)
+                    .unwrap_or_else(|| "Microsoft Copilot remains installed or provisioned".into()));
+            }
+        }
         Ok("Copilot disabled and packages purged".to_string())
     } else {
         delete_reg_value(Hive::Hklm, POLICY_AI, "RemoveMicrosoftCopilotApp")?;
@@ -51,15 +91,64 @@ pub fn set_remove_copilot(enable: bool, backup: &mut BackupStore) -> Result<Stri
     }
 }
 
-pub fn detect_disable_recall() -> bool {
-    read_dword(Hive::Hklm, POLICY_AI, "AllowRecallEnablement") == Some(0)
-        || read_dword(Hive::Hklm, POLICY_AI, "DisableAIDataAnalysis") == Some(1)
-        || read_dword(Hive::Hkcu, POLICY_AI, "DisableAIDataAnalysis") == Some(1)
+#[derive(PartialEq, Eq)]
+enum RecallState {
+    Absent,
+    Enabled,
+    Disabled,
+    Pending,
+}
+
+fn recall_state() -> Result<RecallState, String> {
+    let result = checked_powershell(r#"$ErrorActionPreference = 'Stop'
+$feature = Get-WindowsOptionalFeature -Online | Where-Object FeatureName -eq 'Recall' | Select-Object -First 1
+if ($feature) { [string]$feature.State } else { 'Absent' }"#)?;
+    match result.as_str() {
+        "Absent" => Ok(RecallState::Absent),
+        "Enabled" => Ok(RecallState::Enabled),
+        "Disabled" | "DisabledWithPayloadRemoved" => Ok(RecallState::Disabled),
+        "EnablePending" | "DisablePending" => Ok(RecallState::Pending),
+        _ => Err(format!("Recall: {result}")),
+    }
+}
+
+fn recall_policies() -> [bool; 3] {
+    [
+        read_dword(Hive::Hklm, POLICY_AI, "AllowRecallEnablement") == Some(0),
+        read_dword(Hive::Hklm, POLICY_AI, "DisableAIDataAnalysis") == Some(1),
+        read_dword(Hive::Hkcu, POLICY_AI, "DisableAIDataAnalysis") == Some(1),
+    ]
+}
+
+pub fn recall_status() -> super::TweakStatus {
+    use super::TweakStatus;
+    let policy_set = recall_policies().into_iter().any(|set| set);
+    match recall_state() {
+        Ok(RecallState::Absent) => TweakStatus::Unavailable,
+        Ok(RecallState::Disabled) if policy_set => TweakStatus::On,
+        Ok(RecallState::Disabled) => TweakStatus::Absent,
+        Ok(RecallState::Enabled) if policy_set => TweakStatus::Partial,
+        Ok(RecallState::Enabled) => TweakStatus::Off,
+        Ok(RecallState::Pending) => TweakStatus::RestartNeeded,
+        Err(_) => TweakStatus::Unverified,
+    }
+}
+
+pub fn restore_recall_feature(was_enabled: Option<bool>) -> Result<(), String> {
+    if was_enabled == Some(true) && recall_state()? != RecallState::Enabled {
+        checked_powershell("$ErrorActionPreference = 'Stop'; Enable-WindowsOptionalFeature -Online -FeatureName Recall -NoRestart | Out-Null")?;
+    }
+    Ok(())
 }
 
 pub fn set_disable_recall(enable: bool, backup: &mut BackupStore) -> Result<String, String> {
     if enable {
+        let before = recall_state()?;
+        if before == RecallState::Absent || before == RecallState::Pending {
+            return Err("Recall is unavailable or requires a restart".into());
+        }
         let mut bk = TweakBackup::default();
+        bk.recall_was_enabled = Some(before == RecallState::Enabled);
         for (hive, name) in [
             (Hive::Hklm, "AllowRecallEnablement"),
             (Hive::Hklm, "DisableAIDataAnalysis"),
@@ -72,24 +161,19 @@ pub fn set_disable_recall(enable: bool, backup: &mut BackupStore) -> Result<Stri
                 original: snapshot_dword(hive, POLICY_AI, name),
             });
         }
-        backup.record_if_absent("disable_recall", bk);
+        backup.record_if_absent("disable_recall", bk)?;
 
         write_dword(Hive::Hklm, POLICY_AI, "AllowRecallEnablement", 0)?;
         write_dword(Hive::Hklm, POLICY_AI, "DisableAIDataAnalysis", 1)?;
         write_dword(Hive::Hkcu, POLICY_AI, "DisableAIDataAnalysis", 1)?;
-        let _ = run_hidden(
-            "dism.exe",
-            &["/Online", "/Disable-Feature", "/FeatureName:Recall", "/NoRestart"],
-        );
+        if before == RecallState::Enabled {
+            checked_powershell("$ErrorActionPreference = 'Stop'; Disable-WindowsOptionalFeature -Online -FeatureName Recall -NoRestart | Out-Null")?;
+        }
         Ok("Recall disabled".to_string())
     } else {
         delete_reg_value(Hive::Hklm, POLICY_AI, "AllowRecallEnablement")?;
         delete_reg_value(Hive::Hklm, POLICY_AI, "DisableAIDataAnalysis")?;
         delete_reg_value(Hive::Hkcu, POLICY_AI, "DisableAIDataAnalysis")?;
-        let _ = run_hidden(
-            "dism.exe",
-            &["/Online", "/Enable-Feature", "/FeatureName:Recall", "/NoRestart"],
-        );
         Ok("Recall policies restored".to_string())
     }
 }
@@ -110,7 +194,7 @@ pub fn set_disable_click_to_do(enable: bool, backup: &mut BackupStore) -> Result
                 original: snapshot_dword(hive, POLICY_AI, "DisableClickToDo"),
             });
         }
-        backup.record_if_absent("disable_click_to_do", bk);
+        backup.record_if_absent("disable_click_to_do", bk)?;
         write_dword(Hive::Hklm, POLICY_AI, "DisableClickToDo", 1)?;
         write_dword(Hive::Hkcu, POLICY_AI, "DisableClickToDo", 1)?;
         Ok("Click to Do disabled".to_string())
@@ -134,7 +218,7 @@ pub fn set_disable_edge_copilot(enable: bool, backup: &mut BackupStore) -> Resul
             name: "HubsSidebarEnabled".to_string(),
             original: snapshot_dword(Hive::Hklm, POLICY_EDGE, "HubsSidebarEnabled"),
         });
-        backup.record_if_absent("disable_edge_copilot", bk);
+        backup.record_if_absent("disable_edge_copilot", bk)?;
         write_dword(Hive::Hklm, POLICY_EDGE, "HubsSidebarEnabled", 0)?;
         Ok("Edge Copilot sidebar disabled".to_string())
     } else {

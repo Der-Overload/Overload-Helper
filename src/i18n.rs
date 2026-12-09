@@ -1,6 +1,7 @@
+use crate::tweaks::debloat::{AppxPackageStatus, AppxScope};
 use crate::tweaks::drivers::{DriverDate, DriverSource};
 use crate::tweaks::runtimes::{ComponentId, ComponentState};
-use crate::tweaks::{ActionId, Category, PresetKind, RiskLevel, TweakId};
+use crate::tweaks::{ActionId, Category, PresetKind, RiskLevel, TweakId, TweakStatus};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +51,421 @@ pub struct Strings {
 impl Strings {
     pub fn new(lang: Language) -> Self {
         Self { lang }
+    }
+
+    pub fn profile_no_changes(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Nenhuma mudança a aplicar",
+            Language::En => "No changes to apply",
+            Language::Es => "No hay cambios para aplicar",
+            Language::De => "Keine Änderungen anzuwenden",
+            Language::Ru => "Нет изменений для применения",
+            Language::Zh => "没有需要应用的更改",
+        }
+    }
+
+    pub fn profile_review_title(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Revisar alterações",
+            Language::En => "Review changes",
+            Language::Es => "Revisar cambios",
+            Language::De => "Änderungen prüfen",
+            Language::Ru => "Проверить изменения",
+            Language::Zh => "检查更改",
+        }
+    }
+
+    pub fn profile_review_body(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Confira as mudanças que serão aplicadas neste PC.",
+            Language::En => "Review the changes that will be applied on this PC.",
+            Language::Es => "Revisa los cambios que se aplicarán en este PC.",
+            Language::De => "Prüfen Sie die Änderungen, die auf diesem PC angewendet werden.",
+            Language::Ru => "Проверьте изменения, которые будут применены на этом ПК.",
+            Language::Zh => "请检查将在这台电脑上应用的更改。",
+        }
+    }
+
+    pub fn profile_enable_label(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Ativar",
+            Language::En => "Enable",
+            Language::Es => "Activar",
+            Language::De => "Aktivieren",
+            Language::Ru => "Включить",
+            Language::Zh => "启用",
+        }
+    }
+
+    pub fn bloat_report_title(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Resultado da remoção",
+            Language::En => "Removal results",
+            Language::Es => "Resultado de la eliminación",
+            Language::De => "Ergebnis der Deinstallation",
+            Language::Ru => "Результаты удаления",
+            Language::Zh => "卸载结果",
+        }
+    }
+
+    pub fn bloat_scope_current(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Somente a conta atual",
+            Language::En => "Current account only",
+            Language::Es => "Solo la cuenta actual",
+            Language::De => "Nur das aktuelle Konto",
+            Language::Ru => "Только текущая учётная запись",
+            Language::Zh => "仅当前账户",
+        }
+    }
+
+    pub fn bloat_scope_all(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Todas as contas deste PC",
+            Language::En => "All accounts on this PC",
+            Language::Es => "Todas las cuentas de este PC",
+            Language::De => "Alle Konten auf diesem PC",
+            Language::Ru => "Все учётные записи этого ПК",
+            Language::Zh => "此电脑上的所有账户",
+        }
+    }
+
+    pub fn bloat_scope_future(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Remover também dos novos perfis",
+            Language::En => "Also remove from new profiles",
+            Language::Es => "Quitar también de perfiles nuevos",
+            Language::De => "Auch aus neuen Profilen entfernen",
+            Language::Ru => "Удалить также из новых профилей",
+            Language::Zh => "也从新配置文件中移除",
+        }
+    }
+
+    pub fn appx_outcome_label(&self, status: AppxPackageStatus) -> &'static str {
+        match (self.lang, status) {
+            (Language::PtBr, AppxPackageStatus::Removed) => "Removido",
+            (Language::En, AppxPackageStatus::Removed) => "Removed",
+            (Language::Es, AppxPackageStatus::Removed) => "Eliminado",
+            (Language::De, AppxPackageStatus::Removed) => "Entfernt",
+            (Language::Ru, AppxPackageStatus::Removed) => "Удалено",
+            (Language::Zh, AppxPackageStatus::Removed) => "已移除",
+            (Language::PtBr, AppxPackageStatus::PartiallyRemoved) => "Remoção parcial",
+            (Language::En, AppxPackageStatus::PartiallyRemoved) => "Partly removed",
+            (Language::Es, AppxPackageStatus::PartiallyRemoved) => "Eliminación parcial",
+            (Language::De, AppxPackageStatus::PartiallyRemoved) => "Teilweise entfernt",
+            (Language::Ru, AppxPackageStatus::PartiallyRemoved) => "Удалено частично",
+            (Language::Zh, AppxPackageStatus::PartiallyRemoved) => "部分移除",
+            (Language::PtBr, AppxPackageStatus::NotInstalled) => "Já estava ausente",
+            (Language::En, AppxPackageStatus::NotInstalled) => "Already absent",
+            (Language::Es, AppxPackageStatus::NotInstalled) => "Ya estaba ausente",
+            (Language::De, AppxPackageStatus::NotInstalled) => "Bereits nicht vorhanden",
+            (Language::Ru, AppxPackageStatus::NotInstalled) => "Уже отсутствовало",
+            (Language::Zh, AppxPackageStatus::NotInstalled) => "原本不存在",
+            (Language::PtBr, AppxPackageStatus::Protected) => "Protegido",
+            (Language::En, AppxPackageStatus::Protected) => "Protected",
+            (Language::Es, AppxPackageStatus::Protected) => "Protegido",
+            (Language::De, AppxPackageStatus::Protected) => "Geschützt",
+            (Language::Ru, AppxPackageStatus::Protected) => "Защищено",
+            (Language::Zh, AppxPackageStatus::Protected) => "受保护",
+            (Language::PtBr, AppxPackageStatus::InvalidId) => "Pacote inválido",
+            (Language::En, AppxPackageStatus::InvalidId) => "Invalid package",
+            (Language::Es, AppxPackageStatus::InvalidId) => "Paquete no válido",
+            (Language::De, AppxPackageStatus::InvalidId) => "Ungültiges Paket",
+            (Language::Ru, AppxPackageStatus::InvalidId) => "Некорректный пакет",
+            (Language::Zh, AppxPackageStatus::InvalidId) => "无效软件包",
+            (Language::PtBr, AppxPackageStatus::Failed) => "Falhou",
+            (Language::En, AppxPackageStatus::Failed) => "Failed",
+            (Language::Es, AppxPackageStatus::Failed) => "Falló",
+            (Language::De, AppxPackageStatus::Failed) => "Fehlgeschlagen",
+            (Language::Ru, AppxPackageStatus::Failed) => "Ошибка",
+            (Language::Zh, AppxPackageStatus::Failed) => "失败",
+        }
+    }
+
+    pub fn bloat_scope_warning(&self, scope: AppxScope, deprovision: bool) -> String {
+        let account = match scope {
+            AppxScope::CurrentUser => self.bloat_scope_current(),
+            AppxScope::AllUsers => self.bloat_scope_all(),
+        };
+        let warning = match self.lang {
+            Language::PtBr => "A remoção pode apagar dados locais dos aplicativos.",
+            Language::En => "Removal may delete local app data.",
+            Language::Es => "La eliminación puede borrar datos locales.",
+            Language::De => "Lokale App-Daten können gelöscht werden.",
+            Language::Ru => "Локальные данные приложений могут быть удалены.",
+            Language::Zh => "这可能会删除应用的本地数据。",
+        };
+        if deprovision {
+            format!("{account}
+{}
+{warning}", self.bloat_scope_future())
+        } else {
+            format!("{account}
+{warning}")
+        }
+    }
+
+    pub fn copilot_remove_warning(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "O Copilot será removido das contas deste PC. Restaurar as políticas libera uma reinstalação pela Store.",
+            Language::En => "Copilot will be removed from accounts on this PC. Restoring policies lets you reinstall it from the Store.",
+            Language::Es => "Copilot se quitará de las cuentas de este PC. Al restaurar las políticas podrás reinstalarlo desde la Store.",
+            Language::De => "Copilot wird für die Konten auf diesem PC entfernt. Nach dem Wiederherstellen der Richtlinien können Sie ihn aus dem Store neu installieren.",
+            Language::Ru => "Copilot будет удалён из учётных записей этого ПК. После восстановления политик его можно установить из Store.",
+            Language::Zh => "将从此电脑的账户中移除 Copilot。恢复策略后，可以从商店重新安装。",
+        }
+    }
+
+    pub fn recall_remove_warning(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Desativar o Recall pode apagar os instantâneos que ele já salvou.",
+            Language::En => "Disabling Recall may delete snapshots it already saved.",
+            Language::Es => "Desactivar Recall puede borrar las instantáneas guardadas.",
+            Language::De => "Das Deaktivieren von Recall kann gespeicherte Momentaufnahmen löschen.",
+            Language::Ru => "Отключение Recall может удалить сохранённые снимки.",
+            Language::Zh => "关闭 Recall 可能会删除已保存的快照。",
+        }
+    }
+
+    pub fn tweak_status_label(&self, status: TweakStatus) -> &'static str {
+        match (self.lang, status) {
+            (Language::PtBr, TweakStatus::On) => "Aplicado",
+            (Language::En, TweakStatus::On) => "Applied",
+            (Language::Es, TweakStatus::On) => "Aplicado",
+            (Language::De, TweakStatus::On) => "Angewendet",
+            (Language::Ru, TweakStatus::On) => "Применено",
+            (Language::Zh, TweakStatus::On) => "已应用",
+            (Language::PtBr, TweakStatus::Off) => "Desativado",
+            (Language::En, TweakStatus::Off) => "Off",
+            (Language::Es, TweakStatus::Off) => "Desactivado",
+            (Language::De, TweakStatus::Off) => "Aus",
+            (Language::Ru, TweakStatus::Off) => "Отключено",
+            (Language::Zh, TweakStatus::Off) => "关闭",
+            (Language::PtBr, TweakStatus::Partial) => "Aplicado parcialmente",
+            (Language::En, TweakStatus::Partial) => "Partially applied",
+            (Language::Es, TweakStatus::Partial) => "Aplicado en parte",
+            (Language::De, TweakStatus::Partial) => "Teilweise angewendet",
+            (Language::Ru, TweakStatus::Partial) => "Применено частично",
+            (Language::Zh, TweakStatus::Partial) => "部分应用",
+            (Language::PtBr, TweakStatus::Absent) => "Ausente",
+            (Language::En, TweakStatus::Absent) => "Absent",
+            (Language::Es, TweakStatus::Absent) => "Ausente",
+            (Language::De, TweakStatus::Absent) => "Nicht vorhanden",
+            (Language::Ru, TweakStatus::Absent) => "Отсутствует",
+            (Language::Zh, TweakStatus::Absent) => "不存在",
+            (Language::PtBr, TweakStatus::Unavailable) => "Indisponível neste Windows",
+            (Language::En, TweakStatus::Unavailable) => "Unavailable on this Windows version",
+            (Language::Es, TweakStatus::Unavailable) => "No disponible en este Windows",
+            (Language::De, TweakStatus::Unavailable) => "In dieser Windows-Version nicht verfügbar",
+            (Language::Ru, TweakStatus::Unavailable) => "Недоступно в этой версии Windows",
+            (Language::Zh, TweakStatus::Unavailable) => "此 Windows 版本不可用",
+            (Language::PtBr, TweakStatus::Unverified) => "Não verificado",
+            (Language::En, TweakStatus::Unverified) => "Unverified",
+            (Language::Es, TweakStatus::Unverified) => "Sin verificar",
+            (Language::De, TweakStatus::Unverified) => "Ungeprüft",
+            (Language::Ru, TweakStatus::Unverified) => "Не проверено",
+            (Language::Zh, TweakStatus::Unverified) => "未验证",
+            (Language::PtBr, TweakStatus::RestartNeeded) => "Reinício pendente",
+            (Language::En, TweakStatus::RestartNeeded) => "Restart pending",
+            (Language::Es, TweakStatus::RestartNeeded) => "Reinicio pendiente",
+            (Language::De, TweakStatus::RestartNeeded) => "Neustart ausstehend",
+            (Language::Ru, TweakStatus::RestartNeeded) => "Требуется перезагрузка",
+            (Language::Zh, TweakStatus::RestartNeeded) => "等待重启",
+        }
+    }
+
+    pub fn apps_installed_tab(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Instalados",
+            Language::En => "Installed",
+            Language::Es => "Instaladas",
+            Language::De => "Installiert",
+            Language::Ru => "Установленные",
+            Language::Zh => "已安装",
+        }
+    }
+
+    pub fn apps_startup_tab(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Inicialização",
+            Language::En => "Startup",
+            Language::Es => "Inicio",
+            Language::De => "Autostart",
+            Language::Ru => "Автозагрузка",
+            Language::Zh => "启动项",
+        }
+    }
+
+    pub fn apps_factory_tab(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Faxina de fábrica",
+            Language::En => "Factory cleanup",
+            Language::Es => "Limpieza de fábrica",
+            Language::De => "Vorinstallierte Apps",
+            Language::Ru => "Очистка заводских приложений",
+            Language::Zh => "清理预装应用",
+        }
+    }
+
+    pub fn startup_empty(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Nenhuma entrada encontrada",
+            Language::En => "No entries found",
+            Language::Es => "No se encontraron entradas",
+            Language::De => "Keine Einträge gefunden",
+            Language::Ru => "Записи не найдены",
+            Language::Zh => "未找到启动项",
+        }
+    }
+
+    pub fn startup_hint(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Controle os programas que iniciam junto com o Windows.",
+            Language::En => "Control which programs start with Windows.",
+            Language::Es => "Controla qué programas se inician con Windows.",
+            Language::De => "Legen Sie fest, welche Programme mit Windows starten.",
+            Language::Ru => "Управляйте программами, которые запускаются вместе с Windows.",
+            Language::Zh => "管理随 Windows 启动的程序。",
+        }
+    }
+
+    pub fn startup_scan_failed(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Falha ao verificar a inicialização",
+            Language::En => "Could not scan startup entries",
+            Language::Es => "No se pudieron revisar las entradas de inicio",
+            Language::De => "Autostarteinträge konnten nicht gelesen werden",
+            Language::Ru => "Не удалось проверить автозагрузку",
+            Language::Zh => "无法扫描启动项",
+        }
+    }
+
+    pub fn startup_conflict(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Entrada duplicada",
+            Language::En => "Duplicate entry",
+            Language::Es => "Entrada duplicada",
+            Language::De => "Doppelter Eintrag",
+            Language::Ru => "Дубликат записи",
+            Language::Zh => "重复启动项",
+        }
+    }
+
+    pub fn startup_windows_disabled(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Desativado no Windows",
+            Language::En => "Disabled in Windows",
+            Language::Es => "Desactivado en Windows",
+            Language::De => "In Windows deaktiviert",
+            Language::Ru => "Отключено в Windows",
+            Language::Zh => "已在 Windows 中禁用",
+        }
+    }
+
+    pub fn factory_hint(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Selecione os apps que deseja remover. Por padrão, a remoção vale só para sua conta.",
+            Language::En => "Select the apps to remove. Removal applies to your account by default.",
+            Language::Es => "Selecciona las apps que deseas eliminar. De forma predeterminada, solo se eliminan de tu cuenta.",
+            Language::De => "Wählen Sie die Apps zum Entfernen aus. Standardmäßig gilt dies nur für Ihr Konto.",
+            Language::Ru => "Выберите приложения для удаления. По умолчанию они удаляются только из вашей учётной записи.",
+            Language::Zh => "选择要移除的应用。默认只从当前帐户移除。",
+        }
+    }
+
+    pub fn factory_provisioned(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Para novos perfis",
+            Language::En => "For new profiles",
+            Language::Es => "Para perfiles nuevos",
+            Language::De => "Für neue Profile",
+            Language::Ru => "Для новых профилей",
+            Language::Zh => "适用于新用户",
+        }
+    }
+
+    pub fn factory_manufacturer_apps(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Apps do fabricante e versões de avaliação",
+            Language::En => "Manufacturer apps and trials",
+            Language::Es => "Apps del fabricante y versiones de prueba",
+            Language::De => "Hersteller-Apps und Testversionen",
+            Language::Ru => "Приложения производителя и пробные версии",
+            Language::Zh => "厂商应用和试用版",
+        }
+    }
+
+    pub fn startup_location(&self, machine: bool, folder: bool) -> &'static str {
+        match (self.lang, machine, folder) {
+            (Language::PtBr, false, true) => "Pasta pessoal",
+            (Language::PtBr, true, true) => "Pasta compartilhada",
+            (Language::PtBr, false, false) => "Registro pessoal",
+            (Language::PtBr, true, false) => "Registro do PC",
+            (Language::En, false, true) => "Personal folder",
+            (Language::En, true, true) => "Shared folder",
+            (Language::En, false, false) => "Personal registry",
+            (Language::En, true, false) => "PC registry",
+            (Language::Es, false, true) => "Carpeta personal",
+            (Language::Es, true, true) => "Carpeta compartida",
+            (Language::Es, false, false) => "Registro personal",
+            (Language::Es, true, false) => "Registro del PC",
+            (Language::De, false, true) => "Persönlicher Ordner",
+            (Language::De, true, true) => "Gemeinsamer Ordner",
+            (Language::De, false, false) => "Benutzerregistrierung",
+            (Language::De, true, false) => "Systemregistrierung",
+            (Language::Ru, false, true) => "Личная папка",
+            (Language::Ru, true, true) => "Общая папка",
+            (Language::Ru, false, false) => "Реестр пользователя",
+            (Language::Ru, true, false) => "Системный реестр",
+            (Language::Zh, false, true) => "个人文件夹",
+            (Language::Zh, true, true) => "共享文件夹",
+            (Language::Zh, false, false) => "个人注册表",
+            (Language::Zh, true, false) => "系统注册表",
+        }
+    }
+
+    pub fn factory_remove_selected(&self, count: usize) -> String {
+        match self.lang {
+            Language::PtBr => format!("Remover ({count})"),
+            Language::En => format!("Remove ({count})"),
+            Language::Es => format!("Eliminar ({count})"),
+            Language::De => format!("Entfernen ({count})"),
+            Language::Ru => format!("Удалить ({count})"),
+            Language::Zh => format!("移除（{count}）"),
+        }
+    }
+
+    pub fn factory_returned(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Voltou",
+            Language::En => "Reappeared",
+            Language::Es => "Ha vuelto",
+            Language::De => "Wieder vorhanden",
+            Language::Ru => "Вернулось",
+            Language::Zh => "已重新出现",
+        }
+    }
+
+    pub fn factory_history(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Histórico de remoções",
+            Language::En => "Removal history",
+            Language::Es => "Historial de eliminaciones",
+            Language::De => "Entfernungsverlauf",
+            Language::Ru => "История удаления",
+            Language::Zh => "卸载记录",
+        }
+    }
+
+    pub fn factory_open_store(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Abrir na Store",
+            Language::En => "Open in Store",
+            Language::Es => "Abrir en la Store",
+            Language::De => "Im Store öffnen",
+            Language::Ru => "Открыть в Store",
+            Language::Zh => "在商店中打开",
+        }
     }
 
     pub fn group_system(&self) -> &'static str {
@@ -224,6 +640,48 @@ impl Strings {
 
     pub fn tweak_title(&self, id: TweakId) -> &'static str {
         match (self.lang, id) {
+            (Language::PtBr, TweakId::DisableSetupPrompts) => "Silenciar avisos de configuração",
+            (Language::En, TweakId::DisableSetupPrompts) => "Hide Windows setup prompts",
+            (Language::Es, TweakId::DisableSetupPrompts) => "Ocultar avisos de configuración",
+            (Language::De, TweakId::DisableSetupPrompts) => "Windows-Einrichtungshinweise ausblenden",
+            (Language::Ru, TweakId::DisableSetupPrompts) => "Скрыть напоминания о настройке",
+            (Language::Zh, TweakId::DisableSetupPrompts) => "隐藏 Windows 设置提示",
+            (Language::PtBr, TweakId::ShowFileExtensions) => "Mostrar extensões de arquivo",
+            (Language::En, TweakId::ShowFileExtensions) => "Show file extensions",
+            (Language::Es, TweakId::ShowFileExtensions) => "Mostrar extensiones de archivo",
+            (Language::De, TweakId::ShowFileExtensions) => "Dateierweiterungen anzeigen",
+            (Language::Ru, TweakId::ShowFileExtensions) => "Показывать расширения файлов",
+            (Language::Zh, TweakId::ShowFileExtensions) => "显示文件扩展名",
+            (Language::PtBr, TweakId::ExplorerThisPc) => "Abrir o Explorador em Este Computador",
+            (Language::En, TweakId::ExplorerThisPc) => "Open File Explorer to This PC",
+            (Language::Es, TweakId::ExplorerThisPc) => "Abrir el Explorador en Este equipo",
+            (Language::De, TweakId::ExplorerThisPc) => "Explorer mit Dieser PC öffnen",
+            (Language::Ru, TweakId::ExplorerThisPc) => "Открывать Проводник в разделе Этот компьютер",
+            (Language::Zh, TweakId::ExplorerThisPc) => "文件资源管理器打开此电脑",
+            (Language::PtBr, TweakId::TaskbarEndTask) => "Finalizar tarefa pela barra de tarefas",
+            (Language::En, TweakId::TaskbarEndTask) => "End task from the taskbar",
+            (Language::Es, TweakId::TaskbarEndTask) => "Finalizar tareas desde la barra de tareas",
+            (Language::De, TweakId::TaskbarEndTask) => "Task über die Taskleiste beenden",
+            (Language::Ru, TweakId::TaskbarEndTask) => "Завершать задачи с панели задач",
+            (Language::Zh, TweakId::TaskbarEndTask) => "从任务栏结束任务",
+            (Language::PtBr, TweakId::CleanEdge) => "Reduzir sugestões no Edge",
+            (Language::En, TweakId::CleanEdge) => "Reduce suggestions in Edge",
+            (Language::Es, TweakId::CleanEdge) => "Reducir sugerencias en Edge",
+            (Language::De, TweakId::CleanEdge) => "Weniger Empfehlungen in Edge",
+            (Language::Ru, TweakId::CleanEdge) => "Сократить рекомендации в Edge",
+            (Language::Zh, TweakId::CleanEdge) => "减少 Edge 中的推荐",
+            (Language::PtBr, TweakId::ExcludeUpdateDrivers) => "Excluir drivers das atualizações",
+            (Language::En, TweakId::ExcludeUpdateDrivers) => "Exclude drivers from Windows updates",
+            (Language::Es, TweakId::ExcludeUpdateDrivers) => "Excluir controladores de las actualizaciones",
+            (Language::De, TweakId::ExcludeUpdateDrivers) => "Treiber aus Windows-Updates ausschließen",
+            (Language::Ru, TweakId::ExcludeUpdateDrivers) => "Исключить драйверы из обновлений Windows",
+            (Language::Zh, TweakId::ExcludeUpdateDrivers) => "Windows 更新不包含驱动程序",
+            (Language::PtBr, TweakId::DeferFeatureUpdates) => "Adiar novas versões por 90 dias",
+            (Language::En, TweakId::DeferFeatureUpdates) => "Defer feature updates for 90 days",
+            (Language::Es, TweakId::DeferFeatureUpdates) => "Aplazar nuevas versiones 90 días",
+            (Language::De, TweakId::DeferFeatureUpdates) => "Funktionsupdates um 90 Tage verschieben",
+            (Language::Ru, TweakId::DeferFeatureUpdates) => "Отложить обновления компонентов на 90 дней",
+            (Language::Zh, TweakId::DeferFeatureUpdates) => "功能更新推迟 90 天",
             (Language::PtBr, TweakId::RemoveCopilot) => "Remover Copilot",
             (Language::PtBr, TweakId::DisableRecall) => "Desativar Recall",
             (Language::PtBr, TweakId::DisableClickToDo) => "Desativar Click to Do",
@@ -378,11 +836,53 @@ impl Strings {
 
     pub fn tweak_desc(&self, id: TweakId) -> &'static str {
         match (self.lang, id) {
+            (Language::PtBr, TweakId::DisableSetupPrompts) => "Oculta lembretes para concluir a configuração e telas de boas-vindas depois de atualizações.",
+            (Language::En, TweakId::DisableSetupPrompts) => "Hides finish-setup reminders and welcome screens after updates.",
+            (Language::Es, TweakId::DisableSetupPrompts) => "Oculta los recordatorios de configuración y las pantallas de bienvenida tras las actualizaciones.",
+            (Language::De, TweakId::DisableSetupPrompts) => "Blendet Einrichtungserinnerungen und Willkommensseiten nach Updates aus.",
+            (Language::Ru, TweakId::DisableSetupPrompts) => "Скрывает напоминания о завершении настройки и экраны приветствия после обновлений.",
+            (Language::Zh, TweakId::DisableSetupPrompts) => "隐藏更新后的设置提醒和欢迎屏幕。",
+            (Language::PtBr, TweakId::ShowFileExtensions) => "Exibe extensões como .exe, .pdf e .zip no Explorador.",
+            (Language::En, TweakId::ShowFileExtensions) => "Shows extensions such as .exe, .pdf and .zip in File Explorer.",
+            (Language::Es, TweakId::ShowFileExtensions) => "Muestra extensiones como .exe, .pdf y .zip en el Explorador.",
+            (Language::De, TweakId::ShowFileExtensions) => "Zeigt Erweiterungen wie .exe, .pdf und .zip im Explorer an.",
+            (Language::Ru, TweakId::ShowFileExtensions) => "Показывает в Проводнике расширения .exe, .pdf, .zip и другие.",
+            (Language::Zh, TweakId::ShowFileExtensions) => "在文件资源管理器中显示 .exe、.pdf 和 .zip 等扩展名。",
+            (Language::PtBr, TweakId::ExplorerThisPc) => "Mostra suas unidades ao abrir uma nova janela do Explorador.",
+            (Language::En, TweakId::ExplorerThisPc) => "Shows your drives when you open a new File Explorer window.",
+            (Language::Es, TweakId::ExplorerThisPc) => "Muestra tus unidades al abrir una ventana nueva del Explorador.",
+            (Language::De, TweakId::ExplorerThisPc) => "Zeigt beim Öffnen eines neuen Explorer-Fensters die Laufwerke an.",
+            (Language::Ru, TweakId::ExplorerThisPc) => "Показывает диски в новом окне Проводника.",
+            (Language::Zh, TweakId::ExplorerThisPc) => "新建文件资源管理器窗口时显示驱动器。",
+            (Language::PtBr, TweakId::TaskbarEndTask) => "Adiciona ao menu do botão direito a opção de fechar um app à força.",
+            (Language::En, TweakId::TaskbarEndTask) => "Adds an option to force-close apps to the right-click menu.",
+            (Language::Es, TweakId::TaskbarEndTask) => "Añade al menú contextual la opción de forzar el cierre de aplicaciones.",
+            (Language::De, TweakId::TaskbarEndTask) => "Ergänzt das Kontextmenü um eine Option zum erzwungenen Schließen von Apps.",
+            (Language::Ru, TweakId::TaskbarEndTask) => "Добавляет в контекстное меню принудительное закрытие приложений.",
+            (Language::Zh, TweakId::TaskbarEndTask) => "在右键菜单中添加强制关闭应用的选项。",
+            (Language::PtBr, TweakId::CleanEdge) => "Desativa o feed da nova aba e sugestões de compras. O Edge pode indicar que é gerenciado.",
+            (Language::En, TweakId::CleanEdge) => "Turns off the new-tab feed and shopping suggestions. Edge may show that it is managed.",
+            (Language::Es, TweakId::CleanEdge) => "Desactiva el contenido de la nueva pestaña y las sugerencias de compras. Edge puede indicar que está administrado.",
+            (Language::De, TweakId::CleanEdge) => "Deaktiviert den Feed auf neuen Tabs und Shopping-Tipps. Edge kann als verwaltet angezeigt werden.",
+            (Language::Ru, TweakId::CleanEdge) => "Отключает ленту на новой вкладке и предложения покупок. В Edge может появиться пометка об управлении.",
+            (Language::Zh, TweakId::CleanEdge) => "关闭新标签页信息流和购物建议。Edge 可能显示浏览器受管理。",
+            (Language::PtBr, TweakId::ExcludeUpdateDrivers) => "Separa os drivers das atualizações de qualidade do Windows. Disponível a partir da edição Pro.",
+            (Language::En, TweakId::ExcludeUpdateDrivers) => "Keeps drivers out of Windows quality updates. Available on Pro and supported enterprise editions.",
+            (Language::Es, TweakId::ExcludeUpdateDrivers) => "Separa los controladores de las actualizaciones de calidad. Disponible desde la edición Pro.",
+            (Language::De, TweakId::ExcludeUpdateDrivers) => "Schließt Treiber aus Windows-Qualitätsupdates aus. Verfügbar ab der Pro-Edition.",
+            (Language::Ru, TweakId::ExcludeUpdateDrivers) => "Исключает драйверы из обновлений качества Windows. Доступно начиная с редакции Pro.",
+            (Language::Zh, TweakId::ExcludeUpdateDrivers) => "Windows 质量更新将排除驱动程序。适用于专业版及受支持的企业版本。",
+            (Language::PtBr, TweakId::DeferFeatureUpdates) => "Adia atualizações de versão. Correções de segurança seguem a configuração atual.",
+            (Language::En, TweakId::DeferFeatureUpdates) => "Defers feature updates. Security fixes follow your current settings.",
+            (Language::Es, TweakId::DeferFeatureUpdates) => "Aplaza las actualizaciones de versión. Las correcciones de seguridad siguen la configuración actual.",
+            (Language::De, TweakId::DeferFeatureUpdates) => "Verschiebt Versionsupdates. Sicherheitskorrekturen folgen den aktuellen Einstellungen.",
+            (Language::Ru, TweakId::DeferFeatureUpdates) => "Откладывает новые версии Windows. Исправления безопасности следуют текущим настройкам.",
+            (Language::Zh, TweakId::DeferFeatureUpdates) => "推迟 Windows 版本更新。安全补丁遵循当前设置。",
             (Language::PtBr, TweakId::RemoveCopilot) => "Desinstala o Copilot e impede que ele volte",
             (Language::PtBr, TweakId::DisableRecall) => "Impede que o Windows salve capturas da sua tela",
             (Language::PtBr, TweakId::DisableClickToDo) => "Desliga as ações de IA sobre o que está na tela",
             (Language::PtBr, TweakId::DisableEdgeCopilot) => "Esconde o botão e a barra lateral do Copilot no Edge",
-            (Language::PtBr, TweakId::UpdatesSafePause) => "Nada é baixado sozinho. Você ainda pode atualizar quando quiser.",
+            (Language::PtBr, TweakId::UpdatesSafePause) => "Mantém a pausa configurada por até dez anos, até você reverter.",
             (Language::PtBr, TweakId::UpdatesFullBlock) => "Desliga o Windows Update e bloqueia até as atualizações de segurança",
             (Language::PtBr, TweakId::DisableTelemetry) => "Envia o mínimo de dados de diagnóstico à Microsoft",
             (Language::PtBr, TweakId::DisableAdvertisingId) => "Os apps param de usar seu perfil para mostrar anúncios",
@@ -407,7 +907,7 @@ impl Strings {
             (Language::En, TweakId::DisableRecall) => "Stops Windows from saving snapshots of your screen",
             (Language::En, TweakId::DisableClickToDo) => "Turns off AI actions on what's on your screen",
             (Language::En, TweakId::DisableEdgeCopilot) => "Hides the Copilot button and sidebar in Edge",
-            (Language::En, TweakId::UpdatesSafePause) => "Nothing downloads on its own. You can still update anytime.",
+            (Language::En, TweakId::UpdatesSafePause) => "Keeps the ten-year pause active until you undo it.",
             (Language::En, TweakId::UpdatesFullBlock) => "Turns off Windows Update and blocks security fixes too",
             (Language::En, TweakId::DisableTelemetry) => "Sends Microsoft the minimum diagnostic data",
             (Language::En, TweakId::DisableAdvertisingId) => "Apps stop using your profile to show ads",
@@ -432,7 +932,7 @@ impl Strings {
             (Language::Es, TweakId::DisableRecall) => "Evita que Windows guarde capturas de tu pantalla",
             (Language::Es, TweakId::DisableClickToDo) => "Apaga las acciones de IA sobre lo que ves en pantalla",
             (Language::Es, TweakId::DisableEdgeCopilot) => "Oculta el botón y la barra lateral de Copilot en Edge",
-            (Language::Es, TweakId::UpdatesSafePause) => "No se descarga nada solo. Puedes actualizar cuando quieras.",
+            (Language::Es, TweakId::UpdatesSafePause) => "Mantiene la pausa de hasta diez años hasta que la reviertas.",
             (Language::Es, TweakId::UpdatesFullBlock) => "Apaga Windows Update y bloquea también las actualizaciones de seguridad",
             (Language::Es, TweakId::DisableTelemetry) => "Envía a Microsoft el mínimo de datos de diagnóstico",
             (Language::Es, TweakId::DisableAdvertisingId) => "Las apps dejan de usar tu perfil para mostrarte anuncios",
@@ -457,7 +957,7 @@ impl Strings {
             (Language::De, TweakId::DisableRecall) => "Windows speichert keine Aufnahmen Ihres Bildschirms mehr",
             (Language::De, TweakId::DisableClickToDo) => "Schaltet KI-Aktionen für Bildschirminhalte aus",
             (Language::De, TweakId::DisableEdgeCopilot) => "Blendet Copilot-Schaltfläche und Seitenleiste in Edge aus",
-            (Language::De, TweakId::UpdatesSafePause) => "Nichts wird automatisch heruntergeladen. Sie können jederzeit manuell aktualisieren.",
+            (Language::De, TweakId::UpdatesSafePause) => "Die Pause bleibt bis zu zehn Jahre aktiv, bis Sie sie rückgängig machen.",
             (Language::De, TweakId::UpdatesFullBlock) => "Schaltet Windows Update aus und blockiert auch Sicherheitsupdates",
             (Language::De, TweakId::DisableTelemetry) => "Sendet nur minimale Diagnosedaten an Microsoft",
             (Language::De, TweakId::DisableAdvertisingId) => "Apps nutzen Ihr Profil nicht mehr für Werbung",
@@ -482,7 +982,7 @@ impl Strings {
             (Language::Ru, TweakId::DisableRecall) => "Windows перестаёт сохранять снимки вашего экрана",
             (Language::Ru, TweakId::DisableClickToDo) => "Отключает ИИ-действия для содержимого экрана",
             (Language::Ru, TweakId::DisableEdgeCopilot) => "Скрывает кнопку и панель Copilot в Edge",
-            (Language::Ru, TweakId::UpdatesSafePause) => "Ничего не скачивается само. Обновиться можно в любой момент.",
+            (Language::Ru, TweakId::UpdatesSafePause) => "Пауза сохраняется до десяти лет, пока вы её не отмените.",
             (Language::Ru, TweakId::UpdatesFullBlock) => "Отключает Windows Update и блокирует даже исправления безопасности",
             (Language::Ru, TweakId::DisableTelemetry) => "Microsoft получает минимум диагностических данных",
             (Language::Ru, TweakId::DisableAdvertisingId) => "Приложения перестают показывать рекламу по вашему профилю",
@@ -507,7 +1007,7 @@ impl Strings {
             (Language::Zh, TweakId::DisableRecall) => "Windows 不再保存屏幕快照",
             (Language::Zh, TweakId::DisableClickToDo) => "关闭针对屏幕内容的 AI 操作",
             (Language::Zh, TweakId::DisableEdgeCopilot) => "隐藏 Edge 里的 Copilot 按钮和侧边栏",
-            (Language::Zh, TweakId::UpdatesSafePause) => "不再自动下载，需要时仍可手动更新",
+            (Language::Zh, TweakId::UpdatesSafePause) => "保留最长十年的暂停设置，直到你撤销。",
             (Language::Zh, TweakId::UpdatesFullBlock) => "关闭所有更新服务，包括安全更新",
             (Language::Zh, TweakId::DisableTelemetry) => "只向 Microsoft 发送最少的诊断数据",
             (Language::Zh, TweakId::DisableAdvertisingId) => "应用不再根据你的资料展示广告",
@@ -892,16 +1392,6 @@ impl Strings {
         }
     }
 
-    pub fn win11_only_note(&self) -> &'static str {
-        match self.lang {
-            Language::PtBr => "Só Windows 11",
-            Language::En => "Windows 11 only",
-            Language::Es => "Solo Windows 11",
-            Language::De => "Nur Windows 11",
-            Language::Ru => "Только Windows 11",
-            Language::Zh => "仅限 Windows 11",
-        }
-    }
 
     pub fn bloat_found_label(&self, count: usize) -> String {
         match self.lang {
@@ -927,12 +1417,12 @@ impl Strings {
 
     pub fn onedrive_warning_body(&self) -> &'static str {
         match self.lang {
-            Language::PtBr => "O OneDrive será desinstalado e não poderá voltar sozinho. Seus arquivos locais continuam no PC.",
-            Language::En => "OneDrive will be uninstalled and blocked from coming back. Your local files stay on your PC.",
-            Language::Es => "OneDrive se desinstalará y no podrá volver solo. Tus archivos locales se quedan en el PC.",
-            Language::De => "OneDrive wird deinstalliert und nicht automatisch neu installiert. Ihre lokalen Dateien bleiben auf dem PC.",
-            Language::Ru => "OneDrive будет удалён и не сможет вернуться сам. Ваши локальные файлы останутся на ПК.",
-            Language::Zh => "OneDrive 将被卸载，并且不会自动装回。你的本地文件会保留在电脑上。",
+            Language::PtBr => "O cliente do OneDrive ser? desinstalado e a sincroniza??o ficar? bloqueada. Arquivos locais ser?o preservados.",
+            Language::En => "The OneDrive client will be uninstalled and syncing will be blocked. Local files will be kept.",
+            Language::Es => "Se desinstalar? el cliente de OneDrive y se bloquear? la sincronizaci?n. Se conservar?n los archivos locales.",
+            Language::De => "Der OneDrive-Client wird deinstalliert und die Synchronisierung gesperrt. Lokale Dateien bleiben erhalten.",
+            Language::Ru => "?????? OneDrive ????? ??????, ????????????? ?????????????. ????????? ????? ??????????.",
+            Language::Zh => "??? OneDrive ?????????????????",
         }
     }
 
@@ -1381,12 +1871,12 @@ impl Strings {
 
     pub fn uninstall_store_body(&self) -> &'static str {
         match self.lang {
-            Language::PtBr => "O app será removido de todas as contas deste PC.",
-            Language::En => "The app will be removed from every account on this PC.",
-            Language::Es => "La aplicación se quitará de todas las cuentas de este PC.",
-            Language::De => "Die App wird von allen Konten auf diesem PC entfernt.",
-            Language::Ru => "Приложение будет удалено для всех учётных записей на этом ПК.",
-            Language::Zh => "将从此电脑上的所有帐户中删除该应用。",
+            Language::PtBr => "Remove o app da conta atual.",
+            Language::En => "Removes the app from the current account.",
+            Language::Es => "Quita la aplicación de la cuenta actual.",
+            Language::De => "Entfernt die App aus dem aktuellen Konto.",
+            Language::Ru => "Удаляет приложение из текущей учётной записи.",
+            Language::Zh => "从当前账户移除应用。",
         }
     }
 
@@ -1718,12 +2208,12 @@ impl Strings {
 
     pub fn drivers_wu_blocked_desc(&self) -> &'static str {
         match self.lang {
-            Language::PtBr => "Desbloqueie para incluir o Windows Update na busca. O Catálogo do Microsoft Update continua sendo usado.",
-            Language::En => "Unblock it to include Windows Update in the search. The Microsoft Update Catalog is still used.",
-            Language::Es => "Desbloquéalo para incluir Windows Update en la búsqueda. El Catálogo de Microsoft Update se sigue usando.",
-            Language::De => "Heben Sie die Sperre auf, um Windows Update in die Suche einzubeziehen. Der Katalog von Microsoft Update wird weiter genutzt.",
-            Language::Ru => "Разблокируйте его, чтобы искать и через Windows Update. Каталог Центра обновления Майкрософт используется в любом случае.",
-            Language::Zh => "解除禁用后搜索会包含 Windows 更新。Microsoft 更新目录仍会被使用。",
+            Language::PtBr => "O Cat?logo do Microsoft Update continua sendo consultado.",
+            Language::En => "The Microsoft Update Catalog is still searched.",
+            Language::Es => "Se sigue consultando el Cat?logo de Microsoft Update.",
+            Language::De => "Der Microsoft Update-Katalog wird weiterhin durchsucht.",
+            Language::Ru => "????? ?? ???????? ?????? ?????????? ?????????? ????????????.",
+            Language::Zh => "???? Microsoft ?????",
         }
     }
 

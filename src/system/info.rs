@@ -60,6 +60,12 @@ impl SystemInfo {
         self.used_ram_percent = used_ram_percent;
         self.system_dark_mode = detect_personalization();
     }
+
+    pub fn enterprise_policy_edition(&self) -> bool {
+        ["Enterprise", "Education", "IoTEnterprise", "Server"]
+            .iter()
+            .any(|prefix| self.edition_id.starts_with(prefix))
+    }
 }
 
 fn detect_personalization() -> bool {

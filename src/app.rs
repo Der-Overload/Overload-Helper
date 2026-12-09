@@ -1,17 +1,19 @@
 use crate::backup::BackupStore;
-use crate::config::{AppSettings, ProfileExport, ThemeMode};
+use crate::config::{AppSettings, AppsSection, ProfileExport, ThemeMode};
 use crate::i18n::{Language, Strings};
 use crate::system::dwm::apply_window_chrome;
 use crate::system::info::SystemInfo;
 use crate::tweaks::apps::{self, IconSource, InstalledApp};
+use crate::tweaks::debloat::{AppxRemovalReport, AppxRemovalRequest, AppxScope};
 use crate::tweaks::drivers::{
     self, Device, DriverEvent, DriverOffer, DriverSource, HistoryEntry, InstallJob, TaskKey,
     TaskState,
 };
 use crate::tweaks::runtimes::{ComponentId, ComponentState, ComponentStatus};
+use crate::tweaks::startup::{self, StartupItem};
 use crate::tweaks::{
     apply_tweak, debloat, network, refresh_tweak_state, run_action, scan_all, ActionId, Category,
-    PresetKind, TweakId, TweakStates,
+    read_tweak_status, PresetKind, TweakId, TweakStates, TweakStatus,
 };
 use crate::ui::theme::GlassPalette;
 use crate::ui::views::{
@@ -30,13 +32,36 @@ use egui::{
 use egui::emath::GuiRounding;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 const APP_LOGO_PNG: &[u8] = include_bytes!("../assets/logo.png");
+
+fn should_change_profile(status: TweakStatus, desired: bool, has_backup: bool) -> bool {
+    if desired {
+        matches!(status, TweakStatus::Off | TweakStatus::Partial)
+    } else {
+        has_backup && matches!(status, TweakStatus::On | TweakStatus::Partial)
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    #[test]
+    fn importing_does_not_reset_unowned_or_unverified_settings() {
+        assert!(!should_change_profile(TweakStatus::On, false, false));
+        assert!(!should_change_profile(TweakStatus::Off, false, true));
+        assert!(!should_change_profile(TweakStatus::Unverified, true, true));
+        assert!(!should_change_profile(TweakStatus::Absent, true, false));
+        assert!(should_change_profile(TweakStatus::On, false, true));
+        assert!(should_change_profile(TweakStatus::Partial, true, false));
+    }
+}
 
 pub enum PendingCommand {
     ToggleTweak(TweakId, bool),
@@ -45,12 +70,18 @@ pub enum PendingCommand {
     RequestUninstall(InstalledApp),
     UninstallApp(InstalledApp),
     ScanApps,
+    ScanStartup,
+    ToggleStartup(StartupItem),
+    UndoStartup(String, bool),
     RevertSingleBackup(TweakId),
     RestoreAllBackups,
     ApplyPreset(PresetKind),
     RunAction(ActionId),
     RescanAll,
-    ImportProfile(BTreeMap<String, bool>),
+    ApplyReviewedProfile(Vec<(TweakId, bool)>, bool),
+    ConfirmBloatRemoval,
+    ReviewAppxRemoval(AppxRemovalRequest),
+    RemoveAppx(AppxRemovalRequest),
 }
 
 pub enum UiAction {
@@ -60,17 +91,24 @@ pub enum UiAction {
     ImportProfile,
     PrepareCjkFont,
     DriverRescan,
+    DriverCancelSearch,
     DriverInstall(String),
     DriverUpdateAll,
     DriverRollback(String),
     ComponentInstall(ComponentId),
     ToggleCurrentDrivers,
     OpenDriverBackups,
+    SelectAppsSection(AppsSection),
+    SelectFactoryApp(String),
+    SetFactoryAllUsers(bool),
+    SetFactoryDeprovision(bool),
 }
 
 pub struct DriverPage {
     pub started: bool,
     pub searching: bool,
+    pub search_cancelled: bool,
+    search_cancel: Arc<AtomicBool>,
     pub installing: bool,
     pub generation: u64,
     pub devices: Vec<Device>,
@@ -96,6 +134,8 @@ impl DriverPage {
         Self {
             started: false,
             searching: false,
+            search_cancelled: false,
+            search_cancel: Arc::new(AtomicBool::new(false)),
             installing: false,
             generation: 0,
             devices: Vec::new(),
@@ -175,12 +215,14 @@ enum WorkerNotice {
     None,
     Synced,
     TweakDone(TweakId, bool),
+    TweakUnconfirmed(TweakId),
     ActionDone(ActionId, String),
     PresetDone(usize),
     RestoredAll(usize),
     Imported(usize),
     AppRemoved(String),
     AppKept(String),
+    AppxRemoved(AppxRemovalReport),
     Error(String),
 }
 
@@ -188,13 +230,33 @@ struct WorkerResult {
     states: TweakStates,
     backup: BackupStore,
     notice: WorkerNotice,
-    undo_entry: Option<(TweakId, bool)>,
+    undo_entry: Option<UndoEntry>,
+    undo_succeeded: bool,
+    restored_tweaks: Vec<TweakId>,
     apps: Option<Vec<InstalledApp>>,
+    startup: Option<Result<Vec<StartupItem>, String>>,
+}
+
+enum UndoEntry {
+    Tweak(TweakId, bool),
+    Startup(String, bool),
+}
+
+impl UndoEntry {
+    fn command(&self) -> PendingCommand {
+        match self {
+            Self::Tweak(id, enabled) => PendingCommand::UndoTweak(*id, *enabled),
+            Self::Startup(id, enabled) => PendingCommand::UndoStartup(id.clone(), *enabled),
+        }
+    }
 }
 
 enum ConfirmTarget {
     Tweak(TweakId),
     App(InstalledApp),
+    Profile(Vec<(TweakId, bool)>, bool),
+    BloatRemoval(AppxRemovalRequest, Vec<String>),
+    BloatReport(AppxRemovalReport),
     Drivers(Vec<InstallJob>),
     DriversNoRestore(Vec<InstallJob>, String),
     Rollback(HistoryEntry),
@@ -224,12 +286,14 @@ pub struct OverloadApp {
     pending_confirm: Option<ConfirmTarget>,
     apps: Vec<InstalledApp>,
     apps_loaded: bool,
+    startup_items: Option<Result<Vec<StartupItem>, String>>,
+    factory_selection: HashSet<String>,
     app_icons: HashMap<String, Option<TextureHandle>>,
     icon_px: u32,
     icon_gen: Arc<AtomicU64>,
     icon_rx: Receiver<IconResult>,
     icon_tx: Sender<IconResult>,
-    undo_stack: Vec<(TweakId, bool)>,
+    undo_stack: Vec<UndoEntry>,
     toast: Option<ToastMessage>,
     rx: Receiver<WorkerResult>,
     tx: Sender<WorkerResult>,
@@ -295,6 +359,8 @@ impl OverloadApp {
             pending_confirm: None,
             apps: Vec::new(),
             apps_loaded: false,
+            startup_items: None,
+            factory_selection: HashSet::new(),
             app_icons: HashMap::new(),
             icon_px: 0,
             icon_gen: Arc::new(AtomicU64::new(0)),
@@ -378,17 +444,21 @@ impl OverloadApp {
             self.app_icons.clear();
             self.icon_px = px;
         }
-        let live: HashSet<&str> = self.apps.iter().map(|a| a.id.as_str()).collect();
+        let startup = self.startup_items.as_ref().and_then(|result| result.as_ref().ok());
+        let sources: Vec<_> = self.apps.iter().map(|app| (&app.id, &app.icon))
+            .chain(startup.into_iter().flatten().map(|item| (&item.id, &item.icon)))
+            .collect();
+        let live: HashSet<&str> = sources.iter().map(|(id, _)| id.as_str()).collect();
         self.app_icons.retain(|id, _| live.contains(id.as_str()));
         let mut jobs: Vec<(String, IconSource)> = Vec::new();
-        for app in &self.apps {
-            if self.app_icons.contains_key(&app.id) {
+        for (id, icon) in sources {
+            if self.app_icons.contains_key(id) {
                 continue;
             }
-            match &app.icon {
-                Some(source) => jobs.push((app.id.clone(), source.clone())),
+            match icon {
+                Some(source) => jobs.push((id.clone(), source.clone())),
                 None => {
-                    self.app_icons.insert(app.id.clone(), None);
+                    self.app_icons.insert(id.clone(), None);
                 }
             }
         }
@@ -472,13 +542,43 @@ impl OverloadApp {
                 backup,
                 notice: WorkerNotice::None,
                 undo_entry: None,
+                undo_succeeded: false,
+                restored_tweaks: Vec::new(),
                 apps: None,
+                startup: None,
             });
             ctx.request_repaint();
         });
     }
 
+    fn review_profile(&mut self, mut changes: Vec<(TweakId, bool)>, preset: bool) {
+        let strings = Strings::new(self.settings.language);
+        changes.retain(|&(id, desired)| {
+            let status = self.states.status(id);
+            should_change_profile(status, desired, self.backup.has_backup(id.key()))
+        });
+        changes.sort_by_key(|&(id, desired)| (desired, id));
+        if changes.is_empty() {
+            self.show_toast(strings.profile_no_changes(), false);
+        } else {
+            self.pending_confirm = Some(ConfirmTarget::Profile(changes, preset));
+        }
+    }
+
+    fn review_appx_removal(&mut self, request: AppxRemovalRequest) {
+        let names: Vec<_> = self.states.bloat_apps.iter()
+            .filter(|app| !app.protected && request.package_ids.contains(&app.package_id))
+            .map(|app| app.display_name.clone())
+            .collect();
+        if !names.is_empty() {
+            self.pending_confirm = Some(ConfirmTarget::BloatRemoval(request, names));
+        }
+    }
+
     fn dispatch_command(&mut self, cmd: PendingCommand, ctx: &egui::Context) {
+        if self.busy {
+            return;
+        }
         let cmd = match cmd {
             PendingCommand::RequestConfirmation(id) => {
                 self.pending_confirm = Some(ConfirmTarget::Tweak(id));
@@ -488,16 +588,27 @@ impl OverloadApp {
                 self.pending_confirm = Some(ConfirmTarget::App(app));
                 return;
             }
+            PendingCommand::ApplyPreset(preset) => {
+                self.review_profile(preset.tweaks(&self.sys).into_iter().map(|id| (id, true)).collect(), true);
+                return;
+            }
+            PendingCommand::ConfirmBloatRemoval | PendingCommand::RunAction(ActionId::RemoveBloatwareAppx) => {
+                self.settings.apps_section = AppsSection::Factory;
+                self.select_category(Category::Apps);
+                return;
+            }
+            PendingCommand::ReviewAppxRemoval(request) => {
+                self.review_appx_removal(request);
+                return;
+            }
             other => other,
         };
         if matches!(cmd, PendingCommand::RescanAll) && self.drivers_visible() {
             self.start_driver_search(ctx);
         }
-        if self.busy {
-            return;
-        }
         self.busy = true;
         let rescan_apps = self.apps_loaded;
+        let rescan_startup = self.startup_items.is_some();
         let sys = self.sys.clone();
         let mut backup = self.backup.clone();
         let mut cur_states = self.states.clone();
@@ -506,42 +617,65 @@ impl OverloadApp {
 
         thread::spawn(move || {
             let mut apps_result: Option<Vec<InstalledApp>> = None;
+            let mut startup_result = None;
+            let mut undo_succeeded = false;
+            let mut restored_tweaks = Vec::new();
             let (notice, undo_entry, need_full_scan) = match cmd {
                 PendingCommand::ToggleTweak(id, target) => {
-                    match apply_tweak(id, target, &mut backup, &sys) {
+                    let previous = cur_states.status(id);
+                    let result = apply_tweak(id, target, &mut backup, &sys);
+                    refresh_tweak_state(&mut cur_states, id, &sys);
+                    match result {
                         Ok(_) => {
-                            refresh_tweak_state(&mut cur_states, id, &sys);
-                            (WorkerNotice::TweakDone(id, target), Some((id, !target)), false)
+                            let status = cur_states.status(id);
+                            let undo = (status != previous && id != TweakId::RemoveCopilot)
+                                .then_some(UndoEntry::Tweak(id, !target));
+                            let notice = if matches!(status, TweakStatus::Partial | TweakStatus::Unverified | TweakStatus::RestartNeeded)
+                                || status.applied() != target && status != TweakStatus::Absent
+                            {
+                                WorkerNotice::TweakUnconfirmed(id)
+                            } else {
+                                WorkerNotice::TweakDone(id, target)
+                            };
+                            (notice, undo, false)
                         }
                         Err(err) => (WorkerNotice::Error(err), None, false),
                     }
                 }
                 PendingCommand::UndoTweak(id, target) => {
-                    match apply_tweak(id, target, &mut backup, &sys) {
+                    let result = apply_tweak(id, target, &mut backup, &sys);
+                    refresh_tweak_state(&mut cur_states, id, &sys);
+                    match result {
                         Ok(_) => {
-                            refresh_tweak_state(&mut cur_states, id, &sys);
+                            undo_succeeded = true;
                             (WorkerNotice::TweakDone(id, target), None, false)
                         }
                         Err(err) => (WorkerNotice::Error(err), None, false),
                     }
                 }
                 PendingCommand::RevertSingleBackup(id) => {
-                    match apply_tweak(id, false, &mut backup, &sys) {
+                    let result = apply_tweak(id, false, &mut backup, &sys);
+                    refresh_tweak_state(&mut cur_states, id, &sys);
+                    match result {
                         Ok(_) => {
-                            refresh_tweak_state(&mut cur_states, id, &sys);
+                            restored_tweaks.push(id);
                             (WorkerNotice::TweakDone(id, false), None, false)
                         }
                         Err(err) => (WorkerNotice::Error(err), None, false),
                     }
                 }
                 PendingCommand::RestoreAllBackups => {
-                    let keys: Vec<String> = backup.entries.keys().cloned().collect();
+                    let mut keys: Vec<String> = backup.entries.keys().cloned().collect();
+                    keys.sort_by_key(|key| key != TweakId::UpdatesSafePause.key());
                     let mut errs = Vec::new();
                     let mut restored = 0usize;
                     for key in keys {
                         if let Some(id) = TweakId::from_key(&key) {
                             match apply_tweak(id, false, &mut backup, &sys) {
-                                Ok(_) => restored += 1,
+                                Ok(_) => {
+                                    restored_tweaks.push(id);
+                                    restored += 1;
+                                }
                                 Err(e) => errs.push(e),
                             }
                         } else {
@@ -558,34 +692,8 @@ impl OverloadApp {
                     };
                     (n, None, true)
                 }
-                PendingCommand::ApplyPreset(preset) => {
-                    let tweaks = preset.tweaks(&sys);
-                    let mut ok_count = 0usize;
-                    let mut errs = Vec::new();
-                    for id in tweaks {
-                        match apply_tweak(id, true, &mut backup, &sys) {
-                            Ok(_) => {
-                                refresh_tweak_state(&mut cur_states, id, &sys);
-                                ok_count += 1;
-                            }
-                            Err(e) => errs.push(e),
-                        }
-                    }
-                    let n = if errs.is_empty() {
-                        WorkerNotice::PresetDone(ok_count)
-                    } else {
-                        WorkerNotice::Error(errs.join(" | "))
-                    };
-                    (n, None, false)
-                }
                 PendingCommand::RunAction(action) => match run_action(action, &mut backup) {
                     Ok(detail) => {
-                        if action == ActionId::RemoveBloatwareAppx {
-                            cur_states.bloat_apps = debloat::installed_bloatware_names();
-                            if rescan_apps {
-                                apps_result = Some(apps::scan_installed_apps());
-                            }
-                        }
                         if matches!(
                             action,
                             ActionId::SetDnsCloudflare
@@ -604,52 +712,105 @@ impl OverloadApp {
                     if rescan_apps {
                         apps_result = Some(apps::scan_installed_apps());
                     }
+                    if rescan_startup {
+                        startup_result = Some(startup::list_startup_items());
+                    }
                     (WorkerNotice::Synced, None, true)
                 }
                 PendingCommand::ScanApps => {
                     apps_result = Some(apps::scan_installed_apps());
                     (WorkerNotice::None, None, false)
                 }
+                PendingCommand::ScanStartup => {
+                    startup_result = Some(startup::list_startup_items());
+                    (WorkerNotice::None, None, false)
+                }
+                PendingCommand::ToggleStartup(item) => {
+                    let outcome = startup::toggle_startup_item(&item);
+                    startup_result = Some(startup::list_startup_items());
+                    match outcome {
+                        Ok(_) => (WorkerNotice::None, Some(UndoEntry::Startup(item.id, item.status.is_enabled())), false),
+                        Err(err) => (WorkerNotice::Error(err), None, false),
+                    }
+                }
+                PendingCommand::UndoStartup(id, enabled) => {
+                    let outcome = startup::list_startup_items().and_then(|items| {
+                        let item = items.iter().find(|item| item.id == id)
+                            .ok_or_else(|| id.clone())?;
+                        if item.status.is_enabled() == enabled {
+                            Ok(item.status)
+                        } else {
+                            startup::set_startup_enabled(item, enabled)
+                        }
+                    });
+                    startup_result = Some(startup::list_startup_items());
+                    match outcome {
+                        Ok(_) => {
+                            undo_succeeded = true;
+                            (WorkerNotice::None, None, false)
+                        }
+                        Err(err) => (WorkerNotice::Error(err), None, false),
+                    }
+                }
                 PendingCommand::UninstallApp(app) => {
                     let outcome = apps::uninstall_app(&app);
                     let fresh = apps::scan_installed_apps();
                     let removed = !apps::is_still_installed(&app, &fresh);
                     if app.bloat {
-                        cur_states.bloat_apps = debloat::installed_bloatware_names();
+                        cur_states.refresh_bloat_apps();
                     }
                     apps_result = Some(fresh);
                     let notice = match outcome {
-                        Err(err) if !removed => WorkerNotice::Error(format!("{}: {}", app.name, err)),
+                        Err(err) => WorkerNotice::Error(format!("{}: {}", app.name, err)),
                         _ if removed => WorkerNotice::AppRemoved(app.name.clone()),
                         _ => WorkerNotice::AppKept(app.name.clone()),
                     };
                     (notice, None, false)
                 }
-                PendingCommand::ImportProfile(map) => {
+                PendingCommand::RemoveAppx(request) => {
+                    let result = debloat::remove_appx_packages(&request);
+                    cur_states.refresh_bloat_apps();
+                    if rescan_apps {
+                        apps_result = Some(apps::scan_installed_apps());
+                    }
+                    let notice = match result {
+                        Ok(report) => WorkerNotice::AppxRemoved(report),
+                        Err(err) => WorkerNotice::Error(err),
+                    };
+                    (notice, None, false)
+                }
+                PendingCommand::ApplyReviewedProfile(changes, preset) => {
                     let mut applied = 0usize;
                     let mut errs = Vec::new();
-                    for (key, desired) in map {
-                        if let Some(id) = TweakId::from_key(&key) {
-                            if id.requires_win11() && !sys.is_windows_11 {
-                                continue;
+                    for (id, desired) in changes {
+                        let status = read_tweak_status(id, &sys);
+                        if !should_change_profile(status, desired, backup.has_backup(id.key())) {
+                            continue;
+                        }
+                        let outcome = apply_tweak(id, desired, &mut backup, &sys);
+                        refresh_tweak_state(&mut cur_states, id, &sys);
+                        match outcome {
+                            Ok(_) => {
+                                applied += 1;
+                                restored_tweaks.push(id);
                             }
-                            match apply_tweak(id, desired, &mut backup, &sys) {
-                                Ok(_) => {
-                                    refresh_tweak_state(&mut cur_states, id, &sys);
-                                    applied += 1;
-                                }
-                                Err(e) => errs.push(e),
-                            }
+                            Err(err) => errs.push(err),
                         }
                     }
-                    let n = if errs.is_empty() {
-                        WorkerNotice::Imported(applied)
-                    } else {
+                    let notice = if !errs.is_empty() {
                         WorkerNotice::Error(errs.join(" | "))
+                    } else if preset {
+                        WorkerNotice::PresetDone(applied)
+                    } else {
+                        WorkerNotice::Imported(applied)
                     };
-                    (n, None, false)
+                    (notice, None, false)
                 }
-                PendingCommand::RequestConfirmation(_) | PendingCommand::RequestUninstall(_) => {
+                PendingCommand::RequestConfirmation(_)
+                | PendingCommand::RequestUninstall(_)
+                | PendingCommand::ApplyPreset(_)
+                | PendingCommand::ConfirmBloatRemoval
+                | PendingCommand::ReviewAppxRemoval(_) => {
                     (WorkerNotice::None, None, false)
                 }
             };
@@ -665,7 +826,10 @@ impl OverloadApp {
                 backup,
                 notice,
                 undo_entry,
+                undo_succeeded,
+                restored_tweaks,
                 apps: apps_result,
+                startup: startup_result,
             });
             repaint_ctx.request_repaint();
         });
@@ -673,8 +837,13 @@ impl OverloadApp {
 
     fn export_profile(&mut self, strings: &Strings) {
         let mut map = BTreeMap::new();
-        for (&id, &active) in &self.states.active {
-            map.insert(id.key().to_string(), active);
+        for (&id, &status) in &self.states.statuses {
+            let desired = match status {
+                TweakStatus::On => true,
+                TweakStatus::Off => false,
+                _ => continue,
+            };
+            map.insert(id.key().to_string(), desired);
         }
         let export = ProfileExport {
             app: "Overload Optimizer".to_string(),
@@ -693,14 +862,17 @@ impl OverloadApp {
         }
     }
 
-    fn import_profile(&mut self, ctx: &egui::Context) {
+    fn import_profile(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("JSON", &["json"])
             .pick_file()
         {
             match ProfileExport::load_from_file(&path) {
                 Ok(profile) => {
-                    self.dispatch_command(PendingCommand::ImportProfile(profile.tweaks), ctx);
+                    let changes = profile.tweaks.into_iter().filter_map(|(key, desired)| {
+                        TweakId::from_key(&key).map(|id| (id, desired))
+                    }).collect();
+                    self.review_profile(changes, false);
                 }
                 Err(e) => self.show_toast(e, true),
             }
@@ -768,8 +940,8 @@ impl OverloadApp {
         });
 
         if trigger_undo && !self.busy {
-            if let Some((id, prev_state)) = self.undo_stack.pop() {
-                pending.push(PendingCommand::UndoTweak(id, prev_state));
+            if let Some(entry) = self.undo_stack.last() {
+                pending.push(entry.command());
             }
         }
 
@@ -888,6 +1060,9 @@ impl OverloadApp {
         let page = &mut self.drivers;
         page.started = true;
         page.searching = true;
+        page.search_cancelled = false;
+        page.search_cancel = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::clone(&page.search_cancel);
         page.generation += 1;
         page.offers.clear();
         page.progress = (0, 0);
@@ -899,7 +1074,7 @@ impl OverloadApp {
         let build = self.sys.build_number;
         let tx = self.driver_tx.clone();
         let notify = Self::driver_notify(ctx);
-        thread::spawn(move || drivers::run_search(generation, build, tx, notify));
+        thread::spawn(move || drivers::run_search(generation, build, tx, notify, cancel));
     }
 
     fn start_driver_jobs(&mut self, jobs: Vec<InstallJob>, skip_restore: bool, ctx: &egui::Context) {
@@ -946,6 +1121,14 @@ impl OverloadApp {
     fn handle_driver_action(&mut self, action: UiAction, ctx: &egui::Context) {
         match action {
             UiAction::DriverRescan => self.start_driver_search(ctx),
+            UiAction::DriverCancelSearch => {
+                let page = &mut self.drivers;
+                page.search_cancel.store(true, Ordering::Relaxed);
+                page.generation += 1;
+                page.searching = false;
+                page.search_cancelled = true;
+                page.restart_search = false;
+            }
             UiAction::DriverInstall(instance_id) => {
                 let job = self.drivers.device(&instance_id).cloned().and_then(|device| {
                     let offer = self.drivers.offers.get(&instance_id)?.clone();
@@ -1092,6 +1275,12 @@ impl eframe::App for OverloadApp {
             self.states = res.states;
             self.backup = res.backup;
             self.sys.refresh_dynamic();
+            if res.undo_succeeded {
+                self.undo_stack.pop();
+            }
+            self.undo_stack.retain(|entry| {
+                !matches!(entry, UndoEntry::Tweak(id, _) if res.restored_tweaks.contains(id))
+            });
             if let Some(undo) = res.undo_entry {
                 self.undo_stack.push(undo);
             }
@@ -1100,6 +1289,18 @@ impl eframe::App for OverloadApp {
                 self.apps_loaded = true;
                 apps_changed = true;
             }
+            if let Some(list) = res.startup {
+                if let Some(Ok(existing)) = &self.startup_items {
+                    for item in existing {
+                        self.app_icons.remove(&item.id);
+                    }
+                }
+                self.startup_items = Some(list);
+                apps_changed = true;
+            }
+            self.factory_selection.retain(|id| self.states.bloat_apps.iter().any(|app| {
+                &app.package_id == id && !app.protected
+            }));
             match res.notice {
                 WorkerNotice::None => {}
                 WorkerNotice::Synced => self.show_toast(strings.toast_synced(), false),
@@ -1112,6 +1313,9 @@ impl eframe::App for OverloadApp {
                             self.start_driver_search(ctx);
                         }
                     }
+                }
+                WorkerNotice::TweakUnconfirmed(id) => {
+                    self.show_toast(format!("{} · {}", strings.tweak_title(id), strings.tweak_status_label(self.states.status(id))), true);
                 }
                 WorkerNotice::ActionDone(action, detail) => {
                     self.show_toast(strings.toast_action_done(action, &detail), false);
@@ -1127,6 +1331,24 @@ impl eframe::App for OverloadApp {
                 }
                 WorkerNotice::AppRemoved(name) => {
                     self.show_toast(strings.toast_app_removed(&name), false);
+                }
+                WorkerNotice::AppxRemoved(report) => {
+                    self.factory_selection.clear();
+                    for item in &report.outcomes {
+                        if item.removed_instances == 0 && item.deprovisioned_instances == 0 {
+                            continue;
+                        }
+                        let entry = self.settings.factory_removals.entry(item.package_id.clone()).or_default();
+                        entry.name = item.display_name.clone();
+                        if report.scope == AppxScope::AllUsers {
+                            entry.uninstalled_from_all_users = item.installed_before && !item.installed_after;
+                        }
+                        if report.deprovision_available && report.deprovision_error.is_none() {
+                            entry.deprovisioned = item.provisioned_before && !item.provisioned_after;
+                        }
+                    }
+                    self.settings.save();
+                    self.pending_confirm = Some(ConfirmTarget::BloatReport(report));
                 }
                 WorkerNotice::AppKept(name) => {
                     self.show_toast(strings.toast_app_kept(&name), false);
@@ -1155,7 +1377,7 @@ impl eframe::App for OverloadApp {
         if (ppp - self.icon_ppp).abs() > 0.001 {
             self.icon_ppp = ppp;
             crate::system::dwm::apply_window_icon(Self::extract_hwnd(frame));
-            if self.apps_loaded {
+            if self.apps_loaded || self.startup_items.is_some() {
                 self.start_icon_loader(ctx);
             }
             if self.drivers.started {
@@ -1269,8 +1491,8 @@ impl eframe::App for OverloadApp {
                     .on_hover_text(format!("{} (Ctrl+Z)", strings.btn_undo()))
                     .clicked()
                 {
-                    if let Some((id, prev)) = self.undo_stack.pop() {
-                        pending.push(PendingCommand::UndoTweak(id, prev));
+                    if let Some(entry) = self.undo_stack.last() {
+                        pending.push(entry.command());
                     }
                 }
                 if self.busy {
@@ -1587,6 +1809,12 @@ impl eframe::App for OverloadApp {
                                     language: self.settings.language,
                                     apps: &self.apps,
                                     apps_loaded: self.apps_loaded,
+                                    apps_section: self.settings.apps_section,
+                                    startup_items: self.startup_items.as_ref(),
+                                    factory_selection: &self.factory_selection,
+                                    factory_all_users: self.settings.factory_all_users,
+                                    factory_deprovision: self.settings.factory_deprovision,
+                                    factory_removals: &self.settings.factory_removals,
                                     app_icons: &self.app_icons,
                                     drivers: &self.drivers,
                                     commands: &mut pending,
@@ -1615,6 +1843,35 @@ impl eframe::App for OverloadApp {
                 let title = strings.uninstall_title(&app.name);
                 let body = uninstall_confirm_body(app, &strings);
                 render_confirm_modal(ctx, &title, &body, strings.btn_uninstall(), &strings, &pal)
+            }
+            Some(ConfirmTarget::Profile(changes, _)) => {
+                let mut body = String::from(strings.profile_review_body());
+                for (id, desired) in changes {
+                    let label = if *desired { strings.profile_enable_label() } else { strings.btn_revert() };
+                    body.push_str(&format!("\n\n{} · {}", label, strings.tweak_title(*id)));
+                    if *desired && id.requires_confirmation() {
+                        body.push_str(&format!("\n{}", tweak_confirm_text(*id, &strings).1));
+                    }
+                }
+                render_confirm_modal(ctx, strings.profile_review_title(), &body, strings.btn_confirm(), &strings, &pal)
+            }
+            Some(ConfirmTarget::BloatRemoval(request, names)) => {
+                let message = strings.bloat_scope_warning(request.scope, request.deprovision);
+                let body = format!("{}\n\n{}", message, names.join("\n"));
+                render_confirm_modal(ctx, strings.action_title(ActionId::RemoveBloatwareAppx), &body, strings.btn_confirm(), &strings, &pal)
+            }
+            Some(ConfirmTarget::BloatReport(report)) => {
+                let mut lines: Vec<_> = report.outcomes.iter().map(|item| {
+                    let label = strings.appx_outcome_label(item.status);
+                    match &item.error {
+                        Some(error) => format!("{} · {}\n{}", item.display_name, label, error.lines().next().unwrap_or("")),
+                        None => format!("{} · {}", item.display_name, label),
+                    }
+                }).collect();
+                if let Some(error) = &report.deprovision_error {
+                    lines.push(error.clone());
+                }
+                render_confirm_modal(ctx, strings.bloat_report_title(), &lines.join("\n\n"), strings.btn_confirm(), &strings, &pal)
             }
             Some(ConfirmTarget::Drivers(jobs)) => {
                 let laptop = self.drivers.laptop;
@@ -1666,6 +1923,9 @@ impl eframe::App for OverloadApp {
                             pending.push(PendingCommand::ToggleTweak(tweak_id, true));
                         }
                         ConfirmTarget::App(app) => pending.push(PendingCommand::UninstallApp(app)),
+                        ConfirmTarget::Profile(changes, preset) => pending.push(PendingCommand::ApplyReviewedProfile(changes, preset)),
+                        ConfirmTarget::BloatRemoval(request, _) => pending.push(PendingCommand::RemoveAppx(request)),
+                        ConfirmTarget::BloatReport(_) => {},
                         ConfirmTarget::Drivers(jobs) => self.start_driver_jobs(jobs, false, ctx),
                         ConfirmTarget::DriversNoRestore(jobs, _) => {
                             self.start_driver_jobs(jobs, true, ctx)
@@ -1678,10 +1938,14 @@ impl eframe::App for OverloadApp {
             }
         }
 
-        let wants_apps = !self.search_query.trim().is_empty()
-            || (!self.settings_open && self.settings.active_category == Category::Apps);
+        let apps_visible = !self.settings_open && self.settings.active_category == Category::Apps;
+        let startup_visible = apps_visible && self.settings.apps_section == AppsSection::Startup;
+        let wants_apps = !startup_visible && (!self.search_query.trim().is_empty() || apps_visible);
         if wants_apps && !self.apps_loaded && !self.busy && pending.is_empty() {
             pending.push(PendingCommand::ScanApps);
+        }
+        if startup_visible && self.startup_items.is_none() && !self.busy && pending.is_empty() {
+            pending.push(PendingCommand::ScanStartup);
         }
         if self.drivers_visible() && !self.drivers.started {
             self.start_driver_search(ctx);
@@ -1696,8 +1960,25 @@ impl eframe::App for OverloadApp {
                 UiAction::SetTheme(mode) => self.set_theme(mode),
                 UiAction::SetLanguage(lang) => self.set_language(lang, ctx),
                 UiAction::ExportProfile => self.export_profile(&strings),
-                UiAction::ImportProfile => self.import_profile(ctx),
+                UiAction::ImportProfile => self.import_profile(),
                 UiAction::PrepareCjkFont => self.ensure_cjk_font(ctx),
+                UiAction::SelectAppsSection(section) => {
+                    self.settings.apps_section = section;
+                    self.settings.save();
+                }
+                UiAction::SelectFactoryApp(id) => {
+                    if !self.factory_selection.remove(&id) {
+                        self.factory_selection.insert(id);
+                    }
+                }
+                UiAction::SetFactoryAllUsers(enabled) => {
+                    self.settings.factory_all_users = enabled;
+                    self.settings.save();
+                }
+                UiAction::SetFactoryDeprovision(enabled) => {
+                    self.settings.factory_deprovision = enabled;
+                    self.settings.save();
+                }
                 other => self.handle_driver_action(other, ctx),
             }
         }

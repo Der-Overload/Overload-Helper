@@ -89,7 +89,10 @@ fn command_error(stderr: String, stdout: String) -> String {
 
 pub fn set_ultimate_performance(enable: bool, backup: &mut BackupStore) -> Result<String, String> {
     if enable {
-        let orig = active_power_guid();
+        let orig = active_power_guid().ok_or_else(|| "Could not read the active power plan".to_string())?;
+        let mut bk = TweakBackup::default();
+        bk.original_power_guid = Some(orig);
+        backup.record_if_absent("ultimate_performance_plan", bk)?;
 
         let target_guid = match find_ultimate_guid() {
             Some(g) => g,
@@ -105,9 +108,6 @@ pub fn set_ultimate_performance(enable: bool, backup: &mut BackupStore) -> Resul
         };
         let res = run_hidden("powercfg.exe", &["/setactive", &target_guid])?;
         if res.success {
-            let mut bk = TweakBackup::default();
-            bk.original_power_guid = orig;
-            backup.record_if_absent("ultimate_performance_plan", bk);
             Ok(String::new())
         } else {
             Err(command_error(res.stderr, res.stdout))
@@ -134,7 +134,7 @@ pub fn set_game_mode(enable: bool, backup: &mut BackupStore) -> Result<String, S
         name: "AutoGameModeEnabled".to_string(),
         original: snapshot_dword(Hive::Hkcu, GAME_BAR, "AutoGameModeEnabled"),
     });
-    backup.record_if_absent("enable_game_mode", bk);
+    backup.record_if_absent("enable_game_mode", bk)?;
 
     write_dword(
         Hive::Hkcu,
@@ -151,19 +151,19 @@ pub fn detect_hibernation_disabled() -> bool {
 
 pub fn set_hibernation_disabled(enable: bool, backup: &mut BackupStore) -> Result<String, String> {
     if enable {
-        backup.record_if_absent("disable_hibernation", TweakBackup::default());
+        backup.record_if_absent("disable_hibernation", TweakBackup::default())?;
         let out = run_hidden("powercfg.exe", &["-h", "off"])?;
         if out.success {
             Ok(String::new())
         } else {
-            Err(out.stderr)
+            Err(command_error(out.stderr, out.stdout))
         }
     } else {
         let out = run_hidden("powercfg.exe", &["-h", "on"])?;
         if out.success {
             Ok(String::new())
         } else {
-            Err(out.stderr)
+            Err(command_error(out.stderr, out.stdout))
         }
     }
 }
@@ -184,7 +184,7 @@ pub fn set_fast_startup_disabled(
             name: "HiberbootEnabled".to_string(),
             original: snapshot_dword(Hive::Hklm, POWER_SESSION, "HiberbootEnabled"),
         });
-        backup.record_if_absent("disable_fast_startup", bk);
+        backup.record_if_absent("disable_fast_startup", bk)?;
         write_dword(Hive::Hklm, POWER_SESSION, "HiberbootEnabled", 0)?;
         Ok(String::new())
     } else {
@@ -209,7 +209,7 @@ pub fn set_background_apps_disabled(
             name: "LetAppsRunInBackground".to_string(),
             original: snapshot_dword(Hive::Hklm, APP_PRIVACY, "LetAppsRunInBackground"),
         });
-        backup.record_if_absent("disable_background_apps", bk);
+        backup.record_if_absent("disable_background_apps", bk)?;
         write_dword(Hive::Hklm, APP_PRIVACY, "LetAppsRunInBackground", 2)?;
         Ok(String::new())
     } else {
@@ -231,7 +231,7 @@ pub fn set_sysmain_disabled(enable: bool, backup: &mut BackupStore) -> Result<St
             original_sddl: None,
             protected: false,
         });
-        backup.record_if_absent("disable_sysmain", bk);
+        backup.record_if_absent("disable_sysmain", bk)?;
         stop_service("SysMain");
         set_service_start("SysMain", 4)?;
         Ok(String::new())

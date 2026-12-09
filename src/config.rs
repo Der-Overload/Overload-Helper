@@ -25,6 +25,29 @@ pub struct AppSettings {
     pub active_category: Category,
     #[serde(default)]
     pub drivers_show_current: bool,
+    #[serde(default)]
+    pub apps_section: AppsSection,
+    #[serde(default)]
+    pub factory_all_users: bool,
+    #[serde(default)]
+    pub factory_deprovision: bool,
+    #[serde(default)]
+    pub factory_removals: BTreeMap<String, FactoryRemoval>,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct FactoryRemoval {
+    pub name: String,
+    pub uninstalled_from_all_users: bool,
+    pub deprovisioned: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AppsSection {
+    #[default]
+    Installed,
+    Startup,
+    Factory,
 }
 
 impl Default for AppSettings {
@@ -34,6 +57,10 @@ impl Default for AppSettings {
             theme_mode: ThemeMode::Auto,
             active_category: Category::Overview,
             drivers_show_current: false,
+            apps_section: AppsSection::Installed,
+            factory_all_users: false,
+            factory_deprovision: false,
+            factory_removals: BTreeMap::new(),
         }
     }
 }

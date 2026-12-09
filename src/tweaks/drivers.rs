@@ -1,11 +1,12 @@
 use crate::config::AppSettings;
-use crate::system::exec::{read_service_start, run_with_timeout};
+use crate::system::exec::run_with_timeout;
 use crate::system::http;
 use crate::tweaks::runtimes::{self, ComponentId, ComponentStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -239,7 +240,7 @@ fn version_in_text(text: &str) -> Option<String> {
 }
 
 pub fn is_newer(device: &Device, date: Option<DriverDate>, version: &str) -> bool {
-    if device.needs_driver() || device.is_generic() {
+    if device.needs_driver() {
         return true;
     }
     if let (Some(new_date), Some(current_date)) = (date, device.date) {
@@ -923,6 +924,7 @@ struct CatalogContext {
     build: u32,
     arch: &'static str,
     deadline: Instant,
+    cancel: Arc<AtomicBool>,
     details: Mutex<HashMap<String, Result<CatalogDetails, String>>>,
 }
 
@@ -967,6 +969,9 @@ fn catalog_offers(
     let mut best = vec![None; devices.len()];
     let mut failure = None;
     'pages: for page in 0..CATALOG_PAGES {
+        if ctx.cancel.load(Ordering::Relaxed) {
+            break;
+        }
         if Instant::now() >= ctx.deadline {
             failure = Some("Microsoft Update Catalog: timeout".into());
             break;
@@ -981,6 +986,9 @@ fn catalog_offers(
         };
         let oldest = rows.last().and_then(|row| row.published);
         for row in rows {
+            if ctx.cancel.load(Ordering::Relaxed) {
+                break 'pages;
+            }
             if Instant::now() >= ctx.deadline {
                 failure = Some("Microsoft Update Catalog: timeout".into());
                 break 'pages;
@@ -1072,7 +1080,7 @@ fn catalog_offers(
 }
 
 pub fn wu_blocked() -> bool {
-    read_service_start("wuauserv") == Some(4)
+    super::updates::online_driver_scan_blocked()
 }
 
 const WU_SEARCH_SCRIPT: &str = r#"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -1524,12 +1532,85 @@ fn install_package(
     if code != 0 {
         return Err(format!("expand {code}: {output}"));
     }
+    if !package_has_matching_driver(&files, before, version, date)? {
+        return Err("The package contains no compatible driver with the offered version".into());
+    }
     let pattern = files.join("*.inf");
     let (code, output) = pnputil(&["/add-driver", &pattern.to_string_lossy(), "/subdirs"])?;
     if !matches!(code, 0 | 259) {
         return Err(format!("pnputil {code}: {output}"));
     }
     install_best_matching_driver(before, version, date)
+}
+
+fn driver_matches_offer(
+    driver: &windows_sys::Win32::Devices::DeviceAndDriverInstallation::SP_DRVINFO_DATA_V2_W,
+    version: [u32; 4],
+    date: Option<DriverDate>,
+) -> bool {
+    let driver_version = [48, 32, 16, 0].map(|shift| ((driver.DriverVersion >> shift) & 0xffff) as u32);
+    if driver_version != version {
+        return false;
+    }
+    let ft = driver.DriverDate;
+    date.is_none_or(|expected| {
+        filetime_to_date((u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime))
+            == Some(expected)
+    })
+}
+
+fn package_has_matching_driver(
+    files: &Path,
+    before: &Device,
+    version: [u32; 4],
+    date: Option<DriverDate>,
+) -> Result<bool, String> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        SetupDiBuildDriverInfoList, SetupDiEnumDriverInfoW, SetupDiGetDeviceInstallParamsW,
+        SetupDiSetDeviceInstallParamsW, DI_FLAGSEX_ALLOWEXCLUDEDDRVS, DI_FLAGSEX_RECURSIVESEARCH,
+        SPDIT_COMPATDRIVER, SP_DEVINSTALL_PARAMS_W, SP_DRVINFO_DATA_V2_W,
+    };
+    with_device(&before.instance_id, |set, data| {
+        if read_device(set, data).driver_signature() != before.driver_signature() {
+            return Err(before.display_name().to_string());
+        }
+        let mut data = *data;
+        let mut params: SP_DEVINSTALL_PARAMS_W = unsafe { std::mem::zeroed() };
+        params.cbSize = std::mem::size_of_val(&params) as u32;
+        if unsafe { SetupDiGetDeviceInstallParamsW(set, &data, &mut params) } == 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        let path: Vec<_> = files.as_os_str().encode_wide().collect();
+        if path.len() >= params.DriverPath.len() {
+            return Err(format!("Driver path is too long: {}", files.display()));
+        }
+        params.DriverPath.fill(0);
+        params.DriverPath[..path.len()].copy_from_slice(&path);
+        params.FlagsEx |= DI_FLAGSEX_ALLOWEXCLUDEDDRVS | DI_FLAGSEX_RECURSIVESEARCH;
+        if unsafe { SetupDiSetDeviceInstallParamsW(set, &data, &params) } == 0
+            || unsafe { SetupDiBuildDriverInfoList(set, &mut data, SPDIT_COMPATDRIVER) } == 0
+        {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        let mut driver: SP_DRVINFO_DATA_V2_W = unsafe { std::mem::zeroed() };
+        driver.cbSize = std::mem::size_of_val(&driver) as u32;
+        for index in 0.. {
+            if unsafe { SetupDiEnumDriverInfoW(set, &data, SPDIT_COMPATDRIVER, index, &mut driver) } == 0 {
+                let error = std::io::Error::last_os_error();
+                return if error.raw_os_error()
+                    == Some(windows_sys::Win32::Foundation::ERROR_NO_MORE_ITEMS as i32)
+                {
+                    Ok(false)
+                } else {
+                    Err(error.to_string())
+                };
+            }
+            if driver_matches_offer(&driver, version, date) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }).ok_or_else(|| before.display_name().to_string())?
 }
 
 fn install_best_matching_driver(
@@ -1565,12 +1646,7 @@ fn install_best_matching_driver(
         if !picked {
             return Err(std::io::Error::last_os_error().to_string());
         }
-        let selected =
-            [48, 32, 16, 0].map(|shift| ((driver.DriverVersion >> shift) & 0xffff) as u32);
-        let ft = driver.DriverDate;
-        let selected_date =
-            filetime_to_date((u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime));
-        if selected != version || date.is_some_and(|expected| selected_date != Some(expected)) {
+        if !driver_matches_offer(&driver, version, date) {
             return Ok(false);
         }
         let mut reboot = 0;
@@ -1798,13 +1874,24 @@ if (-not $point) { exit 1 }"#;
     }
 }
 
-pub fn run_search(generation: u64, build: u32, tx: Sender<(u64, DriverEvent)>, notify: Notify) {
+pub fn run_search(
+    generation: u64,
+    build: u32,
+    tx: Sender<(u64, DriverEvent)>,
+    notify: Notify,
+    cancel: Arc<AtomicBool>,
+) {
+    let cancel_events = Arc::clone(&cancel);
     let send = move |event: DriverEvent| {
-        let _ = tx.send((generation, event));
-        notify();
+        if !cancel_events.load(Ordering::Relaxed) && tx.send((generation, event)).is_ok() {
+            notify();
+        }
     };
     let send = Arc::new(send);
     let devices = scan_devices();
+    if cancel.load(Ordering::Relaxed) {
+        return;
+    }
     send(DriverEvent::Devices(devices.clone()));
 
     let mut groups: Vec<(String, Vec<Device>)> = Vec::new();
@@ -1864,8 +1951,12 @@ pub fn run_search(generation: u64, build: u32, tx: Sender<(u64, DriverEvent)>, n
     if !nvidia.is_empty() {
         let send = Arc::clone(&send);
         let step = Arc::clone(&step);
+        let cancel = Arc::clone(&cancel);
         handles.push(std::thread::spawn(move || {
             for device in nvidia {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
                 match nvidia_offer(&device, build) {
                     Ok(Some(offer)) => send(DriverEvent::Offers(vec![offer])),
                     Ok(None) => {}
@@ -1880,6 +1971,7 @@ pub fn run_search(generation: u64, build: u32, tx: Sender<(u64, DriverEvent)>, n
         build,
         arch,
         deadline: Instant::now() + CATALOG_TIME_BUDGET,
+        cancel,
         details: Mutex::new(HashMap::new()),
     });
     let last_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
@@ -1890,6 +1982,9 @@ pub fn run_search(generation: u64, build: u32, tx: Sender<(u64, DriverEvent)>, n
         let step = Arc::clone(&step);
         let last_error = Arc::clone(&last_error);
         handles.push(std::thread::spawn(move || loop {
+            if ctx.cancel.load(Ordering::Relaxed) {
+                break;
+            }
             let next = queue.lock().ok().and_then(|mut q| q.pop());
             let Some((key, group)) = next else {
                 break;
@@ -2094,7 +2189,7 @@ mod tests {
             date(2006, 6, 21),
         );
         assert!(d.is_generic());
-        assert!(is_newer(&d, date(2001, 1, 1), "0.1"));
+        assert!(!is_newer(&d, date(2001, 1, 1), "0.1"));
     }
 
     #[test]
@@ -2149,6 +2244,7 @@ mod tests {
             build: 26100,
             arch: "amd64",
             deadline: Instant::now() + CATALOG_TIME_BUDGET,
+            cancel: Arc::new(AtomicBool::new(false)),
             details: Mutex::new(HashMap::new()),
         };
         let (offers, failure) =
@@ -2169,6 +2265,31 @@ mod tests {
         assert!(failure.is_none(), "{failure:?}");
         assert_eq!(offers.first().expect("AX210 driver").match_rank, 0);
         assert!(!scan_devices().is_empty());
+    }
+
+    #[test]
+    #[ignore]
+    fn live_package_preflight_matches_an_installed_driver_copy() {
+        let windows = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap();
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let work = std::env::temp_dir().join(format!("overload-preflight-{}-{nonce}", std::process::id()));
+        std::fs::create_dir(&work).unwrap();
+        let matching = scan_devices().into_iter().take(32).any(|device| {
+            let Some(version) = parse_version(&device.version) else { return false };
+            let source = Path::new(&device.inf);
+            let Some(name) = source.file_name().filter(|_| source.components().count() == 1) else {
+                return false;
+            };
+            let copy = work.join(name);
+            if std::fs::copy(windows.join("INF").join(name), &copy).is_err() {
+                return false;
+            }
+            let result = package_has_matching_driver(&work, &device, version, device.date);
+            std::fs::remove_file(copy).unwrap();
+            result.unwrap_or(false)
+        });
+        std::fs::remove_dir(work).unwrap();
+        assert!(matching);
     }
 
     #[test]
@@ -2278,6 +2399,7 @@ mod tests {
             build: 26100,
             arch: native_arch(),
             deadline: Instant::now() + CATALOG_TIME_BUDGET,
+            cancel: Arc::new(AtomicBool::new(false)),
             details: Mutex::new(HashMap::new()),
         };
         let mut keys = HashSet::new();

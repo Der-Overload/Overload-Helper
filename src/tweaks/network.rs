@@ -28,7 +28,7 @@ pub fn set_delivery_opt_p2p_disabled(
             name: "DODownloadMode".to_string(),
             original: snapshot_dword(Hive::Hklm, DELIVERY_OPT, "DODownloadMode"),
         });
-        backup.record_if_absent("disable_delivery_opt_p2p", bk);
+        backup.record_if_absent("disable_delivery_opt_p2p", bk)?;
         write_dword(Hive::Hklm, DELIVERY_OPT, "DODownloadMode", 0)?;
         Ok(String::new())
     } else {
@@ -81,10 +81,11 @@ fn snapshot_active_dns() -> Vec<DnsBackupEntry> {
         .collect()
 }
 
-fn remember_original_dns(backup: &mut BackupStore, snapshot: Vec<DnsBackupEntry>) {
+fn remember_original_dns(backup: &mut BackupStore, snapshot: Vec<DnsBackupEntry>) -> Result<(), String> {
     if snapshot.is_empty() {
-        return;
+        return Err("Could not save DNS for an active network adapter".into());
     }
+    let previous = backup.entries.get(DNS_BACKUP_KEY).cloned();
     let entry = backup.entries.entry(DNS_BACKUP_KEY.to_string()).or_default();
     let mut changed = false;
     for item in snapshot {
@@ -98,8 +99,16 @@ fn remember_original_dns(backup: &mut BackupStore, snapshot: Vec<DnsBackupEntry>
         }
     }
     if changed {
-        let _ = backup.save();
+        if let Err(err) = backup.save() {
+            if let Some(previous) = previous {
+                backup.entries.insert(DNS_BACKUP_KEY.to_string(), previous);
+            } else {
+                backup.entries.remove(DNS_BACKUP_KEY);
+            }
+            return Err(err);
+        }
     }
+    Ok(())
 }
 
 fn ps_string_array(values: &[String]) -> String {
@@ -150,7 +159,7 @@ pub fn restore_original_dns(backup: &mut BackupStore) -> Result<String, String> 
 }
 
 pub fn set_dns_servers(v4: &[&str], v6: &[&str], backup: &mut BackupStore) -> Result<String, String> {
-    let snapshot = snapshot_active_dns();
+    remember_original_dns(backup, snapshot_active_dns())?;
     let all_quoted = v4
         .iter()
         .chain(v6.iter())
@@ -158,12 +167,11 @@ pub fn set_dns_servers(v4: &[&str], v6: &[&str], backup: &mut BackupStore) -> Re
         .collect::<Vec<_>>()
         .join(",");
     let script = format!(
-        "$adapters = Get-NetAdapter | Where-Object {{ $_.Status -eq 'Up' -and $_.HardwareInterface -eq $true }}; if (-not $adapters) {{ throw 'No active adapter' }}; foreach ($a in $adapters) {{ Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses @({}) }}",
+        "$ErrorActionPreference = 'Stop'; $adapters = Get-NetAdapter | Where-Object {{ $_.Status -eq 'Up' -and $_.HardwareInterface -eq $true }}; if (-not $adapters) {{ throw 'No active adapter' }}; foreach ($a in $adapters) {{ Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses @({}) }}",
         all_quoted
     );
     let out = run_powershell(&script)?;
     if out.success {
-        remember_original_dns(backup, snapshot);
         let _ = run_hidden("ipconfig.exe", &["/flushdns"]);
         Ok(v4.join(", "))
     } else {
@@ -176,11 +184,10 @@ pub fn set_dns_servers(v4: &[&str], v6: &[&str], backup: &mut BackupStore) -> Re
 }
 
 pub fn reset_dns_dhcp(backup: &mut BackupStore) -> Result<String, String> {
-    let snapshot = snapshot_active_dns();
-    let script = "$adapters = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.HardwareInterface -eq $true }; foreach ($a in $adapters) { Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ResetServerAddresses }";
+    remember_original_dns(backup, snapshot_active_dns())?;
+    let script = "$ErrorActionPreference = 'Stop'; $adapters = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.HardwareInterface -eq $true }; if (-not $adapters) { throw 'No active adapter' }; foreach ($a in $adapters) { Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ResetServerAddresses }";
     let out = run_powershell(script)?;
     if out.success {
-        remember_original_dns(backup, snapshot);
         let _ = run_hidden("ipconfig.exe", &["/flushdns"]);
         Ok("DHCP".to_string())
     } else {

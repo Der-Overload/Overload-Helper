@@ -1,7 +1,7 @@
 use crate::backup::{BackupStore, RegBackupEntry, TweakBackup};
 use crate::system::exec::{
-    delete_reg_tree, delete_reg_value, key_exists, read_dword, run_hidden, run_powershell,
-    snapshot_dword, snapshot_string, spawn_detached, write_dword, write_string, Hive,
+    delete_reg_value, read_dword, read_string, run_powershell, snapshot_dword, snapshot_string,
+    write_dword, write_string, Hive,
 };
 use std::path::PathBuf;
 
@@ -16,13 +16,9 @@ const POLICY_ONEDRIVE: &str = "SOFTWARE\\Policies\\Microsoft\\Windows\\OneDrive"
 const ONEDRIVE_CLSID: &str = "Software\\Classes\\CLSID\\{018D5C66-4533-4307-9B53-224DE2ED1FE6}";
 const ONEDRIVE_CLSID_WOW: &str =
     "Software\\Classes\\Wow6432Node\\CLSID\\{018D5C66-4533-4307-9B53-224DE2ED1FE6}";
-const USER_RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-const MACHINE_RUN_KEY: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run";
 
-const CLASSIC_CLSID_1: &str = "Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}";
 const CLASSIC_CLSID_1_INPROC: &str =
     "Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32";
-const CLASSIC_CLSID_2: &str = "Software\\Classes\\CLSID\\{51668040-5e31-4023-bbe3-149163bd80f1}";
 const CLASSIC_CLSID_2_INPROC: &str =
     "Software\\Classes\\CLSID\\{51668040-5e31-4023-bbe3-149163bd80f1}\\InprocServer32";
 
@@ -43,6 +39,8 @@ pub const CURATED_BLOATWARE: &[&str] = &[
     "Microsoft.GetHelp",
     "Microsoft.Getstarted",
     "Microsoft.MicrosoftOfficeHub",
+    "Microsoft.OutlookForWindows",
+    "MSTeams",
     "Microsoft.MicrosoftSolitaireCollection",
     "Microsoft.People",
     "Microsoft.WindowsFeedbackHub",
@@ -76,7 +74,7 @@ pub fn set_disable_widgets(enable: bool, backup: &mut BackupStore) -> Result<Str
             name: "EnableFeeds".to_string(),
             original: snapshot_dword(Hive::Hklm, POLICY_WIN_FEEDS, "EnableFeeds"),
         });
-        backup.record_if_absent("disable_widgets", bk);
+        backup.record_if_absent("disable_widgets", bk)?;
         write_dword(Hive::Hklm, POLICY_DSH, "AllowNewsAndInterests", 0)?;
         write_dword(Hive::Hklm, POLICY_WIN_FEEDS, "EnableFeeds", 0)?;
         Ok(String::new())
@@ -113,7 +111,7 @@ pub fn set_disable_start_bing_search(
             name: "BingSearchEnabled".to_string(),
             original: snapshot_dword(Hive::Hkcu, SEARCH_USER, "BingSearchEnabled"),
         });
-        backup.record_if_absent("disable_start_bing_search", bk);
+        backup.record_if_absent("disable_start_bing_search", bk)?;
 
         write_dword(Hive::Hkcu, POLICY_EXPLORER_USER, "DisableSearchBoxSuggestions", 1)?;
         write_dword(Hive::Hkcu, SEARCH_USER, "BingSearchEnabled", 0)?;
@@ -126,27 +124,46 @@ pub fn set_disable_start_bing_search(
 }
 
 pub fn detect_classic_context_menu() -> bool {
-    key_exists(Hive::Hkcu, CLASSIC_CLSID_1_INPROC)
+    read_string(Hive::Hkcu, CLASSIC_CLSID_1_INPROC, "").as_deref() == Some("")
 }
 
 pub fn set_classic_context_menu(enable: bool, backup: &mut BackupStore) -> Result<String, String> {
     if enable {
-        backup.record_if_absent("classic_context_menu", TweakBackup::default());
+        let mut bk = TweakBackup::default();
+        for path in [CLASSIC_CLSID_1_INPROC, CLASSIC_CLSID_2_INPROC] {
+            bk.registry.push(RegBackupEntry {
+                hive: Hive::Hkcu,
+                path: path.into(),
+                name: String::new(),
+                original: snapshot_string(Hive::Hkcu, path, ""),
+            });
+        }
+        backup.record_if_absent("classic_context_menu", bk)?;
         write_string(Hive::Hkcu, CLASSIC_CLSID_1_INPROC, "", "")?;
         write_string(Hive::Hkcu, CLASSIC_CLSID_2_INPROC, "", "")?;
         Ok(String::new())
     } else {
-        delete_reg_tree(Hive::Hkcu, CLASSIC_CLSID_1)?;
-        delete_reg_tree(Hive::Hkcu, CLASSIC_CLSID_2)?;
+        for path in [CLASSIC_CLSID_1_INPROC, CLASSIC_CLSID_2_INPROC] {
+            if read_string(Hive::Hkcu, path, "").as_deref() == Some("") {
+                delete_reg_value(Hive::Hkcu, path, "")?;
+            }
+        }
         Ok(String::new())
     }
 }
 
-pub fn detect_disable_ads_suggestions() -> bool {
-    let sync_off = read_dword(Hive::Hkcu, EXPLORER_ADV, "ShowSyncProviderNotifications") == Some(0);
-    let silent_off =
-        read_dword(Hive::Hkcu, CONTENT_DELIVERY, "SilentInstalledAppsEnabled") == Some(0);
-    sync_off && silent_off
+pub fn ads_suggestions_status() -> super::TweakStatus {
+    let disabled = CONTENT_DELIVERY_KEYS.iter()
+        .filter(|name| read_dword(Hive::Hkcu, CONTENT_DELIVERY, name) == Some(0))
+        .count()
+        + usize::from(read_dword(Hive::Hkcu, EXPLORER_ADV, "ShowSyncProviderNotifications") == Some(0));
+    if disabled == CONTENT_DELIVERY_KEYS.len() + 1 {
+        super::TweakStatus::On
+    } else if disabled == 0 {
+        super::TweakStatus::Off
+    } else {
+        super::TweakStatus::Partial
+    }
 }
 
 pub fn set_disable_ads_suggestions(
@@ -169,7 +186,7 @@ pub fn set_disable_ads_suggestions(
             name: "ShowSyncProviderNotifications".to_string(),
             original: snapshot_dword(Hive::Hkcu, EXPLORER_ADV, "ShowSyncProviderNotifications"),
         });
-        backup.record_if_absent("disable_ads_and_suggestions", bk);
+        backup.record_if_absent("disable_ads_and_suggestions", bk)?;
 
         for &name in CONTENT_DELIVERY_KEYS {
             write_dword(Hive::Hkcu, CONTENT_DELIVERY, name, 0)?;
@@ -190,206 +207,109 @@ pub fn detect_disable_edge_background() -> bool {
         && read_dword(Hive::Hklm, POLICY_EDGE, "BackgroundModeEnabled") == Some(0)
 }
 
-pub fn detect_remove_onedrive() -> bool {
-    read_dword(Hive::Hklm, POLICY_ONEDRIVE, "DisableFileSyncNGSC") == Some(1)
+#[derive(Debug, Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct OneDriveInstall {
+    user: bool,
+    machine: bool,
 }
 
-pub fn spawn_onedrive_reinstall() {
-    let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
-    let setup_wow64 = PathBuf::from(&sys_root).join("SysWOW64\\OneDriveSetup.exe");
-    let setup_sys32 = PathBuf::from(&sys_root).join("System32\\OneDriveSetup.exe");
-
-    if setup_wow64.exists() {
-        if let Some(p) = setup_wow64.to_str() {
-            let _ = spawn_detached(p, &[]);
-        }
-    } else if setup_sys32.exists() {
-        if let Some(p) = setup_sys32.to_str() {
-            let _ = spawn_detached(p, &[]);
-        }
+fn onedrive_install() -> OneDriveInstall {
+    OneDriveInstall {
+        user: std::env::var_os("LOCALAPPDATA").is_some_and(|path| {
+            PathBuf::from(path).join(r"Microsoft\OneDrive\OneDrive.exe").is_file()
+        }),
+        machine: ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"].into_iter().any(|name| {
+            std::env::var_os(name).is_some_and(|path| {
+                PathBuf::from(path).join(r"Microsoft OneDrive\OneDrive.exe").is_file()
+            })
+        }),
     }
+}
+
+pub fn onedrive_status() -> super::TweakStatus {
+    use super::TweakStatus;
+    let removed = read_dword(Hive::Hklm, POLICY_ONEDRIVE, "DisableFileSyncNGSC") == Some(1);
+    let installed = onedrive_install();
+    match (removed, installed.machine || installed.user) {
+        (true, false) => TweakStatus::On,
+        (true, true) => TweakStatus::Partial,
+        (false, _) => TweakStatus::Off,
+    }
+}
+
+fn run_onedrive_setup(args: &[&str]) -> Result<(), String> {
+    let root = std::env::var_os("SystemRoot").ok_or("Windows directory could not be determined")?;
+    let path = ["SysWOW64", "System32"].iter()
+        .map(|dir| PathBuf::from(&root).join(dir).join("OneDriveSetup.exe"))
+        .find(|path| path.is_file())
+        .ok_or("Windows did not include OneDriveSetup.exe on this PC")?;
+    crate::system::http::verify_installer(&path)?;
+    let exe = path.to_str().ok_or("Invalid path to OneDriveSetup.exe")?;
+    let (code, output) = crate::system::exec::run_with_timeout(
+        exe, args, true, std::time::Duration::from_secs(120),
+    )?;
+    if matches!(code, 0 | 3010) {
+        Ok(())
+    } else {
+        Err(format!("OneDriveSetup ({code}): {output}"))
+    }
+}
+
+pub fn restore_onedrive_install(original: OneDriveInstall) -> Result<(), String> {
+    let current = onedrive_install();
+    if original.machine && !current.machine {
+        run_onedrive_setup(&["/silent", "/allusers"])?;
+    } else if original.user && !current.user && !current.machine {
+        run_onedrive_setup(&["/silent"])?;
+    }
+    let after = onedrive_install();
+    if (original.machine && !after.machine) || (original.user && !after.user && !after.machine) {
+        return Err("OneDrive reinstallation could not be verified".into());
+    }
+    Ok(())
 }
 
 pub fn set_remove_onedrive(enable: bool, backup: &mut BackupStore) -> Result<String, String> {
-    let sys_drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
-    let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| format!("{}\\Windows", sys_drive));
-    let prog_files =
-        std::env::var("ProgramFiles").unwrap_or_else(|_| format!("{}\\Program Files", sys_drive));
-    let prog_files_x86 = std::env::var("ProgramFiles(x86)")
-        .unwrap_or_else(|_| format!("{}\\Program Files (x86)", sys_drive));
-    let prog_data =
-        std::env::var("ProgramData").unwrap_or_else(|_| format!("{}\\ProgramData", sys_drive));
-
+    let settings = [
+        (Hive::Hklm, POLICY_ONEDRIVE, "DisableFileSyncNGSC", 1),
+        (Hive::Hklm, POLICY_ONEDRIVE, "DisableFileSync", 1),
+        (Hive::Hkcu, ONEDRIVE_CLSID, "System.IsPinnedToNameSpaceTree", 0),
+        (Hive::Hkcu, ONEDRIVE_CLSID_WOW, "System.IsPinnedToNameSpaceTree", 0),
+    ];
     if enable {
-        let mut bk = TweakBackup::default();
-        bk.registry.push(RegBackupEntry {
-            hive: Hive::Hklm,
-            path: POLICY_ONEDRIVE.to_string(),
-            name: "DisableFileSyncNGSC".to_string(),
-            original: snapshot_dword(Hive::Hklm, POLICY_ONEDRIVE, "DisableFileSyncNGSC"),
-        });
-        bk.registry.push(RegBackupEntry {
-            hive: Hive::Hklm,
-            path: POLICY_ONEDRIVE.to_string(),
-            name: "DisableFileSync".to_string(),
-            original: snapshot_dword(Hive::Hklm, POLICY_ONEDRIVE, "DisableFileSync"),
-        });
-        bk.registry.push(RegBackupEntry {
-            hive: Hive::Hkcu,
-            path: ONEDRIVE_CLSID.to_string(),
-            name: "System.IsPinnedToNameSpaceTree".to_string(),
-            original: snapshot_dword(Hive::Hkcu, ONEDRIVE_CLSID, "System.IsPinnedToNameSpaceTree"),
-        });
-        bk.registry.push(RegBackupEntry {
-            hive: Hive::Hkcu,
-            path: ONEDRIVE_CLSID_WOW.to_string(),
-            name: "System.IsPinnedToNameSpaceTree".to_string(),
-            original: snapshot_dword(
-                Hive::Hkcu,
-                ONEDRIVE_CLSID_WOW,
-                "System.IsPinnedToNameSpaceTree",
-            ),
-        });
-        bk.registry.push(RegBackupEntry {
-            hive: Hive::Hkcu,
-            path: USER_RUN_KEY.to_string(),
-            name: "OneDrive".to_string(),
-            original: snapshot_string(Hive::Hkcu, USER_RUN_KEY, "OneDrive"),
-        });
-        bk.registry.push(RegBackupEntry {
-            hive: Hive::Hklm,
-            path: MACHINE_RUN_KEY.to_string(),
-            name: "OneDrive".to_string(),
-            original: snapshot_string(Hive::Hklm, MACHINE_RUN_KEY, "OneDrive"),
-        });
-        backup.record_if_absent("remove_onedrive", bk);
-
-        for proc_name in [
-            "OneDrive.exe",
-            "OneDriveStandaloneUpdater.exe",
-            "FileCoAuth.exe",
-            "OneDrive.Sync.Service.exe",
-            "OneDriveLauncher.exe",
-        ] {
-            let _ = run_hidden("taskkill.exe", &["/f", "/im", proc_name]);
+        let installed = onedrive_install();
+        let registry = settings.iter().map(|&(hive, path, name, _)| RegBackupEntry {
+            hive,
+            path: path.into(),
+            name: name.into(),
+            original: snapshot_dword(hive, path, name),
+        }).collect();
+        backup.record_if_absent("remove_onedrive", TweakBackup {
+            registry,
+            onedrive_install: Some(installed),
+            ..TweakBackup::default()
+        })?;
+        if installed.user {
+            run_onedrive_setup(&["/uninstall"])?;
         }
-
-        let mut setup_candidates = vec![
-            PathBuf::from(&sys_root).join("SysWOW64\\OneDriveSetup.exe"),
-            PathBuf::from(&sys_root).join("System32\\OneDriveSetup.exe"),
-            PathBuf::from(&prog_files).join("Microsoft OneDrive\\OneDriveSetup.exe"),
-            PathBuf::from(&prog_files_x86).join("Microsoft OneDrive\\OneDriveSetup.exe"),
-        ];
-        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
-            setup_candidates.push(PathBuf::from(&local_app).join("Microsoft\\OneDrive\\OneDriveSetup.exe"));
+        if installed.machine {
+            run_onedrive_setup(&["/uninstall", "/allusers"])?;
         }
-
-        for sp in &setup_candidates {
-            if sp.exists() {
-                if let Some(p) = sp.to_str() {
-                    let _ = run_hidden(p, &["/uninstall"]);
-                    let _ = run_hidden(p, &["/uninstall", "/allusers"]);
-                    break;
-                }
-            }
+        let after = onedrive_install();
+        if after.user || after.machine {
+            return Err("OneDrive removal could not be verified".into());
         }
-
-        let _ = run_powershell(
-            "Get-AppxPackage -AllUsers *OneDriveSync* | Remove-AppxPackage -AllUsers -ErrorAction SilentlyContinue; Get-ScheduledTask | Where-Object { $_.TaskName -like '*OneDrive*' } | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue",
-        );
-
-        let mut leftover_dirs = vec![
-            PathBuf::from(&prog_data).join("Microsoft OneDrive"),
-            PathBuf::from(format!("{}\\OneDriveTemp", sys_drive)),
-            PathBuf::from(&prog_files).join("Microsoft OneDrive"),
-            PathBuf::from(&prog_files_x86).join("Microsoft OneDrive"),
-            PathBuf::from(format!(
-                "{}\\Users\\Default\\AppData\\Local\\Microsoft\\OneDrive",
-                sys_drive
-            )),
-        ];
-        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
-            leftover_dirs.push(PathBuf::from(local_app).join("Microsoft\\OneDrive"));
+        for (hive, path, name, value) in settings {
+            write_dword(hive, path, name, value)?;
         }
-        for dir in leftover_dirs {
-            if dir.exists() {
-                let _ = std::fs::remove_dir_all(&dir);
-            }
-        }
-
-        let mut shortcut_files = vec![PathBuf::from(format!(
-            "{}\\Users\\Default\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\OneDrive.lnk",
-            sys_drive
-        ))];
-        if let Ok(app_data) = std::env::var("APPDATA") {
-            shortcut_files.push(
-                PathBuf::from(app_data)
-                    .join("Microsoft\\Windows\\Start Menu\\Programs\\OneDrive.lnk"),
-            );
-        }
-        for lnk in shortcut_files {
-            if lnk.exists() {
-                let _ = std::fs::remove_file(&lnk);
-            }
-        }
-
-        let ntuser_path = format!("{}\\Users\\Default\\NTUSER.DAT", sys_drive);
-        if let Ok(load_out) = run_hidden(
-            "reg.exe",
-            &["load", "HKU\\OverloadDefaultTemp", &ntuser_path],
-        ) {
-            if load_out.success {
-                let _ = run_hidden(
-                    "reg.exe",
-                    &[
-                        "delete",
-                        "HKU\\OverloadDefaultTemp\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-                        "/v",
-                        "OneDriveSetup",
-                        "/f",
-                    ],
-                );
-                let _ = run_hidden(
-                    "reg.exe",
-                    &[
-                        "delete",
-                        "HKU\\OverloadDefaultTemp\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-                        "/v",
-                        "OneDrive",
-                        "/f",
-                    ],
-                );
-                let _ = run_hidden("reg.exe", &["unload", "HKU\\OverloadDefaultTemp"]);
-            }
-        }
-
-        write_dword(Hive::Hklm, POLICY_ONEDRIVE, "DisableFileSyncNGSC", 1)?;
-        write_dword(Hive::Hklm, POLICY_ONEDRIVE, "DisableFileSync", 1)?;
-        write_dword(Hive::Hkcu, ONEDRIVE_CLSID, "System.IsPinnedToNameSpaceTree", 0)?;
-        write_dword(
-            Hive::Hkcu,
-            ONEDRIVE_CLSID_WOW,
-            "System.IsPinnedToNameSpaceTree",
-            0,
-        )?;
-        let _ = delete_reg_value(Hive::Hkcu, USER_RUN_KEY, "OneDrive");
-        let _ = delete_reg_value(Hive::Hklm, MACHINE_RUN_KEY, "OneDrive");
-        let _ = delete_reg_tree(Hive::Hkcu, "Software\\Microsoft\\OneDrive");
-
-        Ok(String::new())
     } else {
-        delete_reg_value(Hive::Hklm, POLICY_ONEDRIVE, "DisableFileSyncNGSC")?;
-        delete_reg_value(Hive::Hklm, POLICY_ONEDRIVE, "DisableFileSync")?;
-        write_dword(Hive::Hkcu, ONEDRIVE_CLSID, "System.IsPinnedToNameSpaceTree", 1)?;
-        write_dword(
-            Hive::Hkcu,
-            ONEDRIVE_CLSID_WOW,
-            "System.IsPinnedToNameSpaceTree",
-            1,
-        )?;
-        spawn_onedrive_reinstall();
-        Ok(String::new())
+        for (hive, path, name, value) in settings {
+            if read_dword(hive, path, name) == Some(value) {
+                delete_reg_value(hive, path, name)?;
+            }
+        }
     }
+    Ok(String::new())
 }
 
 pub fn set_disable_edge_background(
@@ -406,7 +326,7 @@ pub fn set_disable_edge_background(
                 original: snapshot_dword(Hive::Hklm, POLICY_EDGE, name),
             });
         }
-        backup.record_if_absent("disable_edge_background", bk);
+        backup.record_if_absent("disable_edge_background", bk)?;
         write_dword(Hive::Hklm, POLICY_EDGE, "StartupBoostEnabled", 0)?;
         write_dword(Hive::Hklm, POLICY_EDGE, "BackgroundModeEnabled", 0)?;
         Ok(String::new())
@@ -417,49 +337,826 @@ pub fn set_disable_edge_background(
     }
 }
 
-pub fn installed_bloatware_names() -> Vec<String> {
-    let list_ps = CURATED_BLOATWARE
-        .iter()
-        .map(|s| format!("'{}'", s))
-        .collect::<Vec<_>>()
-        .join(",");
-    let script = format!(
-        "$ErrorActionPreference = 'SilentlyContinue'; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; $names=@({}); [void][Windows.Management.Deployment.PackageManager, Windows.Management.Deployment, ContentType = WindowsRuntime]; $pm = New-Object Windows.Management.Deployment.PackageManager; Get-AppxPackage -AllUsers | Where-Object {{ $names -contains $_.Name }} | Sort-Object Name -Unique | ForEach-Object {{ $d = $null; try {{ $p = $pm.FindPackagesForUser('', $_.PackageFamilyName) | Select-Object -First 1; if (-not $p) {{ $p = $pm.FindPackages($_.PackageFamilyName) | Select-Object -First 1 }}; if ($p) {{ $d = $p.DisplayName }} }} catch {{}}; if ([string]::IsNullOrWhiteSpace($d) -or $d -like 'ms-resource:*') {{ $d = $_.Name }}; $d }}",
-        list_ps
-    );
-    let mut names: Vec<String> = run_powershell(&script)
-        .map(|o| {
-            o.stdout
-                .lines()
-                .map(|l| l.trim_start_matches('\u{feff}').trim().to_string())
-                .filter(|l| !l.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
-    names.sort_by_key(|n| n.to_lowercase());
-    names.dedup();
-    names
+const APPX_JSON_MARKER: &str = "OVERLOAD_JSON:";
+
+const PROTECTED_APPX_EXACT: &[&str] = &[
+    "Microsoft.WindowsStore",
+    "Microsoft.StorePurchaseApp",
+    "Microsoft.DesktopAppInstaller",
+    "Microsoft.SecHealthUI",
+    "Microsoft.AAD.BrokerPlugin",
+    "Microsoft.AccountsControl",
+    "Microsoft.BioEnrollment",
+    "Microsoft.CredDialogHost",
+    "Microsoft.ECApp",
+    "Microsoft.LockApp",
+    "Microsoft.Win32WebViewHost",
+    "Microsoft.Windows.CloudExperienceHost",
+    "Microsoft.Windows.Search",
+    "Microsoft.Windows.ShellExperienceHost",
+    "Microsoft.Windows.StartMenuExperienceHost",
+    "MicrosoftWindows.UndockedDevKit",
+    "Microsoft.Services.Store.Engagement",
+    "Windows.CBSPreview",
+    "windows.immersivecontrolpanel",
+    "Windows.PrintDialog",
+];
+
+const PROTECTED_APPX_PREFIXES: &[&str] = &[
+    "Microsoft.VCLibs.",
+    "Microsoft.NET.Native.",
+    "Microsoft.UI.Xaml.",
+    "Microsoft.WindowsAppRuntime.",
+    "MicrosoftCorporationII.WinAppRuntime.",
+    "Microsoft.DirectXRuntime",
+    "MicrosoftWindows.Client.",
+    "Microsoft.LanguageExperiencePack",
+    "Microsoft.WidgetsPlatformRuntime",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum AppxScope {
+    CurrentUser,
+    AllUsers,
 }
 
-pub fn remove_bloatware_appx() -> Result<String, String> {
-    let list_ps = CURATED_BLOATWARE
-        .iter()
-        .map(|s| format!("'{}'", s))
-        .collect::<Vec<_>>()
-        .join(",");
-    let script = format!(
-        "$names=@({}); $removed=0; foreach($n in $names){{ $pkgs=Get-AppxPackage -AllUsers -Name $n -ErrorAction SilentlyContinue; foreach($p in $pkgs){{ Remove-AppxPackage -Package $p.PackageFullName -AllUsers -ErrorAction SilentlyContinue; $removed++ }}; Get-AppxProvisionedPackage -Online | Where-Object {{ $_.DisplayName -eq $n }} | Remove-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Out-Null }}; Write-Output $removed",
-        list_ps
-    );
-    let out = run_powershell(&script)?;
-    if out.success {
-        let count = out.stdout.trim().parse::<usize>().unwrap_or(0);
-        Ok(format!("{}", count))
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AppxPackageState {
+    pub package_id: String,
+    pub display_name: String,
+    pub installed: bool,
+    pub provisioned: bool,
+    pub installed_full_names: Vec<String>,
+    pub provisioned_package_names: Vec<String>,
+    pub non_removable: bool,
+    pub is_framework: bool,
+    pub protected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AppxInventory {
+    pub scope: AppxScope,
+    pub provisioned_checked: bool,
+    pub provisioned_error: Option<String>,
+    pub packages: Vec<AppxPackageState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AppxRemovalRequest {
+    pub package_ids: Vec<String>,
+    pub scope: AppxScope,
+    pub deprovision: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum AppxPackageStatus {
+    Removed,
+    PartiallyRemoved,
+    NotInstalled,
+    Protected,
+    InvalidId,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AppxPackageOutcome {
+    pub package_id: String,
+    pub display_name: String,
+    pub status: AppxPackageStatus,
+    pub installed_before: bool,
+    pub installed_after: bool,
+    pub provisioned_before: bool,
+    pub provisioned_after: bool,
+    pub removed_instances: usize,
+    pub deprovisioned_instances: usize,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AppxRemovalReport {
+    pub scope: AppxScope,
+    pub deprovision_requested: bool,
+    pub deprovision_available: bool,
+    pub deprovision_error: Option<String>,
+    pub outcomes: Vec<AppxPackageOutcome>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawAppxInventoryItem {
+    id: String,
+    #[serde(default)]
+    dn: String,
+    #[serde(default, deserialize_with = "deserialize_string_vec")]
+    fn_list: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_string_vec")]
+    pn_list: Vec<String>,
+    #[serde(default)]
+    nr: bool,
+    #[serde(default)]
+    fw: bool,
+    #[serde(default)]
+    sys: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct RawAppxInventory {
+    ok: bool,
+    #[serde(default)]
+    err: Option<String>,
+    #[serde(default)]
+    pc: bool,
+    #[serde(default)]
+    pe: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_inventory_items")]
+    items: Vec<RawAppxInventoryItem>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawAppxRemovalItem {
+    id: String,
+    #[serde(default, deserialize_with = "deserialize_string_vec")]
+    errs: Vec<String>,
+}
+
+fn deserialize_string_vec<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        Many(Vec<String>),
+        One(String),
+    }
+    match <Option<OneOrMany> as serde::Deserialize>::deserialize(deserializer)? {
+        Some(OneOrMany::Many(v)) => Ok(v),
+        Some(OneOrMany::One(s)) => Ok(if s.is_empty() { Vec::new() } else { vec![s] }),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn deserialize_inventory_items<'de, D>(
+    deserializer: D,
+) -> Result<Vec<RawAppxInventoryItem>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        Many(Vec<RawAppxInventoryItem>),
+        One(RawAppxInventoryItem),
+    }
+    match <Option<OneOrMany> as serde::Deserialize>::deserialize(deserializer)? {
+        Some(OneOrMany::Many(v)) => Ok(v),
+        Some(OneOrMany::One(item)) => Ok(vec![item]),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn parse_removal_items(json: &str) -> Result<Vec<RawAppxRemovalItem>, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        Many(Vec<RawAppxRemovalItem>),
+        One(RawAppxRemovalItem),
+    }
+    match serde_json::from_str::<Option<OneOrMany>>(json) {
+        Ok(Some(OneOrMany::Many(v))) => Ok(v),
+        Ok(Some(OneOrMany::One(item))) => Ok(vec![item]),
+        Ok(None) => Ok(Vec::new()),
+        Err(e) => Err(format!("Appx removal response parse error: {}", e)),
+    }
+}
+
+fn ps_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+fn ps_string_array(values: &[String]) -> String {
+    if values.is_empty() {
+        "@()".to_string()
     } else {
-        Err(if out.stderr.is_empty() {
-            "Appx removal failed".to_string()
+        let joined = values
+            .iter()
+            .map(|v| ps_single_quote(v))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!("@({})", joined)
+    }
+}
+
+fn extract_marked_json(stdout: &str) -> Option<&str> {
+    stdout.lines().rev().find_map(|line| {
+        line.trim_start_matches('\u{feff}')
+            .trim()
+            .strip_prefix(APPX_JSON_MARKER)
+    })
+}
+
+pub fn is_valid_appx_package_id(package_id: &str) -> bool {
+    let trimmed = package_id.trim();
+    if trimmed.len() < 3 || trimmed.len() > 128 {
+        return false;
+    }
+    if trimmed.starts_with('.') || trimmed.ends_with('.') || trimmed.contains("..") {
+        return false;
+    }
+    trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
+fn is_valid_appx_full_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.len() < 3 || trimmed.len() > 255 {
+        return false;
+    }
+    trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'~'))
+}
+
+pub fn is_protected_appx_package(package_id: &str) -> bool {
+    let trimmed = package_id.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    PROTECTED_APPX_EXACT
+        .iter()
+        .any(|p| p.eq_ignore_ascii_case(trimmed))
+        || PROTECTED_APPX_PREFIXES
+            .iter()
+            .any(|prefix| lower.starts_with(&prefix.to_ascii_lowercase()))
+}
+
+pub fn inspect_appx_packages(
+    package_ids: &[&str],
+    scope: AppxScope,
+    include_provisioned: bool,
+) -> Result<AppxInventory, String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut ordered_ids: Vec<String> = Vec::new();
+    let mut valid_ids: Vec<String> = Vec::new();
+    for raw in package_ids {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = trimmed.to_ascii_lowercase();
+        if seen.insert(key) {
+            ordered_ids.push(trimmed.to_string());
+            if is_valid_appx_package_id(trimmed) {
+                valid_ids.push(trimmed.to_string());
+            }
+        }
+    }
+
+    if valid_ids.is_empty() {
+        let packages = ordered_ids
+            .into_iter()
+            .map(|id| {
+                let protected = is_protected_appx_package(&id);
+                AppxPackageState {
+                    display_name: id.clone(),
+                    package_id: id,
+                    installed: false,
+                    provisioned: false,
+                    installed_full_names: Vec::new(),
+                    provisioned_package_names: Vec::new(),
+                    non_removable: false,
+                    is_framework: false,
+                    protected,
+                }
+            })
+            .collect();
+        return Ok(AppxInventory {
+            scope,
+            provisioned_checked: include_provisioned,
+            provisioned_error: None,
+            packages,
+        });
+    }
+
+    let targets_ps = ps_string_array(&valid_ids);
+    let get_pkg_cmd = match scope {
+        AppxScope::AllUsers => "Get-AppxPackage -AllUsers -PackageTypeFilter Main,Framework,Bundle -ErrorAction Stop",
+        AppxScope::CurrentUser => "Get-AppxPackage -PackageTypeFilter Main,Framework,Bundle -ErrorAction Stop",
+    };
+    let include_prov_ps = if include_provisioned { "$true" } else { "$false" };
+
+    let script = format!(
+        r#"$ProgressPreference = 'SilentlyContinue'
+$WarningPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+$targets = {}
+$targetSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($target in $targets) {{ [void]$targetSet.Add($target) }}
+$installedMap = @{{}}
+$provMap = @{{}}
+$provChecked = $false
+$provErr = $null
+try {{
+    $pkgs = {}
+    $pm = $null
+    try {{
+        [void][Windows.Management.Deployment.PackageManager, Windows.Management.Deployment, ContentType = WindowsRuntime]
+        $pm = New-Object Windows.Management.Deployment.PackageManager
+    }} catch {{}}
+    foreach ($p in $pkgs) {{
+        $name = [string]$p.Name
+        if (-not $targetSet.Contains($name)) {{ continue }}
+        if (-not $installedMap.ContainsKey($name)) {{
+            $displayName = $null
+            if ($pm) {{
+                try {{
+                    $package = $pm.FindPackagesForUser('', $p.PackageFamilyName) | Select-Object -First 1
+                    if (-not $package) {{ $package = $pm.FindPackages($p.PackageFamilyName) | Select-Object -First 1 }}
+                    if ($package) {{ $displayName = [string]$package.DisplayName }}
+                }} catch {{}}
+            }}
+            if ([string]::IsNullOrWhiteSpace($displayName) -or $displayName -like 'ms-resource:*') {{
+                $displayName = $name
+            }}
+            $installedMap[$name] = @{{ d=$displayName; f=(New-Object System.Collections.ArrayList); nr=$false; fw=$false; sys=$false }}
+        }}
+        $entry = $installedMap[$name]
+        if (-not [string]::IsNullOrWhiteSpace($p.PackageFullName)) {{
+            [void]$entry.f.Add([string]$p.PackageFullName)
+        }}
+        if ($p.NonRemovable) {{ $entry.nr = $true }}
+        if ($p.IsFramework) {{ $entry.fw = $true }}
+        if ([string]$p.SignatureKind -eq 'System') {{ $entry.sys = $true }}
+    }}
+}} catch {{
+    $errorResult = [pscustomobject]@{{ ok=$false; err=[string]$_.Exception.Message }}
+    Write-Output ('{}' + (ConvertTo-Json -InputObject $errorResult -Depth 4 -Compress))
+    exit 0
+}}
+if ({}) {{
+    try {{
+        $provisioned = Get-AppxProvisionedPackage -Online -ErrorAction Stop
+        foreach ($package in $provisioned) {{
+            $name = [string]$package.DisplayName
+            if (-not $targetSet.Contains($name)) {{ continue }}
+            if (-not $provMap.ContainsKey($name)) {{
+                $provMap[$name] = New-Object System.Collections.ArrayList
+            }}
+            if (-not [string]::IsNullOrWhiteSpace($package.PackageName)) {{
+                [void]$provMap[$name].Add([string]$package.PackageName)
+            }}
+        }}
+        $provChecked = $true
+    }} catch {{
+        $provErr = [string]$_.Exception.Message
+    }}
+}}
+$list = New-Object System.Collections.ArrayList
+foreach ($name in $targets) {{
+    $installed = $installedMap[$name]
+    $provisioned = $provMap[$name]
+    [void]$list.Add([pscustomobject]@{{
+        id=$name
+        dn=$(if ($installed) {{ $installed.d }} else {{ $name }})
+        fn_list=@($installed.f | Where-Object {{ $_ }} | Sort-Object -Unique)
+        pn_list=@($provisioned | Where-Object {{ $_ }} | Sort-Object -Unique)
+        nr=[bool]$installed.nr
+        fw=[bool]$installed.fw
+        sys=[bool]$installed.sys
+    }})
+}}
+$result = [pscustomobject]@{{ ok=$true; pc=$provChecked; pe=$provErr; items=@($list) }}
+Write-Output ('{}' + (ConvertTo-Json -InputObject $result -Depth 5 -Compress))"#,
+        targets_ps, get_pkg_cmd, APPX_JSON_MARKER, include_prov_ps, APPX_JSON_MARKER
+    );
+
+    let out = run_powershell(&script)?;
+    let Some(json) = extract_marked_json(&out.stdout) else {
+        return Err(if out.stderr.is_empty() {
+            "Appx inventory query failed".to_string()
         } else {
             out.stderr
+        });
+    };
+
+    let raw: RawAppxInventory = serde_json::from_str(json)
+        .map_err(|e| format!("Appx inventory parse error: {}", e))?;
+    if !raw.ok {
+        return Err(raw
+            .err
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "Appx inventory query failed".to_string()));
+    }
+
+    let mut by_key: std::collections::HashMap<String, RawAppxInventoryItem> =
+        std::collections::HashMap::new();
+    for item in raw.items {
+        by_key.insert(item.id.to_ascii_lowercase(), item);
+    }
+
+    let packages = ordered_ids
+        .into_iter()
+        .map(|id| {
+            let key = id.to_ascii_lowercase();
+            let static_protected = is_protected_appx_package(&id);
+            if let Some(item) = by_key.remove(&key) {
+                let installed_full_names: Vec<String> = item
+                    .fn_list
+                    .into_iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                let provisioned_package_names: Vec<String> = item
+                    .pn_list
+                    .into_iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                let display_name = if item.dn.trim().is_empty() {
+                    id.clone()
+                } else {
+                    item.dn.trim().to_string()
+                };
+                let installed = !installed_full_names.is_empty();
+                let provisioned = !provisioned_package_names.is_empty();
+                let protected = static_protected || item.nr || item.fw || item.sys;
+                AppxPackageState {
+                    package_id: id,
+                    display_name,
+                    installed,
+                    provisioned,
+                    installed_full_names,
+                    provisioned_package_names,
+                    non_removable: item.nr,
+                    is_framework: item.fw,
+                    protected,
+                }
+            } else {
+                AppxPackageState {
+                    display_name: id.clone(),
+                    package_id: id,
+                    installed: false,
+                    provisioned: false,
+                    installed_full_names: Vec::new(),
+                    provisioned_package_names: Vec::new(),
+                    non_removable: false,
+                    is_framework: false,
+                    protected: static_protected,
+                }
+            }
         })
+        .collect();
+
+    Ok(AppxInventory {
+        scope,
+        provisioned_checked: raw.pc,
+        provisioned_error: raw.pe.filter(|s| !s.trim().is_empty()),
+        packages,
+    })
+}
+
+pub fn remove_appx_packages(request: &AppxRemovalRequest) -> Result<AppxRemovalReport, String> {
+    if request.package_ids.is_empty() {
+        return Ok(AppxRemovalReport {
+            scope: request.scope,
+            deprovision_requested: request.deprovision,
+            deprovision_available: request.deprovision,
+            deprovision_error: None,
+            outcomes: Vec::new(),
+        });
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let mut ordered: Vec<String> = Vec::new();
+    for raw in &request.package_ids {
+        let trimmed = raw.trim().to_string();
+        let key = trimmed.to_ascii_lowercase();
+        if seen.insert(key) {
+            ordered.push(trimmed);
+        }
+    }
+
+    let valid_ids: Vec<&str> = ordered
+        .iter()
+        .map(String::as_str)
+        .filter(|id| is_valid_appx_package_id(id))
+        .collect();
+
+    if valid_ids.is_empty() {
+        let outcomes = ordered
+            .into_iter()
+            .map(|id| AppxPackageOutcome {
+                display_name: id.clone(),
+                package_id: id,
+                status: AppxPackageStatus::InvalidId,
+                installed_before: false,
+                installed_after: false,
+                provisioned_before: false,
+                provisioned_after: false,
+                removed_instances: 0,
+                deprovisioned_instances: 0,
+                error: Some("Invalid Appx package ID".to_string()),
+            })
+            .collect();
+        return Ok(AppxRemovalReport {
+            scope: request.scope,
+            deprovision_requested: request.deprovision,
+            deprovision_available: request.deprovision,
+            deprovision_error: None,
+            outcomes,
+        });
+    }
+
+    let before_inv = inspect_appx_packages(&valid_ids, request.scope, request.deprovision)?;
+    if request.deprovision && !before_inv.provisioned_checked {
+        return Err(before_inv.provisioned_error.unwrap_or_else(|| "Could not inspect provisioned packages".into()));
+    }
+    let deprovision_available = request.deprovision;
+    let deprovision_error = before_inv.provisioned_error.clone();
+
+    let mut before_map: std::collections::HashMap<String, AppxPackageState> =
+        std::collections::HashMap::new();
+    for pkg in before_inv.packages {
+        before_map.insert(pkg.package_id.to_ascii_lowercase(), pkg);
+    }
+
+    struct RemovalJob {
+        id: String,
+        full_names: Vec<String>,
+        prov_names: Vec<String>,
+    }
+
+    let mut jobs: Vec<RemovalJob> = Vec::new();
+    for id in &ordered {
+        if !is_valid_appx_package_id(id) {
+            continue;
+        }
+        let key = id.to_ascii_lowercase();
+        let Some(state) = before_map.get(&key) else {
+            continue;
+        };
+        if state.protected {
+            continue;
+        }
+        let full_names: Vec<String> = state
+            .installed_full_names
+            .iter()
+            .filter(|n| is_valid_appx_full_name(n))
+            .cloned()
+            .collect();
+        let prov_names: Vec<String> = if deprovision_available {
+            state
+                .provisioned_package_names
+                .iter()
+                .filter(|n| is_valid_appx_full_name(n))
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !full_names.is_empty() || !prov_names.is_empty() {
+            jobs.push(RemovalJob {
+                id: state.package_id.clone(),
+                full_names,
+                prov_names,
+            });
+        }
+    }
+
+    let mut ps_errors: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    let mut after_map: std::collections::HashMap<String, AppxPackageState> =
+        std::collections::HashMap::new();
+
+    if !jobs.is_empty() {
+        let jobs_ps = jobs
+            .iter()
+            .map(|job| {
+                format!(
+                    "@{{id={};fn_list={};pn_list={}}}",
+                    ps_single_quote(&job.id),
+                    ps_string_array(&job.full_names),
+                    ps_string_array(&job.prov_names)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let remove_scope_flag = match request.scope {
+            AppxScope::AllUsers => " -AllUsers",
+            AppxScope::CurrentUser => "",
+        };
+        let script = format!(
+            r#"$ProgressPreference = 'SilentlyContinue'
+$WarningPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+$jobs = @({})
+$results = New-Object System.Collections.ArrayList
+foreach ($job in $jobs) {{
+    $errors = New-Object System.Collections.ArrayList
+    foreach ($package in $job.pn_list) {{
+        try {{
+            Remove-AppxProvisionedPackage -Online -PackageName $package -ErrorAction Stop | Out-Null
+        }} catch {{
+            [void]$errors.Add([string]$_.Exception.Message)
+        }}
+    }}
+    $installed = $job.fn_list | Sort-Object {{ if ($_ -like '*_~_*') {{ 0 }} else {{ 1 }} }}
+    foreach ($package in $installed) {{
+        try {{
+            Remove-AppxPackage -Package $package{} -ErrorAction Stop
+        }} catch {{
+            [void]$errors.Add([string]$_.Exception.Message)
+        }}
+    }}
+    [void]$results.Add([pscustomobject]@{{ id=$job.id; errs=@($errors) }})
+}}
+Write-Output ('{}' + (ConvertTo-Json -InputObject @($results) -Depth 5 -Compress))"#,
+            jobs_ps, remove_scope_flag, APPX_JSON_MARKER
+        );
+
+        let out = run_powershell(&script)?;
+        let Some(json) = extract_marked_json(&out.stdout) else {
+            return Err(if out.stderr.is_empty() {
+                "Appx removal failed".to_string()
+            } else {
+                out.stderr
+            });
+        };
+        for item in parse_removal_items(json)? {
+            let errs: Vec<String> = item
+                .errs
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            ps_errors.insert(item.id.to_ascii_lowercase(), errs);
+        }
+
+        let eligible_ids: Vec<&str> = jobs.iter().map(|j| j.id.as_str()).collect();
+        let after_inv = inspect_appx_packages(&eligible_ids, request.scope, deprovision_available)?;
+        if deprovision_available && !after_inv.provisioned_checked {
+            return Err(after_inv.provisioned_error.unwrap_or_else(|| "Could not verify provisioned packages after removal".into()));
+        }
+        for pkg in after_inv.packages {
+            after_map.insert(pkg.package_id.to_ascii_lowercase(), pkg);
+        }
+    }
+
+    let mut outcomes = Vec::with_capacity(ordered.len());
+    for id in ordered {
+        if !is_valid_appx_package_id(&id) {
+            outcomes.push(AppxPackageOutcome {
+                display_name: id.clone(),
+                package_id: id,
+                status: AppxPackageStatus::InvalidId,
+                installed_before: false,
+                installed_after: false,
+                provisioned_before: false,
+                provisioned_after: false,
+                removed_instances: 0,
+                deprovisioned_instances: 0,
+                error: Some("Invalid Appx package ID".to_string()),
+            });
+            continue;
+        }
+        let key = id.to_ascii_lowercase();
+        let Some(before) = before_map.get(&key) else {
+            outcomes.push(AppxPackageOutcome {
+                display_name: id.clone(),
+                package_id: id,
+                status: AppxPackageStatus::NotInstalled,
+                installed_before: false,
+                installed_after: false,
+                provisioned_before: false,
+                provisioned_after: false,
+                removed_instances: 0,
+                deprovisioned_instances: 0,
+                error: None,
+            });
+            continue;
+        };
+        if before.protected {
+            outcomes.push(AppxPackageOutcome {
+                package_id: before.package_id.clone(),
+                display_name: before.display_name.clone(),
+                status: AppxPackageStatus::Protected,
+                installed_before: before.installed,
+                installed_after: before.installed,
+                provisioned_before: before.provisioned,
+                provisioned_after: before.provisioned,
+                removed_instances: 0,
+                deprovisioned_instances: 0,
+                error: Some("Protected system package".to_string()),
+            });
+            continue;
+        }
+        let need_prov_clear = deprovision_available && before.provisioned;
+        if !before.installed && !need_prov_clear {
+            outcomes.push(AppxPackageOutcome {
+                package_id: before.package_id.clone(),
+                display_name: before.display_name.clone(),
+                status: AppxPackageStatus::NotInstalled,
+                installed_before: false,
+                installed_after: false,
+                provisioned_before: before.provisioned,
+                provisioned_after: before.provisioned,
+                removed_instances: 0,
+                deprovisioned_instances: 0,
+                error: None,
+            });
+            continue;
+        }
+
+        let after = after_map.get(&key);
+        let installed_after = after.map(|a| a.installed).unwrap_or(before.installed);
+        let provisioned_after = after.map(|a| a.provisioned).unwrap_or(before.provisioned);
+
+        let after_fn_set: std::collections::HashSet<String> = after
+            .map(|a| {
+                a.installed_full_names
+                    .iter()
+                    .map(|s| s.to_ascii_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let removed_instances = before
+            .installed_full_names
+            .iter()
+            .filter(|s| !after_fn_set.contains(&s.to_ascii_lowercase()))
+            .count();
+
+        let after_pn_set: std::collections::HashSet<String> = after
+            .map(|a| {
+                a.provisioned_package_names
+                    .iter()
+                    .map(|s| s.to_ascii_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let deprovisioned_instances = if need_prov_clear {
+            before
+                .provisioned_package_names
+                .iter()
+                .filter(|s| !after_pn_set.contains(&s.to_ascii_lowercase()))
+                .count()
+        } else {
+            0
+        };
+
+        let ps_err = ps_errors
+            .get(&key)
+            .filter(|v| !v.is_empty())
+            .map(|v| v.join(" | "));
+
+        let install_cleared = !installed_after;
+        let prov_cleared = !need_prov_clear || !provisioned_after;
+        let (status, error) = if install_cleared && prov_cleared {
+            (AppxPackageStatus::Removed, None)
+        } else if removed_instances > 0 || deprovisioned_instances > 0 {
+            (
+                AppxPackageStatus::PartiallyRemoved,
+                ps_err.or_else(|| Some("Package still present after removal".to_string())),
+            )
+        } else {
+            (
+                AppxPackageStatus::Failed,
+                ps_err.or_else(|| Some("Package still present after removal".to_string())),
+            )
+        };
+
+        outcomes.push(AppxPackageOutcome {
+            package_id: before.package_id.clone(),
+            display_name: before.display_name.clone(),
+            status,
+            installed_before: before.installed,
+            installed_after,
+            provisioned_before: before.provisioned,
+            provisioned_after,
+            removed_instances,
+            deprovisioned_instances,
+            error,
+        });
+    }
+
+    Ok(AppxRemovalReport {
+        scope: request.scope,
+        deprovision_requested: request.deprovision,
+        deprovision_available,
+        deprovision_error,
+        outcomes,
+    })
+}
+
+pub fn inspect_factory_apps() -> Result<AppxInventory, String> {
+    inspect_appx_packages(CURATED_BLOATWARE, AppxScope::AllUsers, true)
+}
+
+pub fn factory_store_page(package_id: &str) -> Option<&'static str> {
+    match package_id {
+        "Microsoft.OutlookForWindows" => Some("https://apps.microsoft.com/detail/9nrx63209r7b"),
+        "Microsoft.Todos" => Some("https://apps.microsoft.com/detail/9nblggh5r558"),
+        "Clipchamp.Clipchamp" => Some("https://apps.microsoft.com/detail/9p1j8s7ccwwt"),
+        _ => None,
     }
 }
