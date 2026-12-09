@@ -47,6 +47,8 @@
 36. ACPI hardware IDs come as `ACPI\VEN_INT&DEV_33A0`. The Catalog only finds the short form `ACPI\INT33A0`, and generic vendors such as PNP must be checked on that short form.
 37. Windows 10 `tar.exe` has no liblzma and cannot unpack the NVIDIA 7z installer. Check `tar --version` for liblzma before offering the NVIDIA direct source.
 38. Every failure shown to the user must carry a typed reason rendered in all 6 languages. Never surface `format!("{:?}", id)`, raw tool output or an empty reason as the error text.
+39. `src/i18n.rs` and `src/ui/views.rs` are CRLF in the working tree. Git Bash `awk`/`sed` drop the CR and rewrite every line. Use `awk -v BINMODE=3`, build replacement text by string concatenation instead of `sub()` with `&`, and compare CR and line counts before copying a generated file over the original.
+40. Every option row passes `info` in `RowSpec`. A new option needs its "what it is / what it does / downsides" text in all 6 languages through `tweak_info`, `action_info`, `component_info` or a dedicated `*_info` function.
 
 ## Design Mistakes (user rejected v1 UI as "horrível e bugado")
 1. Never use real OS transparency (`with_transparent(true)` + `DwmExtendFrameIntoClientArea(-1)` + Mica/Acrylic) with eframe/glow: the window rendered see-through and unblurred. Glass must be painted by the app on an opaque window.

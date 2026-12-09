@@ -10,6 +10,7 @@ use egui::{
 pub const FONT_SEMIBOLD: &str = "semibold";
 pub const FONT_ICONS: &str = "icons";
 pub const LEAD_ICON_SIZE: f32 = 28.0;
+const INFO_ICON_SIZE: f32 = 14.0;
 
 pub mod icon {
     pub const MINIMIZE: &str = "\u{E921}";
@@ -42,6 +43,7 @@ pub mod icon {
     pub const GAME: &str = "\u{E7FC}";
     pub const HEADPHONES: &str = "\u{E7F6}";
     pub const LIGHTNING: &str = "\u{E945}";
+    pub const INFO: &str = "\u{E946}";
 }
 
 pub fn semibold(size: f32) -> FontId {
@@ -450,6 +452,7 @@ pub struct RowSpec<'a> {
     pub title: &'a str,
     pub desc: &'a str,
     pub tags: &'a [(&'a str, Color32)],
+    pub info: &'a [(&'a str, &'a str)],
     pub dim: bool,
     pub controls_w: f32,
 }
@@ -503,11 +506,12 @@ fn row_body<R>(
         .iter()
         .map(|(t, _)| tag_width(&painter, t) + 6.0)
         .sum();
+    let info_w = if spec.info.is_empty() { 0.0 } else { INFO_ICON_SIZE + 6.0 };
     let title_g = painter.layout(
         spec.title.to_owned(),
         FontId::proportional(14.0),
         title_color,
-        (text_w - tags_w - 2.0).max(60.0),
+        (text_w - tags_w - info_w - 2.0).max(60.0),
     );
     let desc_g = if spec.desc.is_empty() {
         None
@@ -562,6 +566,18 @@ fn row_body<R>(
     painter.galley(title_pos, title_g, title_color);
 
     let mut tx = title_pos.x + last_right + 8.0;
+    if !spec.info.is_empty() {
+        let center = pos2(
+            title_pos.x + last_right + 6.0 + INFO_ICON_SIZE * 0.5,
+            title_pos.y + last_cy,
+        );
+        let hit = Rect::from_center_size(center, Vec2::splat(INFO_ICON_SIZE + 6.0));
+        let resp = ui.interact(hit, ui.id().with(("row_info", spec.info[0].1)), Sense::hover());
+        let color = if resp.hovered() { pal.text } else { pal.text_muted };
+        painter.text(center, Align2::CENTER_CENTER, icon::INFO, icon_font(INFO_ICON_SIZE), color);
+        resp.on_hover_ui(|ui| info_tooltip(ui, spec.info, pal));
+        tx += INFO_ICON_SIZE + 6.0;
+    }
     for (text, color) in spec.tags {
         let tw = paint_tag(&painter, pos2(tx, title_pos.y + last_cy), text, *color);
         tx += tw + 6.0;
@@ -586,6 +602,22 @@ fn row_body<R>(
     );
     child.spacing_mut().item_spacing.x = 8.0;
     controls(&mut child)
+}
+
+fn info_tooltip(ui: &mut Ui, sections: &[(&str, &str)], pal: &GlassPalette) {
+    ui.set_max_width(320.0);
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(6, 4))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            for (index, (label, text)) in sections.iter().enumerate() {
+                if index > 0 {
+                    ui.add_space(7.0);
+                }
+                ui.label(egui::RichText::new(*label).font(semibold(12.5)).color(pal.text));
+                ui.label(egui::RichText::new(*text).size(12.5).color(pal.text_secondary));
+            }
+        });
 }
 
 pub fn segmented(

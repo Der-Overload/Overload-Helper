@@ -383,6 +383,7 @@ fn render_debloat_ui(ui: &mut Ui, vc: &mut ViewContext<'_>) {
                 title: s.apps_factory_tab(),
                 desc: s.factory_hint(),
                 tags,
+                info: &s.action_info(ActionId::RemoveBloatwareAppx),
                 dim: false,
                 controls_w: run_w,
             },
@@ -431,6 +432,7 @@ fn render_network(ui: &mut Ui, vc: &mut ViewContext<'_>) {
                 title: s.dns_heading(),
                 desc: &dns_desc,
                 tags: &[],
+                info: &s.dns_info(),
                 dim: false,
                 controls_w: 0.0,
             },
@@ -646,6 +648,7 @@ fn render_app_row(ui: &mut Ui, first: bool, app: &InstalledApp, vc: &mut ViewCon
             title: &app.name,
             desc: &desc,
             tags: &tags,
+            info: &[],
             dim: false,
             controls_w,
         },
@@ -698,6 +701,7 @@ fn render_installed_apps(ui: &mut Ui, vc: &mut ViewContext<'_>) {
                 title,
                 desc,
                 tags: &[],
+                info: &[],
                 dim: false,
                 controls_w: refresh_w,
             },
@@ -733,7 +737,7 @@ fn render_startup_apps(ui: &mut Ui, query: &str, vc: &mut ViewContext<'_>) {
     };
     group(ui, pal, |ui| {
         row(ui, true, RowSpec {
-            title, desc: &desc, tags: &[], dim: false,
+            title, desc: &desc, tags: &[], info: &[], dim: false,
             controls_w: button_width(ui, s.btn_rescan()),
         }, pal, |ui| {
             if button(ui, s.btn_rescan(), ButtonStyle::Secondary, !vc.busy, pal).clicked() {
@@ -766,6 +770,7 @@ fn render_startup_apps(ui: &mut Ui, query: &str, vc: &mut ViewContext<'_>) {
                     title: &item.name,
                     desc: &desc,
                     tags: tag.as_slice(),
+                    info: &[],
                     dim: false,
                     controls_w: 44.0,
                 }, pal, |ui| {
@@ -798,7 +803,8 @@ fn render_factory_apps(ui: &mut Ui, query: &str, vc: &mut ViewContext<'_>) {
     };
     group(ui, pal, |ui| {
         row(ui, true, RowSpec {
-            title: s.apps_factory_tab(), desc: &desc, tags: &[], dim: false,
+            title: s.apps_factory_tab(), desc: &desc, tags: &[],
+            info: &s.action_info(ActionId::RemoveBloatwareAppx), dim: false,
             controls_w: button_width(ui, &label),
         }, pal, |ui| {
             if button(ui, &label, ButtonStyle::Primary, !vc.busy && !selection.is_empty(), pal).clicked() {
@@ -809,12 +815,12 @@ fn render_factory_apps(ui: &mut Ui, query: &str, vc: &mut ViewContext<'_>) {
                 }));
             }
         });
-        for (label, value, action) in [
-            (s.bloat_scope_all(), vc.factory_all_users, UiAction::SetFactoryAllUsers(!vc.factory_all_users)),
-            (s.bloat_scope_future(), vc.factory_deprovision, UiAction::SetFactoryDeprovision(!vc.factory_deprovision)),
+        for (label, info, value, action) in [
+            (s.bloat_scope_all(), s.factory_all_users_info(), vc.factory_all_users, UiAction::SetFactoryAllUsers(!vc.factory_all_users)),
+            (s.bloat_scope_future(), s.factory_new_profiles_info(), vc.factory_deprovision, UiAction::SetFactoryDeprovision(!vc.factory_deprovision)),
         ] {
             row(ui, false, RowSpec {
-                title: label, desc: "", tags: &[], dim: false, controls_w: 44.0,
+                title: label, desc: "", tags: &[], info: &info, dim: false, controls_w: 44.0,
             }, pal, |ui| {
                 if toggle(ui, value, !vc.busy, pal).clicked() {
                     vc.ui_actions.push(action);
@@ -848,6 +854,7 @@ fn render_factory_apps(ui: &mut Ui, query: &str, vc: &mut ViewContext<'_>) {
                         title: &app.display_name,
                         desc: &app.package_id,
                         tags: &tags,
+                        info: &[],
                         dim: false,
                         controls_w: 44.0,
                     }, pal, |ui| {
@@ -884,7 +891,7 @@ fn render_factory_apps(ui: &mut Ui, query: &str, vc: &mut ViewContext<'_>) {
                 let url = factory_store_page(id);
                 let label = s.factory_open_store();
                 row_with_lead(ui, index == 0, RowLead::Glyph(icon::HISTORY), RowSpec {
-                    title: &app.name, desc: id, tags: &[], dim: false,
+                    title: &app.name, desc: id, tags: &[], info: &[], dim: false,
                     controls_w: url.map_or(0.0, |_| button_width(ui, label)),
                 }, pal, |ui| {
                     if let Some(url) = url {
@@ -1041,6 +1048,7 @@ fn render_offer_row(ui: &mut Ui, first: bool, device: &Device, offer: &DriverOff
             title: device.display_name(),
             desc: &desc,
             tags: &tags,
+            info: &[],
             dim: false,
             controls_w,
         },
@@ -1109,6 +1117,7 @@ fn render_component_row(ui: &mut Ui, first: bool, status: &ComponentStatus, vc: 
             title: s.component_name(status.id),
             desc: &desc,
             tags: &tags,
+            info: &s.component_info(status.id),
             dim: false,
             controls_w,
         },
@@ -1139,6 +1148,7 @@ fn render_drivers(ui: &mut Ui, vc: &mut ViewContext<'_>) {
                     title: s.drivers_wu_blocked_title(),
                     desc: s.drivers_wu_blocked_desc(),
                     tags: &tags,
+                    info: &[],
                     dim: false,
                     controls_w: unblock_w,
                 },
@@ -1208,6 +1218,7 @@ fn render_drivers(ui: &mut Ui, vc: &mut ViewContext<'_>) {
                 title: &summary_title,
                 desc: &summary_desc,
                 tags: &[],
+                info: &s.driver_update_info(),
                 dim: false,
                 controls_w: summary_w,
             },
@@ -1265,6 +1276,7 @@ fn render_drivers(ui: &mut Ui, vc: &mut ViewContext<'_>) {
                         title: device.display_name(),
                         desc,
                         tags: &tags,
+                        info: &[],
                         dim: false,
                         controls_w: 0.0,
                     },
@@ -1305,6 +1317,7 @@ fn render_drivers(ui: &mut Ui, vc: &mut ViewContext<'_>) {
                         title: &entry.name,
                         desc: &desc,
                         tags: &[],
+                        info: &[],
                         dim: !present,
                         controls_w,
                     },
@@ -1339,6 +1352,7 @@ fn render_drivers(ui: &mut Ui, vc: &mut ViewContext<'_>) {
                     title: s.drivers_current_heading(),
                     desc: "",
                     tags: &tags,
+                    info: &[],
                     dim: false,
                     controls_w: toggle_w,
                 },
@@ -1363,6 +1377,7 @@ fn render_drivers(ui: &mut Ui, vc: &mut ViewContext<'_>) {
                             title: device.display_name(),
                             desc: &desc,
                             tags: &[],
+                            info: &[],
                             dim: false,
                             controls_w: 0.0,
                         },
@@ -1386,6 +1401,7 @@ fn render_drivers(ui: &mut Ui, vc: &mut ViewContext<'_>) {
                         title: s.components_checking(),
                         desc: "",
                         tags: &[],
+                        info: &[],
                         dim: false,
                         controls_w: 0.0,
                     },
@@ -1410,6 +1426,7 @@ fn render_drivers(ui: &mut Ui, vc: &mut ViewContext<'_>) {
                 title: s.backups_title(),
                 desc: s.backups_desc(),
                 tags: &[],
+                info: &[],
                 dim: false,
                 controls_w: open_w,
             },
@@ -1451,6 +1468,7 @@ fn render_settings(ui: &mut Ui, vc: &mut ViewContext<'_>) {
                 title: s.theme_heading(),
                 desc: "",
                 tags: &[],
+                info: &[],
                 dim: false,
                 controls_w: seg_w,
             },
@@ -1468,6 +1486,7 @@ fn render_settings(ui: &mut Ui, vc: &mut ViewContext<'_>) {
                 title: s.language_heading(),
                 desc: "",
                 tags: &[],
+                info: &[],
                 dim: false,
                 controls_w: 190.0,
             },
@@ -1511,6 +1530,7 @@ fn render_settings(ui: &mut Ui, vc: &mut ViewContext<'_>) {
                 title: s.profile_row_title(),
                 desc: s.profile_row_desc(),
                 tags: &[],
+                info: &s.profile_info(),
                 dim: false,
                 controls_w: profile_w,
             },
@@ -1540,6 +1560,7 @@ fn render_settings(ui: &mut Ui, vc: &mut ViewContext<'_>) {
                 title: s.status_backups(),
                 desc: s.backup_row_desc(),
                 tags: &tags,
+                info: &s.backups_info(),
                 dim: false,
                 controls_w: restore_w,
             },
@@ -1609,6 +1630,7 @@ fn render_tweak_row(ui: &mut Ui, first: bool, id: TweakId, vc: &mut ViewContext<
             title: s.tweak_title(id),
             desc: s.tweak_desc(id),
             tags: &tags,
+            info: &s.tweak_info(id),
             dim: !status.available(),
             controls_w,
         },
@@ -1651,6 +1673,7 @@ fn render_action_row(
             title: s.action_title(action),
             desc: s.action_desc(action),
             tags: &[],
+            info: &s.action_info(action),
             dim: false,
             controls_w,
         },
