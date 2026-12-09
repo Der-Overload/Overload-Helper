@@ -863,7 +863,7 @@ fn load_png_icon(path: &Path, px: u32, plate: Option<[u8; 3]>) -> Option<image::
     }
 }
 
-fn fit_icon(mut img: image::RgbaImage, px: u32) -> Option<image::RgbaImage> {
+pub(super) fn fit_icon(mut img: image::RgbaImage, px: u32) -> Option<image::RgbaImage> {
     let (w, h) = img.dimensions();
     if w == 0 || h == 0 {
         return None;

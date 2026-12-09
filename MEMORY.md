@@ -39,6 +39,9 @@
 28. Preview profile deltas before applying them. A false value without a local backup must never reset registry policies or launch a reinstall.
 29. Verify Appx removals by rechecking installed and provisioned packages in the requested scope. Keep results partial when the requested scope cannot be verified.
 30. Keep machine-wide startup backups in a protected system directory. Preserve the registry value type and shortcut file streams, and refuse to overwrite a live startup entry during restoration.
+31. Never map an edition limit to `TweakStatus::Partial`. Partial makes `applied()` false, so the toggle shows off after a successful apply, the toast warns and profiles reapply forever. Keep the status On and show a muted info tag instead.
+32. `rg` is not on the PowerShell PATH here. Use the Grep tool or `grep` in Bash. Each PowerShell call is a new session, so `Add-Type` helpers must be dot-sourced from a script file in every call.
+33. Some game components ship only low resolution icons: VC++ redist 32px 8 bit, OpenAL 32px 4 bit, dxdiag 48px. Embed the official icons as PNG in `assets/component-*.png` so missing components still show the right icon.
 
 ## Design Mistakes (user rejected v1 UI as "horrível e bugado")
 1. Never use real OS transparency (`with_transparent(true)` + `DwmExtendFrameIntoClientArea(-1)` + Mica/Acrylic) with eframe/glow: the window rendered see-through and unblurred. Glass must be painted by the app on an opaque window.

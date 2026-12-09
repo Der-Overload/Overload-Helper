@@ -1097,10 +1097,14 @@ fn render_component_row(ui: &mut Ui, first: bool, status: &ComponentStatus, vc: 
         ComponentId::OpenAl => icon::HEADPHONES,
         ComponentId::PhysX => icon::LIGHTNING,
     };
+    let lead = match vc.drivers.component_icons.get(&status.id) {
+        Some(texture) => RowLead::Texture(texture.id(), texture.size_vec2() / ui.pixels_per_point()),
+        None => RowLead::Glyph(glyph),
+    };
     row_with_lead(
         ui,
         first,
-        RowLead::Glyph(glyph),
+        lead,
         RowSpec {
             title: s.component_name(status.id),
             desc: &desc,
@@ -1596,6 +1600,9 @@ fn render_tweak_row(ui: &mut Ui, first: bool, id: TweakId, vc: &mut ViewContext<
             tags.push((s.tweak_status_label(status), pal.text_muted));
         }
         _ => tags.push((s.tweak_status_label(status), pal.warn)),
+    }
+    if id == TweakId::DisableTelemetry && status == TweakStatus::On && !vc.sys.enterprise_policy_edition() {
+        tags.push((s.tag_edition_limited(), pal.text_muted));
     }
     let controls_w = 40.0 + if has_bk { 40.0 } else { 0.0 };
 

@@ -1858,6 +1858,17 @@ impl Strings {
         }
     }
 
+    pub fn tag_edition_limited(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Limitado nesta edição",
+            Language::En => "Limited in this edition",
+            Language::Es => "Limitado en esta edición",
+            Language::De => "In dieser Edition eingeschränkt",
+            Language::Ru => "Ограничено в этом выпуске",
+            Language::Zh => "此版本受限",
+        }
+    }
+
     pub fn uninstall_title(&self, name: &str) -> String {
         match self.lang {
             Language::PtBr => format!("Desinstalar {}?", name),

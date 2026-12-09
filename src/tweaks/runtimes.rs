@@ -29,6 +29,12 @@ const DIRECTX_FILES: &[&str] = &[
     "XAPOFX1_5.dll",
 ];
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(1200);
+const ICON_VC: &[u8] = include_bytes!("../../assets/component-vc.png");
+const ICON_DIRECTX: &[u8] = include_bytes!("../../assets/component-directx.png");
+const ICON_DOTNET: &[u8] = include_bytes!("../../assets/component-dotnet.png");
+const ICON_XNA: &[u8] = include_bytes!("../../assets/component-xna.png");
+const ICON_OPENAL: &[u8] = include_bytes!("../../assets/component-openal.png");
+const ICON_PHYSX: &[u8] = include_bytes!("../../assets/component-physx.png");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ComponentId {
@@ -39,6 +45,31 @@ pub enum ComponentId {
     Xna,
     OpenAl,
     PhysX,
+}
+
+impl ComponentId {
+    pub const ALL: [ComponentId; 7] = [
+        ComponentId::VcModern,
+        ComponentId::VcLegacy,
+        ComponentId::DirectX,
+        ComponentId::DotNet,
+        ComponentId::Xna,
+        ComponentId::OpenAl,
+        ComponentId::PhysX,
+    ];
+}
+
+pub fn component_icon(id: ComponentId, px: u32) -> Option<image::RgbaImage> {
+    let bytes = match id {
+        ComponentId::VcModern | ComponentId::VcLegacy => ICON_VC,
+        ComponentId::DirectX => ICON_DIRECTX,
+        ComponentId::DotNet => ICON_DOTNET,
+        ComponentId::Xna => ICON_XNA,
+        ComponentId::OpenAl => ICON_OPENAL,
+        ComponentId::PhysX => ICON_PHYSX,
+    };
+    let decoded = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?;
+    super::apps::fit_icon(decoded.into_rgba8(), px)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -739,6 +770,17 @@ mod tests {
     fn live_detect_components() {
         for status in detect_all() {
             println!("{:?}", status);
+        }
+    }
+
+    #[test]
+    fn component_icons_decode_at_every_scale() {
+        for id in ComponentId::ALL {
+            for px in [16, 28, 42, 56, 70] {
+                let image = component_icon(id, px).expect("icon");
+                assert_eq!(image.dimensions(), (px, px));
+                assert!(image.pixels().any(|p| p[3] > 0));
+            }
         }
     }
 

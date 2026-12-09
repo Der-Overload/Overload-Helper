@@ -477,12 +477,10 @@ pub fn read_tweak_status(id: TweakId, sys: &SystemInfo) -> TweakStatus {
         TweakId::DisableDeliveryOptP2p => network::detect_delivery_opt_p2p_disabled(),
         _ => return TweakStatus::Unverified,
     };
-    if !applied {
-        TweakStatus::Off
-    } else if id == TweakId::DisableTelemetry && !sys.enterprise_policy_edition() {
-        TweakStatus::Partial
-    } else {
+    if applied {
         TweakStatus::On
+    } else {
+        TweakStatus::Off
     }
 }
 

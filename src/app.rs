@@ -9,7 +9,7 @@ use crate::tweaks::drivers::{
     self, Device, DriverEvent, DriverOffer, DriverSource, HistoryEntry, InstallJob, TaskKey,
     TaskState,
 };
-use crate::tweaks::runtimes::{ComponentId, ComponentState, ComponentStatus};
+use crate::tweaks::runtimes::{self, ComponentId, ComponentState, ComponentStatus};
 use crate::tweaks::startup::{self, StartupItem};
 use crate::tweaks::{
     apply_tweak, debloat, network, refresh_tweak_state, run_action, scan_all, ActionId, Category,
@@ -121,6 +121,8 @@ pub struct DriverPage {
     pub failed_sources: Vec<(DriverSource, String)>,
     pub components: Vec<ComponentStatus>,
     pub components_loaded: bool,
+    pub component_icons: HashMap<ComponentId, TextureHandle>,
+    component_icon_px: u32,
     pub tasks: HashMap<TaskKey, TaskState>,
     pub history: Vec<HistoryEntry>,
     pub show_current: bool,
@@ -148,6 +150,8 @@ impl DriverPage {
             failed_sources: Vec::new(),
             components: Vec::new(),
             components_loaded: false,
+            component_icons: HashMap::new(),
+            component_icon_px: 0,
             tasks: HashMap::new(),
             history: drivers::load_history(),
             show_current,
@@ -1015,6 +1019,28 @@ impl OverloadApp {
         Arc::new(move || ctx.request_repaint())
     }
 
+    fn ensure_component_icons(&mut self, ctx: &egui::Context) {
+        let px = (LEAD_ICON_SIZE * ctx.pixels_per_point()).round().clamp(16.0, 256.0) as u32;
+        let page = &mut self.drivers;
+        if page.component_icon_px == px {
+            return;
+        }
+        page.component_icon_px = px;
+        page.component_icons = ComponentId::ALL
+            .into_iter()
+            .filter_map(|id| {
+                let image = runtimes::component_icon(id, px)?;
+                let size = [image.width() as usize, image.height() as usize];
+                let texture = ctx.load_texture(
+                    format!("component_icon_{id:?}"),
+                    ColorImage::from_rgba_premultiplied(size, image.as_raw()),
+                    TextureOptions::LINEAR,
+                );
+                Some((id, texture))
+            })
+            .collect();
+    }
+
     fn start_driver_icon_loader(&mut self, ctx: &egui::Context, refresh: bool) {
         let page = &mut self.drivers;
         let px = (LEAD_ICON_SIZE * ctx.pixels_per_point()).round().clamp(16.0, 256.0) as u32;
@@ -1794,6 +1820,9 @@ impl eframe::App for OverloadApp {
                                         pal.danger,
                                     );
                                     ui.add_space(18.0);
+                                }
+                                if self.drivers_visible() {
+                                    self.ensure_component_icons(ctx);
                                 }
                                 let overview_logo = self.logo_texture(ctx, 56.0, is_dark);
                                 let mut vc = ViewContext {
