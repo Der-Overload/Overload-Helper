@@ -1,5 +1,5 @@
 use crate::tweaks::debloat::{AppxPackageStatus, AppxScope};
-use crate::tweaks::drivers::{DriverDate, DriverSource};
+use crate::tweaks::drivers::{DriverDate, DriverSource, Failure, RestoreIssue};
 use crate::tweaks::runtimes::{ComponentId, ComponentState};
 use crate::tweaks::{ActionId, Category, PresetKind, RiskLevel, TweakId, TweakStatus};
 use serde::{Deserialize, Serialize};
@@ -2049,14 +2049,312 @@ impl Strings {
         }
     }
 
-    pub fn drivers_source_failed(&self, sources: &str) -> String {
-        match self.lang {
-            Language::PtBr => format!("Sem resposta de {}", sources),
-            Language::En => format!("No response from {}", sources),
-            Language::Es => format!("Sin respuesta de {}", sources),
-            Language::De => format!("Keine Antwort von {}", sources),
-            Language::Ru => format!("Нет ответа от: {}", sources),
-            Language::Zh => format!("{} 没有响应", sources),
+    pub fn failure(&self, failure: &Failure) -> String {
+        let l = self.lang;
+        let pick = |pt: &str, en: &str, es: &str, de: &str, ru: &str, zh: &str| {
+            match l {
+                Language::PtBr => pt,
+                Language::En => en,
+                Language::Es => es,
+                Language::De => de,
+                Language::Ru => ru,
+                Language::Zh => zh,
+            }
+            .to_string()
+        };
+        match failure {
+            Failure::Offline => pick(
+                "Sem conexão com o servidor",
+                "Could not connect to the server",
+                "No se pudo conectar con el servidor",
+                "Keine Verbindung zum Server",
+                "Не удалось подключиться к серверу",
+                "无法连接到服务器",
+            ),
+            Failure::Timeout => pick(
+                "Demorou demais e foi interrompido",
+                "It took too long and was stopped",
+                "Tardó demasiado y se detuvo",
+                "Hat zu lange gedauert und wurde abgebrochen",
+                "Заняло слишком много времени и было остановлено",
+                "耗时过长，已停止",
+            ),
+            Failure::SecureConnection => pick(
+                "Falha na conexão segura. Confira a data e a hora do PC",
+                "Secure connection failed. Check the PC date and time",
+                "Falló la conexión segura. Revisa la fecha y la hora del PC",
+                "Sichere Verbindung fehlgeschlagen. Datum und Uhrzeit des PCs prüfen",
+                "Ошибка защищённого соединения. Проверьте дату и время на ПК",
+                "安全连接失败，请检查电脑的日期和时间",
+            ),
+            Failure::Server(code) => match l {
+                Language::PtBr => format!("O servidor respondeu com o erro {code}"),
+                Language::En => format!("The server returned error {code}"),
+                Language::Es => format!("El servidor respondió con el error {code}"),
+                Language::De => format!("Der Server meldete Fehler {code}"),
+                Language::Ru => format!("Сервер вернул ошибку {code}"),
+                Language::Zh => format!("服务器返回错误 {code}"),
+            },
+            Failure::DownloadIncomplete => pick(
+                "O download foi interrompido",
+                "The download was interrupted",
+                "La descarga se interrumpió",
+                "Der Download wurde unterbrochen",
+                "Загрузка прервалась",
+                "下载中断",
+            ),
+            Failure::UntrustedSource => pick(
+                "O link de download não é de uma fonte oficial",
+                "The download link is not from an official source",
+                "El enlace de descarga no es de una fuente oficial",
+                "Der Downloadlink stammt nicht von einer offiziellen Quelle",
+                "Ссылка на загрузку не из официального источника",
+                "下载链接不是官方来源",
+            ),
+            Failure::Disk(detail) => {
+                let detail = clean_detail(detail);
+                match l {
+                    Language::PtBr => format!("Não foi possível gravar no disco: {detail}"),
+                    Language::En => format!("Could not write to the disk: {detail}"),
+                    Language::Es => format!("No se pudo escribir en el disco: {detail}"),
+                    Language::De => format!("Schreiben auf den Datenträger fehlgeschlagen: {detail}"),
+                    Language::Ru => format!("Не удалось записать на диск: {detail}"),
+                    Language::Zh => format!("无法写入磁盘：{detail}"),
+                }
+            }
+            Failure::Unchecked(count) => match (l, *count == 1) {
+                (Language::PtBr, true) => "1 dispositivo não foi verificado a tempo".to_string(),
+                (Language::PtBr, false) => format!("{count} dispositivos não foram verificados a tempo"),
+                (Language::En, true) => "1 device was not checked in time".to_string(),
+                (Language::En, false) => format!("{count} devices were not checked in time"),
+                (Language::Es, true) => "1 dispositivo no se revisó a tiempo".to_string(),
+                (Language::Es, false) => format!("{count} dispositivos no se revisaron a tiempo"),
+                (Language::De, true) => "1 Gerät wurde nicht rechtzeitig geprüft".to_string(),
+                (Language::De, false) => format!("{count} Geräte wurden nicht rechtzeitig geprüft"),
+                (Language::Ru, _) => format!("Не проверено вовремя устройств: {count}"),
+                (Language::Zh, _) => format!("{count} 个设备未能及时检查"),
+            },
+            Failure::UnexpectedPage => pick(
+                "O servidor enviou uma resposta inesperada",
+                "The server sent an unexpected response",
+                "El servidor envió una respuesta inesperada",
+                "Der Server hat unerwartet geantwortet",
+                "Сервер вернул неожиданный ответ",
+                "服务器返回了意外的响应",
+            ),
+            Failure::WindowsUpdate(code) if code.is_empty() => pick(
+                "O Windows Update não conseguiu concluir a operação",
+                "Windows Update could not finish the operation",
+                "Windows Update no pudo completar la operación",
+                "Windows Update konnte den Vorgang nicht abschließen",
+                "Центру обновления Windows не удалось завершить операцию",
+                "Windows 更新无法完成此操作",
+            ),
+            Failure::WindowsUpdate(code) => match l {
+                Language::PtBr => format!("O Windows Update retornou o erro {code}"),
+                Language::En => format!("Windows Update returned error {code}"),
+                Language::Es => format!("Windows Update devolvió el error {code}"),
+                Language::De => format!("Windows Update meldete Fehler {code}"),
+                Language::Ru => format!("Центр обновления Windows вернул ошибку {code}"),
+                Language::Zh => format!("Windows 更新返回错误 {code}"),
+            },
+            Failure::WindowsUpdateOff => pick(
+                "O serviço Windows Update está desativado",
+                "The Windows Update service is turned off",
+                "El servicio Windows Update está deshabilitado",
+                "Der Dienst Windows Update ist deaktiviert",
+                "Служба Центра обновления Windows отключена",
+                "Windows 更新服务已禁用",
+            ),
+            Failure::UpdateGone => pick(
+                "O Windows Update não oferece mais essa atualização. Busque de novo",
+                "Windows Update no longer offers this update. Search again",
+                "Windows Update ya no ofrece esta actualización. Busca de nuevo",
+                "Windows Update bietet dieses Update nicht mehr an. Erneut suchen",
+                "Центр обновления Windows больше не предлагает это обновление. Повторите поиск",
+                "Windows 更新不再提供此更新，请重新搜索",
+            ),
+            Failure::DeviceChanged => pick(
+                "O driver do dispositivo mudou desde a busca. Busque de novo",
+                "The device driver changed since the search. Search again",
+                "El controlador del dispositivo cambió desde la búsqueda. Busca de nuevo",
+                "Der Gerätetreiber hat sich seit der Suche geändert. Erneut suchen",
+                "Драйвер устройства изменился после поиска. Повторите поиск",
+                "搜索后设备驱动程序已更改，请重新搜索",
+            ),
+            Failure::DeviceGone => pick(
+                "O dispositivo não está mais conectado",
+                "The device is no longer connected",
+                "El dispositivo ya no está conectado",
+                "Das Gerät ist nicht mehr verbunden",
+                "Устройство больше не подключено",
+                "设备已断开连接",
+            ),
+            Failure::PackageUnavailable => pick(
+                "O arquivo do pacote não está disponível para download",
+                "The package file is not available for download",
+                "El archivo del paquete no está disponible para descargar",
+                "Die Paketdatei ist nicht zum Download verfügbar",
+                "Файл пакета недоступен для загрузки",
+                "无法下载该软件包文件",
+            ),
+            Failure::PackageMismatch => pick(
+                "O pacote não tem um driver compatível com este dispositivo",
+                "The package has no driver that fits this device",
+                "El paquete no tiene un controlador compatible con este dispositivo",
+                "Das Paket enthält keinen passenden Treiber für dieses Gerät",
+                "В пакете нет подходящего драйвера для этого устройства",
+                "软件包中没有适用于此设备的驱动程序",
+            ),
+            Failure::BadSignature => pick(
+                "A assinatura digital do arquivo não é válida",
+                "The file's digital signature is not valid",
+                "La firma digital del archivo no es válida",
+                "Die digitale Signatur der Datei ist ungültig",
+                "Цифровая подпись файла недействительна",
+                "文件的数字签名无效",
+            ),
+            Failure::Tool { name, code, detail } => {
+                let detail = clean_detail(detail);
+                let head = match l {
+                    Language::PtBr => format!("{name} terminou com o código {code}"),
+                    Language::En => format!("{name} ended with code {code}"),
+                    Language::Es => format!("{name} terminó con el código {code}"),
+                    Language::De => format!("{name} wurde mit Code {code} beendet"),
+                    Language::Ru => format!("{name} завершился с кодом {code}"),
+                    Language::Zh => format!("{name} 已退出，代码 {code}"),
+                };
+                if detail.is_empty() {
+                    head
+                } else {
+                    format!("{head}: {detail}")
+                }
+            }
+            Failure::Installer(1618) => pick(
+                "Outra instalação está em andamento. Tente de novo depois",
+                "Another installation is in progress. Try again later",
+                "Hay otra instalación en curso. Inténtalo más tarde",
+                "Eine andere Installation läuft bereits. Später erneut versuchen",
+                "Уже выполняется другая установка. Повторите попытку позже",
+                "另一个安装正在进行，请稍后重试",
+            ),
+            Failure::Installer(code) => match l {
+                Language::PtBr => format!("O instalador terminou com o código {code}"),
+                Language::En => format!("The installer ended with code {code}"),
+                Language::Es => format!("El instalador terminó con el código {code}"),
+                Language::De => format!("Das Installationsprogramm wurde mit Code {code} beendet"),
+                Language::Ru => format!("Установщик завершился с кодом {code}"),
+                Language::Zh => format!("安装程序已退出，代码 {code}"),
+            },
+            Failure::Windows(detail) => {
+                let detail = clean_detail(detail);
+                match l {
+                    Language::PtBr => format!("O Windows informou um erro: {detail}"),
+                    Language::En => format!("Windows reported an error: {detail}"),
+                    Language::Es => format!("Windows informó un error: {detail}"),
+                    Language::De => format!("Windows meldete einen Fehler: {detail}"),
+                    Language::Ru => format!("Windows сообщила об ошибке: {detail}"),
+                    Language::Zh => format!("Windows 报告错误：{detail}"),
+                }
+            }
+            Failure::StillOutdated { installed, latest } => match l {
+                Language::PtBr => format!("A instalação terminou, mas a versão ainda é {installed}. A mais recente é {latest}"),
+                Language::En => format!("Setup finished but the version is still {installed}. The latest is {latest}"),
+                Language::Es => format!("La instalación terminó, pero la versión sigue siendo {installed}. La más reciente es {latest}"),
+                Language::De => format!("Die Installation ist fertig, aber die Version ist noch {installed}. Die neueste ist {latest}"),
+                Language::Ru => format!("Установка завершена, но версия всё ещё {installed}. Последняя версия {latest}"),
+                Language::Zh => format!("安装已完成，但版本仍为 {installed}，最新版本为 {latest}"),
+            },
+            Failure::StillMissing => pick(
+                "A instalação terminou, mas o componente continua incompleto",
+                "Setup finished but the component is still incomplete",
+                "La instalación terminó, pero el componente sigue incompleto",
+                "Die Installation ist fertig, aber die Komponente ist noch unvollständig",
+                "Установка завершена, но компонент всё ещё неполный",
+                "安装已完成，但组件仍不完整",
+            ),
+            Failure::NoPreviousDriver => pick(
+                "Não há um driver anterior salvo para voltar",
+                "There is no saved previous driver to go back to",
+                "No hay un controlador anterior guardado para volver",
+                "Es gibt keinen gespeicherten vorherigen Treiber",
+                "Нет сохранённого предыдущего драйвера для отката",
+                "没有可回退的已保存旧驱动程序",
+            ),
+            Failure::RebootPending => pick(
+                "Reinicie o PC para concluir a atualização antes de voltar o driver",
+                "Restart the PC to finish the update before rolling back",
+                "Reinicia el PC para terminar la actualización antes de revertir",
+                "Starten Sie den PC neu, um das Update vor dem Zurücksetzen abzuschließen",
+                "Перезагрузите ПК, чтобы завершить обновление перед откатом",
+                "请先重启电脑完成更新，再回退驱动程序",
+            ),
+            Failure::Unknown(detail) if !clean_detail(detail).is_empty() => clean_detail(detail),
+            Failure::Unknown(_) => pick(
+                "Erro desconhecido",
+                "Unknown error",
+                "Error desconocido",
+                "Unbekannter Fehler",
+                "Неизвестная ошибка",
+                "未知错误",
+            ),
+        }
+    }
+
+    pub fn restore_issue(&self, issue: &RestoreIssue) -> String {
+        let text = |pt: &str, en: &str, es: &str, de: &str, ru: &str, zh: &str| {
+            match self.lang {
+                Language::PtBr => pt,
+                Language::En => en,
+                Language::Es => es,
+                Language::De => de,
+                Language::Ru => ru,
+                Language::Zh => zh,
+            }
+            .to_string()
+        };
+        match issue {
+            RestoreIssue::Disabled => text(
+                "A Proteção do Sistema está desativada no disco do Windows",
+                "System Protection is turned off for the Windows drive",
+                "La protección del sistema está desactivada en la unidad de Windows",
+                "Der Computerschutz ist für das Windows-Laufwerk deaktiviert",
+                "Защита системы отключена для диска Windows",
+                "Windows 所在驱动器的系统保护已关闭",
+            ),
+            RestoreIssue::DisabledByPolicy => text(
+                "A Restauração do Sistema foi desativada por uma política do Windows",
+                "System Restore is turned off by a Windows policy",
+                "Una directiva de Windows desactivó Restaurar sistema",
+                "Die Systemwiederherstellung wurde durch eine Windows-Richtlinie deaktiviert",
+                "Восстановление системы отключено политикой Windows",
+                "系统还原已被 Windows 策略关闭",
+            ),
+            RestoreIssue::LowDisk => text(
+                "Não há espaço livre suficiente para o ponto de restauração",
+                "There is not enough free space for the restore point",
+                "No hay espacio libre suficiente para el punto de restauración",
+                "Nicht genug freier Speicher für den Wiederherstellungspunkt",
+                "Недостаточно свободного места для точки восстановления",
+                "可用空间不足，无法创建还原点",
+            ),
+            RestoreIssue::TimedOut => text(
+                "O Windows demorou demais para criar o ponto de restauração",
+                "Windows took too long to create the restore point",
+                "Windows tardó demasiado en crear el punto de restauración",
+                "Windows hat zu lange für den Wiederherstellungspunkt gebraucht",
+                "Windows слишком долго создавала точку восстановления",
+                "Windows 创建还原点耗时过长",
+            ),
+            RestoreIssue::NotCreated => text(
+                "O Windows não registrou o novo ponto de restauração",
+                "Windows did not register the new restore point",
+                "Windows no registró el nuevo punto de restauración",
+                "Windows hat den neuen Wiederherstellungspunkt nicht gespeichert",
+                "Windows не сохранила новую точку восстановления",
+                "Windows 未保存新的还原点",
+            ),
+            RestoreIssue::Failed(failure) => self.failure(failure),
         }
     }
 
@@ -2219,12 +2517,12 @@ impl Strings {
 
     pub fn drivers_wu_blocked_desc(&self) -> &'static str {
         match self.lang {
-            Language::PtBr => "O Cat?logo do Microsoft Update continua sendo consultado.",
+            Language::PtBr => "O Catálogo do Microsoft Update continua sendo consultado.",
             Language::En => "The Microsoft Update Catalog is still searched.",
-            Language::Es => "Se sigue consultando el Cat?logo de Microsoft Update.",
+            Language::Es => "Se sigue consultando el Catálogo de Microsoft Update.",
             Language::De => "Der Microsoft Update-Katalog wird weiterhin durchsucht.",
-            Language::Ru => "????? ?? ???????? ?????? ?????????? ?????????? ????????????.",
-            Language::Zh => "???? Microsoft ?????",
+            Language::Ru => "Каталог Центра обновления Майкрософт по-прежнему проверяется.",
+            Language::Zh => "仍会搜索 Microsoft 更新目录。",
         }
     }
 
@@ -2713,6 +3011,28 @@ impl Strings {
         }
     }
 
+    pub fn toast_drivers_history_failed(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "O histórico de drivers não foi salvo",
+            Language::En => "The driver history was not saved",
+            Language::Es => "No se guardó el historial de controladores",
+            Language::De => "Der Treiberverlauf wurde nicht gespeichert",
+            Language::Ru => "Журнал драйверов не сохранён",
+            Language::Zh => "未能保存驱动程序历史记录",
+        }
+    }
+
+    pub fn toast_close_blocked_installing(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Aguarde a instalação terminar para fechar",
+            Language::En => "Wait for the installation to finish before closing",
+            Language::Es => "Espera a que termine la instalación para cerrar",
+            Language::De => "Warten Sie, bis die Installation abgeschlossen ist",
+            Language::Ru => "Дождитесь завершения установки, чтобы закрыть",
+            Language::Zh => "请等待安装完成后再关闭",
+        }
+    }
+
     pub fn toast_drivers_failed(&self, count: usize) -> String {
         match (self.lang, count == 1) {
             (Language::PtBr, true) => "1 item não foi instalado".to_string(),
@@ -2727,4 +3047,17 @@ impl Strings {
             (Language::Zh, _) => format!("{} 项未安装", count),
         }
     }
+}
+
+fn clean_detail(detail: &str) -> String {
+    let line = detail
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    let line = match line.rfind(" (os error ") {
+        Some(position) if line.ends_with(')') => &line[..position],
+        _ => line,
+    };
+    line.trim_end_matches('.').trim().chars().take(160).collect()
 }

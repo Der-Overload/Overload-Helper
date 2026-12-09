@@ -1,6 +1,9 @@
-use crate::system::exec::{read_dword, run_command_with_timeout, run_with_timeout, Hive};
-use crate::system::http;
-use crate::tweaks::drivers::{native_arch, parse_version, system_tool, TaskState};
+use crate::system::exec::{read_dword, run_command, run_process, Hive};
+use crate::system::http::{self, HttpError};
+use crate::tweaks::drivers::{
+    native_arch, parse_version, system_tool, tool_failure, Failure, TaskState,
+};
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -9,11 +12,11 @@ use winreg::enums::HKEY_LOCAL_MACHINE;
 use winreg::RegKey;
 
 const WINGET_API: &str = "https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests/";
+const WINGET_RAW: &str =
+    "https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests/";
 const DOTNET_INDEX: &str =
     "https://builds.dotnet.microsoft.com/dotnet/release-metadata/releases-index.json";
-const VC14_KEY_X64: &str = "SOFTWARE\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\x64";
-const VC14_KEY_X86: &str =
-    "SOFTWARE\\WOW6432Node\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\x86";
+const VC_RUNTIME_FILES: &[&str] = &["vcruntime140.dll", "msvcp140.dll"];
 const PHYSX_KEY: &str = "{B2FE1952-0186-46C3-BAEC-A80AA35AC5B8}_Display.PhysX";
 const XNA_KEY: &str = "SOFTWARE\\WOW6432Node\\Microsoft\\XNA\\Framework\\v4.0";
 const DIRECTX_URL: &str = "https://download.microsoft.com/download/8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe";
@@ -131,29 +134,99 @@ fn version_text(version: [u32; 4]) -> String {
     }
 }
 
-fn vc14_version(path: &str) -> Option<[u32; 4]> {
-    if read_dword(Hive::Hklm, path, "Installed") != Some(1) {
+fn file_version(path: &Path) -> Option<[u32; 4]> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
+    };
+    let name: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut handle = 0u32;
+    let size = unsafe { GetFileVersionInfoSizeW(name.as_ptr(), &mut handle) };
+    if size == 0 {
         return None;
     }
-    Some([
-        read_dword(Hive::Hklm, path, "Major")?,
-        read_dword(Hive::Hklm, path, "Minor")?,
-        read_dword(Hive::Hklm, path, "Bld")?,
-        read_dword(Hive::Hklm, path, "Rbld").unwrap_or(0),
+    let mut block = vec![0u8; size as usize];
+    if unsafe { GetFileVersionInfoW(name.as_ptr(), 0, size, block.as_mut_ptr().cast()) } == 0 {
+        return None;
+    }
+    let root = [u16::from(b'\\'), 0];
+    let mut info = std::ptr::null_mut();
+    let mut length = 0u32;
+    if unsafe { VerQueryValueW(block.as_ptr().cast(), root.as_ptr(), &mut info, &mut length) } == 0
+        || info.is_null()
+        || (length as usize) < std::mem::size_of::<VS_FIXEDFILEINFO>()
+    {
+        return None;
+    }
+    let fixed = unsafe { std::ptr::read_unaligned(info as *const VS_FIXEDFILEINFO) };
+    (fixed.dwSignature == 0xFEEF_04BD).then_some([
+        fixed.dwFileVersionMS >> 16,
+        fixed.dwFileVersionMS & 0xffff,
+        fixed.dwFileVersionLS >> 16,
+        fixed.dwFileVersionLS & 0xffff,
     ])
 }
 
-fn winget_latest(path: &str) -> Result<[u32; 4], String> {
+fn vc_runtime_version(directory: &Path) -> Option<[u32; 4]> {
+    VC_RUNTIME_FILES
+        .iter()
+        .map(|file| file_version(&directory.join(file)))
+        .collect::<Option<Vec<_>>>()?
+        .into_iter()
+        .min()
+}
+
+fn winget_latest(path: &str) -> Result<([u32; 4], String), Failure> {
     let text = http::get_text(&format!("{}{}", WINGET_API, path))?;
     let items: Vec<serde_json::Value> =
-        serde_json::from_str(&text).map_err(|err| err.to_string())?;
+        serde_json::from_str(&text).map_err(|_| Failure::UnexpectedPage)?;
     items
         .iter()
         .filter(|item| item.get("type").and_then(|t| t.as_str()) == Some("dir"))
         .filter_map(|item| item.get("name").and_then(|n| n.as_str()))
-        .filter_map(parse_version)
-        .max()
-        .ok_or_else(|| format!("Version: {path}"))
+        .filter_map(|name| parse_version(name).map(|version| (version, name.to_string())))
+        .max_by_key(|(version, _)| *version)
+        .ok_or(Failure::UnexpectedPage)
+}
+
+fn vc_latest(arch: &str) -> Result<([u32; 4], String), Failure> {
+    winget_latest(&format!("m/Microsoft/VCRedist/2015+/{arch}"))
+}
+
+fn vc_installer_url(arch: &str, version: &str) -> Result<String, Failure> {
+    let text = http::get_text(&format!(
+        "{WINGET_RAW}m/Microsoft/VCRedist/2015%2B/{arch}/{version}/Microsoft.VCRedist.2015%2B.{arch}.installer.yaml"
+    ))?;
+    manifest_installer_url(&text, arch).ok_or(Failure::PackageUnavailable)
+}
+
+fn manifest_installer_url(text: &str, arch: &str) -> Option<String> {
+    let mut item_arch = String::new();
+    let mut item_url = String::new();
+    for raw in text.lines() {
+        let trimmed = raw.trim();
+        if trimmed.starts_with("- ") {
+            item_arch.clear();
+            item_url.clear();
+        }
+        let line = trimmed.trim_start_matches('-').trim();
+        let value = |prefix: &str| {
+            line.strip_prefix(prefix)
+                .map(|rest| rest.trim().trim_matches(|c| c == '\'' || c == '"').to_string())
+        };
+        if let Some(architecture) = value("Architecture:") {
+            item_arch = architecture;
+        } else if let Some(url) = value("InstallerUrl:") {
+            item_url = url;
+        }
+        if item_arch.eq_ignore_ascii_case(arch) && item_url.starts_with("https://") {
+            return Some(item_url);
+        }
+    }
+    None
 }
 
 fn uninstall_entries() -> Vec<(String, String, String)> {
@@ -268,10 +341,14 @@ struct DotnetChannel {
     releases_url: String,
 }
 
-fn dotnet_channels() -> Option<Vec<DotnetChannel>> {
-    let text = http::get_text(DOTNET_INDEX).ok()?;
-    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let list = json.get("releases-index")?.as_array()?;
+fn dotnet_channels() -> Result<Vec<DotnetChannel>, Failure> {
+    let text = http::get_text(DOTNET_INDEX)?;
+    let json: serde_json::Value =
+        serde_json::from_str(&text).map_err(|_| Failure::UnexpectedPage)?;
+    let list = json
+        .get("releases-index")
+        .and_then(|list| list.as_array())
+        .ok_or(Failure::UnexpectedPage)?;
     let mut out = Vec::new();
     for item in list {
         let field = |key: &str| {
@@ -299,7 +376,7 @@ fn dotnet_channels() -> Option<Vec<DotnetChannel>> {
             releases_url: field("releases.json"),
         });
     }
-    Some(out)
+    Ok(out)
 }
 
 fn in_channel(version: &[u32; 4], channel: &[u32; 2]) -> bool {
@@ -307,9 +384,11 @@ fn in_channel(version: &[u32; 4], channel: &[u32; 2]) -> bool {
 }
 
 fn detect_vc_modern() -> ComponentStatus {
-    let x64 = vc14_version(VC14_KEY_X64);
-    let x86 = vc14_version(VC14_KEY_X86);
-    let latest = winget_latest("m/Microsoft/VCRedist/2015+/x64").ok();
+    let (native, wow) = system_dirs();
+    let x64 = vc_runtime_version(&native);
+    let x86 = vc_runtime_version(&wow);
+    let latest_x64 = vc_latest("x64").ok().map(|(version, _)| version);
+    let latest_x86 = vc_latest("x86").ok().map(|(version, _)| version);
     let lowest = [x64, x86].iter().flatten().min().copied();
     let state = match (x64, x86) {
         (None, None) => ComponentState::Missing,
@@ -317,17 +396,22 @@ fn detect_vc_modern() -> ComponentStatus {
             installed: 1,
             total: 2,
         },
-        (Some(a), Some(b)) => match latest {
-            Some(newest) if a.min(b) < newest => ComponentState::Outdated,
-            Some(_) => ComponentState::Ready,
-            None => ComponentState::Unverified,
+        (Some(a), Some(b)) => match (latest_x64, latest_x86) {
+            (Some(new_x64), Some(new_x86)) if a < new_x64 || b < new_x86 => {
+                ComponentState::Outdated
+            }
+            (Some(_), Some(_)) => ComponentState::Ready,
+            _ => ComponentState::Unverified,
         },
     };
     ComponentStatus {
         id: ComponentId::VcModern,
         state,
         installed: lowest.map(version_text).unwrap_or_default(),
-        latest: latest.map(version_text).unwrap_or_default(),
+        latest: latest_x64
+            .max(latest_x86)
+            .map(version_text)
+            .unwrap_or_default(),
     }
 }
 
@@ -367,7 +451,7 @@ fn detect_dotnet() -> ComponentStatus {
         installed: highest.map(version_text).unwrap_or_default(),
         latest: String::new(),
     };
-    let Some(channels) = dotnet_channels() else {
+    let Ok(channels) = dotnet_channels() else {
         return status;
     };
     let mut newest_supported = None;
@@ -442,7 +526,7 @@ fn physx_installed(entries: &[(String, String, String)]) -> Option<[u32; 4]> {
 
 fn detect_physx(entries: &[(String, String, String)]) -> ComponentStatus {
     let installed = physx_installed(entries);
-    let latest = winget_latest("n/Nvidia/PhysX").ok();
+    let latest = winget_latest("n/Nvidia/PhysX").ok().map(|(version, _)| version);
     let state = match (installed, latest) {
         (None, _) => ComponentState::Missing,
         (Some(have), Some(newest)) if have < newest => ComponentState::Outdated,
@@ -474,7 +558,15 @@ pub fn detect_all() -> Vec<ComponentStatus> {
     ]
 }
 
-fn fetch(url: &str, target: &Path, report: &mut dyn FnMut(TaskState)) -> Result<(), String> {
+fn work_directory() -> Result<http::DownloadDirectory, Failure> {
+    http::DownloadDirectory::new().map_err(Failure::Disk)
+}
+
+fn verify(path: &Path) -> Result<(), Failure> {
+    http::verify_installer(path).map_err(|_| Failure::BadSignature)
+}
+
+fn fetch(url: &str, target: &Path, report: &mut dyn FnMut(TaskState)) -> Result<(), HttpError> {
     let mut last: Option<u8> = None;
     report(TaskState::Downloading(None));
     http::download(url, target, &mut |done, total| {
@@ -488,50 +580,44 @@ fn fetch(url: &str, target: &Path, report: &mut dyn FnMut(TaskState)) -> Result<
     })
 }
 
-fn run_installer(program: &Path, args: &[&str]) -> Result<bool, String> {
-    let (code, _) = run_with_timeout(&program.to_string_lossy(), args, false, INSTALL_TIMEOUT)?;
-    let name = program
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
+fn run_installer(program: &Path, args: &[&str]) -> Result<bool, Failure> {
+    let (code, _) = run_process(
+        &program.to_string_lossy(),
+        args,
+        false,
+        INSTALL_TIMEOUT,
+        None,
+    )?;
     match code {
         0 | 1638 => Ok(false),
         3010 | 1641 => Ok(true),
-        _ => Err(format!("{} {}", name, code)),
+        _ => Err(Failure::Installer(code)),
     }
 }
 
-fn install_vc_modern(report: &mut dyn FnMut(TaskState)) -> Result<bool, String> {
-    let latest = winget_latest("m/Microsoft/VCRedist/2015+/x64").ok();
-    let work = http::DownloadDirectory::new()?;
+fn install_vc_modern(report: &mut dyn FnMut(TaskState)) -> Result<bool, Failure> {
+    let work = work_directory()?;
     let dir = work.path();
+    let (native, wow) = system_dirs();
     let mut reboot = false;
-    for (arch, key) in [("x64", VC14_KEY_X64), ("x86", VC14_KEY_X86)] {
-        let current = vc14_version(key);
-        let needed = match (current, latest) {
-            (None, _) => true,
-            (Some(have), Some(newest)) => have < newest,
-            (Some(_), None) => true,
-        };
-        if !needed {
+    for (arch, system) in [("x64", native), ("x86", wow)] {
+        let (latest, folder) = vc_latest(arch)?;
+        if vc_runtime_version(&system).is_some_and(|have| have >= latest) {
             continue;
         }
+        let url = vc_installer_url(arch, &folder)?;
         let file = dir.join(format!("vc_redist.{}.exe", arch));
-        fetch(
-            &format!("https://aka.ms/vc14/vc_redist.{}.exe", arch),
-            &file,
-            report,
-        )?;
+        fetch(&url, &file, report)?;
         report(TaskState::Installing);
-        http::verify_installer(&file)?;
+        verify(&file)?;
         reboot |= run_installer(&file, &["/install", "/quiet", "/norestart"])?;
     }
     Ok(reboot)
 }
 
-fn install_vc_legacy(report: &mut dyn FnMut(TaskState)) -> Result<bool, String> {
+fn install_vc_legacy(report: &mut dyn FnMut(TaskState)) -> Result<bool, Failure> {
     let entries = uninstall_entries();
-    let work = http::DownloadDirectory::new()?;
+    let work = work_directory()?;
     let dir = work.path();
     let mut reboot = false;
     for (index, item) in LEGACY_VC.iter().enumerate() {
@@ -541,51 +627,53 @@ fn install_vc_legacy(report: &mut dyn FnMut(TaskState)) -> Result<bool, String> 
         let file = dir.join(format!("vcredist_{}_{}.exe", item.year, index));
         fetch(item.url, &file, report)?;
         report(TaskState::Installing);
-        http::verify_installer(&file)?;
+        verify(&file)?;
         reboot |= run_installer(&file, item.args)?;
     }
     Ok(reboot)
 }
 
-fn install_directx(report: &mut dyn FnMut(TaskState)) -> Result<bool, String> {
-    let work = http::DownloadDirectory::new()?;
+fn install_directx(report: &mut dyn FnMut(TaskState)) -> Result<bool, Failure> {
+    let work = work_directory()?;
     let dir = work.path();
     let package = dir.join("directx_redist.exe");
     let files = dir.join("files");
-    std::fs::create_dir_all(&files).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&files).map_err(|e| Failure::Disk(e.to_string()))?;
     fetch(DIRECTX_URL, &package, report)?;
     report(TaskState::Installing);
-    http::verify_installer(&package)?;
+    verify(&package)?;
     let mut extract = Command::new(&package);
     extract
         .args(["/Q", "/C"])
         .raw_arg(format!("/T:\"{}\"", files.display()));
-    let (code, _) = run_command_with_timeout(extract, false, INSTALL_TIMEOUT)?;
+    let (code, _) = run_command(extract, false, INSTALL_TIMEOUT)?;
     let setup = files.join("DXSETUP.exe");
     if code != 0 || !setup.is_file() {
-        return Err(format!("DirectX {}", code));
+        return Err(Failure::Installer(code));
     }
-    http::verify_installer(&setup)?;
-    let (code, _) = run_with_timeout(
+    verify(&setup)?;
+    let (code, _) = run_process(
         &setup.to_string_lossy(),
         &["/silent"],
         false,
         INSTALL_TIMEOUT,
+        None,
     )?;
     if code == 0 {
         Ok(false)
     } else {
-        Err(format!("DXSETUP {}", code))
+        Err(Failure::Installer(code))
     }
 }
 
-fn dotnet_installer_url(channel: &DotnetChannel, x64: bool) -> Result<String, String> {
+fn dotnet_installer_url(channel: &DotnetChannel, x64: bool) -> Result<String, Failure> {
     let text = http::get_text(&channel.releases_url)?;
-    let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let json: serde_json::Value =
+        serde_json::from_str(&text).map_err(|_| Failure::UnexpectedPage)?;
     let releases = json
         .get("releases")
         .and_then(|r| r.as_array())
-        .ok_or_else(|| channel.releases_url.clone())?;
+        .ok_or(Failure::UnexpectedPage)?;
     let release = releases
         .iter()
         .find(|r| {
@@ -595,7 +683,7 @@ fn dotnet_installer_url(channel: &DotnetChannel, x64: bool) -> Result<String, St
                 == Some(channel.latest_text.as_str())
         })
         .or_else(|| releases.first())
-        .ok_or_else(|| channel.releases_url.clone())?;
+        .ok_or(Failure::UnexpectedPage)?;
     let rid = if x64 { "win-x64" } else { "win-x86" };
     release
         .get("windowsdesktop")
@@ -614,11 +702,11 @@ fn dotnet_installer_url(channel: &DotnetChannel, x64: bool) -> Result<String, St
         .and_then(|file| file.get("url").and_then(|v| v.as_str()))
         .filter(|url| url.starts_with("https://"))
         .map(|url| url.to_string())
-        .ok_or_else(|| format!(".NET {}", channel.latest_text))
+        .ok_or(Failure::PackageUnavailable)
 }
 
-fn install_dotnet(report: &mut dyn FnMut(TaskState)) -> Result<bool, String> {
-    let channels = dotnet_channels().ok_or_else(|| ".NET".to_string())?;
+fn install_dotnet(report: &mut dyn FnMut(TaskState)) -> Result<bool, Failure> {
+    let channels = dotnet_channels()?;
     let mut plan: Vec<(DotnetChannel, bool)> = Vec::new();
     for x64 in [true, false] {
         let installed = dotnet_installed(x64);
@@ -645,7 +733,7 @@ fn install_dotnet(report: &mut dyn FnMut(TaskState)) -> Result<bool, String> {
     if plan.is_empty() {
         return Ok(false);
     }
-    let work = http::DownloadDirectory::new()?;
+    let work = work_directory()?;
     let dir = work.path();
     let mut reboot = false;
     for (index, (channel, x64)) in plan.iter().enumerate() {
@@ -653,27 +741,27 @@ fn install_dotnet(report: &mut dyn FnMut(TaskState)) -> Result<bool, String> {
         let file = dir.join(format!("windowsdesktop-runtime-{}.exe", index));
         fetch(&url, &file, report)?;
         report(TaskState::Installing);
-        http::verify_installer(&file)?;
+        verify(&file)?;
         reboot |= run_installer(&file, &["/install", "/quiet", "/norestart"])?;
     }
     Ok(reboot)
 }
 
-fn install_xna(report: &mut dyn FnMut(TaskState)) -> Result<bool, String> {
-    let work = http::DownloadDirectory::new()?;
+fn install_xna(report: &mut dyn FnMut(TaskState)) -> Result<bool, Failure> {
+    let work = work_directory()?;
     let dir = work.path();
     let msi = dir.join("xnafx40_redist.msi");
     fetch(XNA_URL, &msi, report)?;
     report(TaskState::Installing);
     let msiexec = system_tool("msiexec.exe");
     let msi_text = msi.to_string_lossy().to_string();
-    http::verify_installer(&msi)?;
+    verify(&msi)?;
     let reboot = run_installer(Path::new(&msiexec), &["/i", &msi_text, "/qn", "/norestart"])?;
     Ok(reboot)
 }
 
-fn install_openal(report: &mut dyn FnMut(TaskState)) -> Result<bool, String> {
-    let work = http::DownloadDirectory::new()?;
+fn install_openal(report: &mut dyn FnMut(TaskState)) -> Result<bool, Failure> {
+    let work = work_directory()?;
     let dir = work.path();
     let zip = dir.join("oalinst.zip");
     fetch(OPENAL_URL, &zip, report)?;
@@ -681,32 +769,34 @@ fn install_openal(report: &mut dyn FnMut(TaskState)) -> Result<bool, String> {
     let tar = system_tool("tar.exe");
     let zip_text = zip.to_string_lossy().to_string();
     let dir_text = dir.to_string_lossy().to_string();
-    let (code, output) = run_with_timeout(
+    let (code, output) = run_process(
         &tar,
         &["-xf", &zip_text, "-C", &dir_text],
         true,
         INSTALL_TIMEOUT,
+        None,
     )?;
     let setup = dir.join("oalinst.exe");
     if code != 0 || !setup.is_file() {
-        return Err(format!("OpenAL {}: {}", code, output));
+        return Err(tool_failure("tar", code, &output));
     }
-    http::verify_installer(&setup)?;
-    let (code, _) = run_with_timeout(
+    verify(&setup)?;
+    let (code, _) = run_process(
         &setup.to_string_lossy(),
         &["-s", "-r"],
         false,
         INSTALL_TIMEOUT,
+        None,
     )?;
     match code {
         0 => Ok(false),
         1 => Ok(true),
-        _ => Err(format!("OpenAL {code}")),
+        _ => Err(Failure::Installer(code)),
     }
 }
 
-fn install_physx(report: &mut dyn FnMut(TaskState)) -> Result<bool, String> {
-    let latest = winget_latest("n/Nvidia/PhysX")?;
+fn install_physx(report: &mut dyn FnMut(TaskState)) -> Result<bool, Failure> {
+    let (latest, _) = winget_latest("n/Nvidia/PhysX")?;
     if physx_installed(&uninstall_entries())
         .map(|have| have >= latest)
         .unwrap_or(false)
@@ -714,7 +804,7 @@ fn install_physx(report: &mut dyn FnMut(TaskState)) -> Result<bool, String> {
         return Ok(false);
     }
     let version = format!("{}.{}.{:04}", latest[0], latest[1], latest[2]);
-    let work = http::DownloadDirectory::new()?;
+    let work = work_directory()?;
     let dir = work.path();
     let file = dir.join("PhysX_SystemSoftware.exe");
     fetch(
@@ -726,12 +816,12 @@ fn install_physx(report: &mut dyn FnMut(TaskState)) -> Result<bool, String> {
         report,
     )?;
     report(TaskState::Installing);
-    http::verify_installer(&file)?;
+    verify(&file)?;
     let reboot = run_installer(&file, &["/s"])?;
     Ok(reboot)
 }
 
-pub fn install(id: ComponentId, report: &mut dyn FnMut(TaskState)) -> Result<bool, String> {
+pub fn install(id: ComponentId, report: &mut dyn FnMut(TaskState)) -> Result<bool, Failure> {
     report(TaskState::Preparing);
     let reboot = match id {
         ComponentId::VcModern => install_vc_modern(report)?,
@@ -744,7 +834,13 @@ pub fn install(id: ComponentId, report: &mut dyn FnMut(TaskState)) -> Result<boo
     };
     let after = detect_one(id);
     if !reboot && after.needs_action() {
-        return Err(format!("{:?}", id));
+        return Err(match after.state {
+            ComponentState::Outdated => Failure::StillOutdated {
+                installed: after.installed,
+                latest: after.latest,
+            },
+            _ => Failure::StillMissing,
+        });
     }
     Ok(reboot)
 }
@@ -782,6 +878,41 @@ mod tests {
                 assert!(image.pixels().any(|p| p[3] > 0));
             }
         }
+    }
+
+    #[test]
+    fn reads_system_file_versions() {
+        let (native, _) = system_dirs();
+        assert!(file_version(&native.join("kernel32.dll")).is_some_and(|v| v[0] == 10));
+        assert_eq!(file_version(&native.join("overload-missing.dll")), None);
+    }
+
+    #[test]
+    fn manifest_url_matches_its_own_item() {
+        let manifest = "Installers:\n- Architecture: x64\n  InstallerUrl: https://download.visualstudio.microsoft.com/a/VC_redist.x64.exe\n- InstallerUrl: 'https://download.visualstudio.microsoft.com/b/VC_redist.x86.exe'\n  Architecture: x86\n";
+        assert_eq!(
+            manifest_installer_url(manifest, "x64").as_deref(),
+            Some("https://download.visualstudio.microsoft.com/a/VC_redist.x64.exe")
+        );
+        assert_eq!(
+            manifest_installer_url(manifest, "x86").as_deref(),
+            Some("https://download.visualstudio.microsoft.com/b/VC_redist.x86.exe")
+        );
+        assert_eq!(manifest_installer_url(manifest, "arm64"), None);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_vc_installer_links() {
+        for arch in ["x64", "x86"] {
+            let (version, folder) = vc_latest(arch).expect("winget version");
+            let url = vc_installer_url(arch, &folder).expect("installer link");
+            assert!(url.starts_with("https://download.visualstudio.microsoft.com/"));
+            assert!(url.to_ascii_lowercase().ends_with(&format!("vc_redist.{arch}.exe")));
+            println!("{arch} {version:?} {url}");
+        }
+        let (native, wow) = system_dirs();
+        println!("{:?} {:?}", vc_runtime_version(&native), vc_runtime_version(&wow));
     }
 
     #[test]

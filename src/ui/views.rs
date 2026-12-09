@@ -963,9 +963,9 @@ fn append_task_note(desc: &mut String, task: Option<&TaskState>, s: &Strings) {
             desc.push('\n');
             desc.push_str(s.task_kept());
         }
-        Some(TaskState::Failed(err)) => {
+        Some(TaskState::Failed(failure)) => {
             desc.push('\n');
-            desc.push_str(&format!("{}: {}", s.task_failed(), short_error(err)));
+            desc.push_str(&format!("{}: {}", s.task_failed(), s.failure(failure)));
         }
         _ => {}
     }
@@ -1187,13 +1187,9 @@ fn render_drivers(ui: &mut Ui, vc: &mut ViewContext<'_>) {
         summary_desc.push('\n');
         summary_desc.push_str(s.drivers_batch_sensitive());
     }
-    if !page.failed_sources.is_empty() {
-        let names: Vec<String> = page.failed_sources.iter().map(|(src, reason)| {
-            let reason = short_error(reason);
-            if reason.is_empty() { s.driver_source(*src).to_string() } else { format!("{} ({})", s.driver_source(*src), reason) }
-        }).collect();
+    for (source, failure) in &page.failed_sources {
         summary_desc.push('\n');
-        summary_desc.push_str(&s.drivers_source_failed(&names.join(", ")));
+        summary_desc.push_str(&format!("{}: {}", s.driver_source(*source), s.failure(failure)));
     }
     if page.reboot_needed {
         summary_desc.push('\n');

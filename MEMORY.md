@@ -42,6 +42,11 @@
 31. Never map an edition limit to `TweakStatus::Partial`. Partial makes `applied()` false, so the toggle shows off after a successful apply, the toast warns and profiles reapply forever. Keep the status On and show a muted info tag instead.
 32. `rg` is not on the PowerShell PATH here. Use the Grep tool or `grep` in Bash. Each PowerShell call is a new session, so `Add-Type` helpers must be dot-sourced from a script file in every call.
 33. Some game components ship only low resolution icons: VC++ redist 32px 8 bit, OpenAL 32px 4 bit, dxdiag 48px. Embed the official icons as PNG in `assets/component-*.png` so missing components still show the right icon.
+34. Windows skips a new restore point when one exists within `SystemRestorePointCreationFrequency` minutes (default 1440), and `Checkpoint-Computer` only warns. Set the value to 0 just for the call, restore or delete it afterwards, and use WMI `CreateRestorePoint` so the return code is visible.
+35. `aka.ms/vc14` can lag behind the newest VC++ redist listed in winget-pkgs, so an install from it still looks outdated. Install from the winget installer manifest `InstallerUrl` per arch and detect the version from `vcruntime140.dll` and `msvcp140.dll` file versions. The `WOW6432Node` x86 Runtimes key can stay stale.
+36. ACPI hardware IDs come as `ACPI\VEN_INT&DEV_33A0`. The Catalog only finds the short form `ACPI\INT33A0`, and generic vendors such as PNP must be checked on that short form.
+37. Windows 10 `tar.exe` has no liblzma and cannot unpack the NVIDIA 7z installer. Check `tar --version` for liblzma before offering the NVIDIA direct source.
+38. Every failure shown to the user must carry a typed reason rendered in all 6 languages. Never surface `format!("{:?}", id)`, raw tool output or an empty reason as the error text.
 
 ## Design Mistakes (user rejected v1 UI as "horrível e bugado")
 1. Never use real OS transparency (`with_transparent(true)` + `DwmExtendFrameIntoClientArea(-1)` + Mica/Acrylic) with eframe/glow: the window rendered see-through and unblurred. Glass must be painted by the app on an opaque window.

@@ -82,11 +82,60 @@ pub fn run_with_timeout(
     run_command_with_timeout(command, capture, timeout)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunError {
+    Start(String, String),
+    Timeout(String),
+    Cancelled(String),
+    Wait(String, String),
+}
+
+impl std::fmt::Display for RunError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RunError::Start(program, detail) | RunError::Wait(program, detail) => {
+                write!(f, "{program}: {detail}")
+            }
+            RunError::Timeout(program) => write!(f, "{program}: timeout"),
+            RunError::Cancelled(program) => write!(f, "{program}: cancelled"),
+        }
+    }
+}
+
+pub fn run_process(
+    program: &str,
+    args: &[&str],
+    capture: bool,
+    timeout: std::time::Duration,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<(i32, String), RunError> {
+    let mut command = Command::new(program);
+    command.args(args);
+    run_command_inner(command, capture, timeout, cancel)
+}
+
 pub fn run_command_with_timeout(
-    mut command: Command,
+    command: Command,
     capture: bool,
     timeout: std::time::Duration,
 ) -> Result<(i32, String), String> {
+    run_command_inner(command, capture, timeout, None).map_err(|err| err.to_string())
+}
+
+pub fn run_command(
+    command: Command,
+    capture: bool,
+    timeout: std::time::Duration,
+) -> Result<(i32, String), RunError> {
+    run_command_inner(command, capture, timeout, None)
+}
+
+fn run_command_inner(
+    mut command: Command,
+    capture: bool,
+    timeout: std::time::Duration,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<(i32, String), RunError> {
     use std::io::Read;
     use std::process::Stdio;
     let program = command.get_program().to_string_lossy().into_owned();
@@ -98,7 +147,9 @@ pub fn run_command_with_timeout(
     } else {
         command.stdout(Stdio::null()).stderr(Stdio::null());
     }
-    let mut child = command.spawn().map_err(|e| format!("{}: {}", program, e))?;
+    let mut child = command
+        .spawn()
+        .map_err(|e| RunError::Start(program.clone(), e.to_string()))?;
     let job = ProcessJob::attach(&child);
     let readers: Vec<std::thread::JoinHandle<Vec<u8>>> = [
         child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
@@ -116,13 +167,18 @@ pub fn run_command_with_timeout(
     .collect();
     let started = std::time::Instant::now();
     let status = loop {
-        if started.elapsed() >= timeout {
+        let cancelled = cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed));
+        if cancelled || started.elapsed() >= timeout {
             if let Some(job) = &job {
                 job.terminate();
             }
             let _ = child.kill();
             let _ = child.wait();
-            return Err(format!("{}: timeout", program));
+            return Err(if cancelled {
+                RunError::Cancelled(program)
+            } else {
+                RunError::Timeout(program)
+            });
         }
         match child.try_wait() {
             Ok(Some(exit)) if readers.iter().all(std::thread::JoinHandle::is_finished) => break exit,
@@ -133,7 +189,7 @@ pub fn run_command_with_timeout(
                 }
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("{}: {}", program, e));
+                return Err(RunError::Wait(program, e.to_string()));
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(250));

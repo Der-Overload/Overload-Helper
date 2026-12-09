@@ -6,8 +6,8 @@ use crate::system::info::SystemInfo;
 use crate::tweaks::apps::{self, IconSource, InstalledApp};
 use crate::tweaks::debloat::{AppxRemovalReport, AppxRemovalRequest, AppxScope};
 use crate::tweaks::drivers::{
-    self, Device, DriverEvent, DriverOffer, DriverSource, HistoryEntry, InstallJob, TaskKey,
-    TaskState,
+    self, Device, DriverEvent, DriverOffer, DriverSource, Failure, HistoryEntry, InstallJob,
+    RestoreIssue, TaskKey, TaskState,
 };
 use crate::tweaks::runtimes::{self, ComponentId, ComponentState, ComponentStatus};
 use crate::tweaks::startup::{self, StartupItem};
@@ -118,7 +118,7 @@ pub struct DriverPage {
     pub offers: HashMap<String, DriverOffer>,
     pub progress: (usize, usize),
     pub wu_blocked: bool,
-    pub failed_sources: Vec<(DriverSource, String)>,
+    pub failed_sources: Vec<(DriverSource, Failure)>,
     pub components: Vec<ComponentStatus>,
     pub components_loaded: bool,
     pub component_icons: HashMap<ComponentId, TextureHandle>,
@@ -262,7 +262,7 @@ enum ConfirmTarget {
     BloatRemoval(AppxRemovalRequest, Vec<String>),
     BloatReport(AppxRemovalReport),
     Drivers(Vec<InstallJob>),
-    DriversNoRestore(Vec<InstallJob>, String),
+    DriversNoRestore(Vec<InstallJob>, RestoreIssue),
     Rollback(HistoryEntry),
 }
 
@@ -1255,8 +1255,14 @@ impl OverloadApp {
                     }
                 }
                 DriverEvent::Task(key, state) => {
-                    if let (TaskKey::Rollback(id), TaskState::Done { .. }) = (&key, &state) {
-                        page.tasks.remove(&TaskKey::Device(id.clone()));
+                    match (&key, &state) {
+                        (TaskKey::Rollback(id), TaskState::Done { .. }) => {
+                            page.tasks.remove(&TaskKey::Device(id.clone()));
+                        }
+                        (TaskKey::Device(id), TaskState::Done { .. }) => {
+                            page.tasks.remove(&TaskKey::Rollback(id.clone()));
+                        }
+                        _ => {}
                     }
                     page.tasks.insert(key, state);
                 }
@@ -1273,12 +1279,14 @@ impl OverloadApp {
                     self.pending_confirm = Some(ConfirmTarget::DriversNoRestore(jobs, reason));
                 }
                 DriverEvent::History(list) => page.history = list,
-                DriverEvent::BatchFinished { reboot, failed, updated } => {
+                DriverEvent::BatchFinished { reboot, failed, updated, history_saved } => {
                     page.installing = false;
                     page.reboot_needed |= reboot;
                     refresh_icons |= updated;
                     if failed > 0 {
                         self.show_toast(strings.toast_drivers_failed(failed), true);
+                    } else if !history_saved {
+                        self.show_toast(strings.toast_drivers_history_failed(), true);
                     } else if updated {
                         self.show_toast(strings.toast_drivers_done(reboot), false);
                     }
@@ -1294,6 +1302,10 @@ impl OverloadApp {
 impl eframe::App for OverloadApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let strings = Strings::new(self.settings.language);
+        if self.drivers.installing && ctx.input(|input| input.viewport().close_requested()) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.show_toast(strings.toast_close_blocked_installing(), true);
+        }
 
         let mut apps_changed = false;
         while let Ok(res) = self.rx.try_recv() {
@@ -1926,7 +1938,7 @@ impl eframe::App for OverloadApp {
             Some(ConfirmTarget::DriversNoRestore(_, reason)) => render_confirm_modal(
                 ctx,
                 strings.drivers_restore_failed_title(),
-                &format!("{}\n\n{}", strings.drivers_restore_failed_body(), reason.lines().find(|line| !line.trim().is_empty()).unwrap_or("").chars().take(140).collect::<String>()),
+                &format!("{}\n\n{}", strings.drivers_restore_failed_body(), strings.restore_issue(reason)),
                 strings.btn_continue(),
                 &strings,
                 &pal,

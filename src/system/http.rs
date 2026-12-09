@@ -52,11 +52,52 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn last_error(context: &str) -> String {
-    format!("{}: {}", context, std::io::Error::last_os_error())
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HttpError {
+    Offline,
+    Timeout,
+    Secure,
+    Status(u32),
+    Incomplete,
+    Untrusted,
+    TooLarge,
+    Disk(String),
+    Other(String),
 }
 
-fn connect(host: &str, port: u16) -> Result<Rc<Connection>, String> {
+impl std::fmt::Display for HttpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HttpError::Offline => f.write_str("connection failed"),
+            HttpError::Timeout => f.write_str("timeout"),
+            HttpError::Secure => f.write_str("secure connection failed"),
+            HttpError::Status(code) => write!(f, "HTTP {code}"),
+            HttpError::Incomplete => f.write_str("incomplete download"),
+            HttpError::Untrusted => f.write_str("untrusted download source"),
+            HttpError::TooLarge => f.write_str("HTTP response too large"),
+            HttpError::Disk(detail) | HttpError::Other(detail) => f.write_str(detail),
+        }
+    }
+}
+
+impl From<HttpError> for String {
+    fn from(error: HttpError) -> Self {
+        error.to_string()
+    }
+}
+
+fn last_error(context: &str) -> HttpError {
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(12002) => HttpError::Timeout,
+        Some(12007 | 12029 | 12030) => HttpError::Offline,
+        Some(12157 | 12175) => HttpError::Secure,
+        Some(code) => HttpError::Other(format!("{context}: WinHTTP {code}")),
+        None => HttpError::Other(format!("{context}: {error}")),
+    }
+}
+
+fn connect(host: &str, port: u16) -> Result<Rc<Connection>, HttpError> {
     CONNECTION.with(|cached| {
         if let Some(connection) = cached
             .borrow()
@@ -95,7 +136,7 @@ fn connect(host: &str, port: u16) -> Result<Rc<Connection>, String> {
     })
 }
 
-fn open(url: &str, method: &str, body: &[u8], headers: &str) -> Result<Request, String> {
+fn open(url: &str, method: &str, body: &[u8], headers: &str) -> Result<Request, HttpError> {
     let url_w: Vec<u16> = url.encode_utf16().collect();
     let mut parts: URL_COMPONENTS = unsafe { std::mem::zeroed() };
     parts.dwStructSize = std::mem::size_of::<URL_COMPONENTS>() as u32;
@@ -121,7 +162,7 @@ fn open(url: &str, method: &str, body: &[u8], headers: &str) -> Result<Request, 
     }
     let secure = parts.nScheme == WINHTTP_INTERNET_SCHEME_HTTPS;
     if !secure {
-        return Err(format!("HTTPS required: {url}"));
+        return Err(HttpError::Untrusted);
     }
 
     let connection = connect(&host, parts.nPort)?;
@@ -214,7 +255,7 @@ fn content_length(request: &Request) -> Option<u64> {
     }
 }
 
-fn read_chunk(request: &Request, buffer: &mut [u8]) -> Result<usize, String> {
+fn read_chunk(request: &Request, buffer: &mut [u8]) -> Result<usize, HttpError> {
     let mut read: u32 = 0;
     let ok = unsafe {
         WinHttpReadData(
@@ -231,9 +272,9 @@ fn read_chunk(request: &Request, buffer: &mut [u8]) -> Result<usize, String> {
     }
 }
 
-fn read_text(request: Request) -> Result<String, String> {
+fn read_text(request: Request) -> Result<String, HttpError> {
     if request.status != 200 {
-        return Err(format!("HTTP {}", request.status));
+        return Err(HttpError::Status(request.status));
     }
     let mut body: Vec<u8> = Vec::new();
     let mut buffer = vec![0u8; CHUNK];
@@ -243,18 +284,18 @@ fn read_text(request: Request) -> Result<String, String> {
             break;
         }
         if body.len() + read > MAX_TEXT_BYTES {
-            return Err("HTTP response too large".to_string());
+            return Err(HttpError::TooLarge);
         }
         body.extend_from_slice(&buffer[..read]);
     }
     Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
-pub fn get_text(url: &str) -> Result<String, String> {
+pub fn get_text(url: &str) -> Result<String, HttpError> {
     read_text(open(url, "GET", &[], "")?)
 }
 
-pub fn post_form(url: &str, form: &str) -> Result<String, String> {
+pub fn post_form(url: &str, form: &str) -> Result<String, HttpError> {
     read_text(open(
         url,
         "POST",
@@ -267,13 +308,13 @@ pub fn download(
     url: &str,
     target: &Path,
     progress: &mut dyn FnMut(u64, Option<u64>),
-) -> Result<(), String> {
+) -> Result<(), HttpError> {
     if !official_download(url) {
-        return Err(format!("Download source: {url}"));
+        return Err(HttpError::Untrusted);
     }
     let request = open(url, "GET", &[], "")?;
     if request.status != 200 {
-        return Err(format!("HTTP {}", request.status));
+        return Err(HttpError::Status(request.status));
     }
     let mut resolved = [0u16; 4096];
     let mut bytes = std::mem::size_of_val(&resolved) as u32;
@@ -294,12 +335,12 @@ pub fn download(
         .unwrap_or(resolved.len());
     let resolved = String::from_utf16_lossy(&resolved[..end]);
     if !official_download(&resolved) {
-        return Err(format!("Download source: {resolved}"));
+        return Err(HttpError::Untrusted);
     }
     let total = content_length(&request);
     let partial = target.with_extension("part");
-    let mut file =
-        std::fs::File::create_new(&partial).map_err(|e| format!("{}: {}", partial.display(), e))?;
+    let mut file = std::fs::File::create_new(&partial)
+        .map_err(|e| HttpError::Disk(e.to_string()))?;
     let mut buffer = vec![0u8; CHUNK];
     let mut done: u64 = 0;
     let outcome = loop {
@@ -309,23 +350,20 @@ pub fn download(
         };
         if read == 0 {
             break match total {
-                Some(expected) if expected != done => {
-                    Err(format!("{} of {} bytes", done, expected))
-                }
+                Some(expected) if expected != done => Err(HttpError::Incomplete),
                 _ => Ok(()),
             };
         }
         if let Err(err) = file.write_all(&buffer[..read]) {
-            break Err(format!("{}: {}", partial.display(), err));
+            break Err(HttpError::Disk(err.to_string()));
         }
         done += read as u64;
         progress(done, total);
     };
     drop(file);
     match outcome {
-        Ok(()) => {
-            std::fs::rename(&partial, target).map_err(|e| format!("{}: {}", target.display(), e))
-        }
+        Ok(()) => std::fs::rename(&partial, target)
+            .map_err(|e| HttpError::Disk(e.to_string())),
         Err(err) => {
             let _ = std::fs::remove_file(&partial);
             Err(err)
@@ -351,27 +389,70 @@ fn official_download(url: &str) -> bool {
 
 pub struct DownloadDirectory(PathBuf);
 
-impl DownloadDirectory {
-    pub fn new() -> Result<Self, String> {
-        use windows_sys::Win32::System::Com::CoTaskMemFree;
-        use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath};
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let mut path = std::ptr::null_mut();
-        let result = unsafe {
-            SHGetKnownFolderPath(&FOLDERID_ProgramFiles, 0, std::ptr::null_mut(), &mut path)
-        };
-        if result < 0 || path.is_null() {
-            return Err(format!("Program Files: {result:#010X}"));
+fn program_files() -> Result<PathBuf, String> {
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath};
+    let mut path = std::ptr::null_mut();
+    let result =
+        unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramFiles, 0, std::ptr::null_mut(), &mut path) };
+    if result < 0 || path.is_null() {
+        return Err(format!("Program Files: {result:#010X}"));
+    }
+    Ok(unsafe {
+        let mut length = 0;
+        while *path.add(length) != 0 {
+            length += 1;
         }
-        let base = unsafe {
-            let mut length = 0;
-            while *path.add(length) != 0 {
-                length += 1;
-            }
-            let folder = std::ffi::OsString::from_wide(std::slice::from_raw_parts(path, length));
-            CoTaskMemFree(path.cast());
-            PathBuf::from(folder)
+        let folder = std::ffi::OsString::from_wide(std::slice::from_raw_parts(path, length));
+        CoTaskMemFree(path.cast());
+        PathBuf::from(folder)
+    })
+}
+
+fn process_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return false;
+    }
+    let mut code = 0u32;
+    let alive = unsafe { GetExitCodeProcess(handle, &mut code) } != 0 && code == STILL_ACTIVE as u32;
+    unsafe {
+        CloseHandle(handle);
+    }
+    alive
+}
+
+impl DownloadDirectory {
+    pub fn remove_stale() {
+        let Ok(base) = program_files() else {
+            return;
         };
+        let Ok(entries) = std::fs::read_dir(&base) else {
+            return;
+        };
+        let own = std::process::id();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Some(pid) = name
+                .strip_prefix("Overload-")
+                .and_then(|rest| rest.split('-').next())
+                .and_then(|pid| pid.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            if pid != own && !process_alive(pid) && entry.path().is_dir() {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+
+    pub fn new() -> Result<Self, String> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let base = program_files()?;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|err| err.to_string())?;
@@ -381,7 +462,7 @@ impl DownloadDirectory {
             now.as_nanos(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        std::fs::create_dir(&directory).map_err(|err| format!("{}: {err}", directory.display()))?;
+        std::fs::create_dir(&directory).map_err(|err| err.to_string())?;
         Ok(Self(directory))
     }
 
