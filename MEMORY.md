@@ -5,7 +5,7 @@
 - Never write code comments (`//`, `/* */`, `#` in TOML) in any source or config file.
 - Never use emojis anywhere (UI, code, docs, replies).
 - Never include AI/model attributions in git commits or PRs; commits must be short, direct, English, on `main`, staging only files edited by this agent.
-- For subagents use delegate_task on claudeAgent (Newway) with the Claude ladder: Opus 5.5 flags the [cyber] axis on Defender/security-adjacent briefs, so use claude-opus-4-8 (effort xhigh for review, high for implementation); claude-opus-4-7 is the known-good floor. The native Agent tool is pinned to the session model via CLAUDE_CODE_SUBAGENT_MODEL and is never Opus.
+- Subagents always run on Opus 5.5 (`claude-opus-5-5`), effort xhigh for review and high for implementation. The user rejected Opus 4.8 and 4.7: never pick an older Opus rung, not even as a [cyber] fallback, without asking first.
 - Natural everyday wording in all 6 languages (PT-BR, EN, ES, DE, RU, ZH-CN).
 
 ## Technical Pitfalls Caught & Prevented
