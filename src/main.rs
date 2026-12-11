@@ -88,7 +88,67 @@ pub fn load_windows_fonts(ctx: &egui::Context, include_cjk: bool) {
     ctx.set_fonts(fonts);
 }
 
+#[cfg(target_os = "windows")]
+fn focus_running_instance() -> bool {
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS,
+    };
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    };
+
+    let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let mutex_name = wide("Local\\OverloadOptimizer");
+    let class_name = wide("Window Class");
+    let title = wide("Overload Optimizer");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let (handle, running) = unsafe {
+            let handle = CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr());
+            let error = GetLastError();
+            let running = if handle.is_null() {
+                error == ERROR_ACCESS_DENIED
+            } else {
+                error == ERROR_ALREADY_EXISTS
+            };
+            (handle, running)
+        };
+        if !running {
+            return false;
+        }
+        let found = unsafe {
+            let hwnd = FindWindowW(class_name.as_ptr(), title.as_ptr());
+            if !hwnd.is_null() {
+                if IsIconic(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                }
+                SetForegroundWindow(hwnd);
+            }
+            !hwnd.is_null()
+        };
+        if !handle.is_null() {
+            unsafe {
+                CloseHandle(handle);
+            }
+        }
+        if found || Instant::now() >= deadline {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn focus_running_instance() -> bool {
+    false
+}
+
 fn main() -> eframe::Result {
+    if focus_running_instance() {
+        return Ok(());
+    }
     let viewport = egui::ViewportBuilder::default()
         .with_title("Overload Optimizer")
         .with_inner_size([1080.0, 680.0])

@@ -71,17 +71,6 @@ fn decode_oem(bytes: &[u8]) -> String {
     String::from_utf16_lossy(&wide)
 }
 
-pub fn run_with_timeout(
-    program: &str,
-    args: &[&str],
-    capture: bool,
-    timeout: std::time::Duration,
-) -> Result<(i32, String), String> {
-    let mut command = Command::new(program);
-    command.args(args);
-    run_command_with_timeout(command, capture, timeout)
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunError {
     Start(String, String),
@@ -114,14 +103,6 @@ pub fn run_process(
     run_command_inner(command, capture, timeout, cancel)
 }
 
-pub fn run_command_with_timeout(
-    command: Command,
-    capture: bool,
-    timeout: std::time::Duration,
-) -> Result<(i32, String), String> {
-    run_command_inner(command, capture, timeout, None).map_err(|err| err.to_string())
-}
-
 pub fn run_command(
     command: Command,
     capture: bool,
@@ -131,11 +112,60 @@ pub fn run_command(
 }
 
 fn run_command_inner(
-    mut command: Command,
+    command: Command,
     capture: bool,
     timeout: std::time::Duration,
     cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<(i32, String), RunError> {
+    let (code, stdout, stderr) = run_command_split(command, capture, timeout, cancel)?;
+    let text = match (stdout.is_empty(), stderr.is_empty()) {
+        (_, true) => stdout,
+        (true, false) => stderr,
+        (false, false) => format!("{stdout}\n{stderr}"),
+    };
+    Ok((code, text))
+}
+
+pub fn run_hidden_timeout(
+    program: &str,
+    args: &[&str],
+    timeout: std::time::Duration,
+) -> Result<CmdOutput, RunError> {
+    let mut command = Command::new(program);
+    command.args(args);
+    let (code, stdout, stderr) = run_command_split(command, true, timeout, None)?;
+    Ok(CmdOutput {
+        success: code == 0,
+        stdout,
+        stderr,
+    })
+}
+
+pub fn run_powershell_timeout(
+    script: &str,
+    timeout: std::time::Duration,
+) -> Result<CmdOutput, RunError> {
+    let script = format!("$ProgressPreference='SilentlyContinue'; {}", script);
+    run_hidden_timeout(
+        "powershell.exe",
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &script,
+        ],
+        timeout,
+    )
+}
+
+fn run_command_split(
+    mut command: Command,
+    capture: bool,
+    timeout: std::time::Duration,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<(i32, String, String), RunError> {
     use std::io::Read;
     use std::process::Stdio;
     let program = command.get_program().to_string_lossy().into_owned();
@@ -151,17 +181,18 @@ fn run_command_inner(
         .spawn()
         .map_err(|e| RunError::Start(program.clone(), e.to_string()))?;
     let job = ProcessJob::attach(&child);
-    let readers: Vec<std::thread::JoinHandle<Vec<u8>>> = [
+    let readers: Vec<Option<std::thread::JoinHandle<Vec<u8>>>> = [
         child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
         child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
     ]
     .into_iter()
-    .flatten()
-    .map(|mut stream| {
-        std::thread::spawn(move || {
-            let mut buffer = Vec::new();
-            let _ = stream.read_to_end(&mut buffer);
-            buffer
+    .map(|stream| {
+        stream.map(|mut stream| {
+            std::thread::spawn(move || {
+                let mut buffer = Vec::new();
+                let _ = stream.read_to_end(&mut buffer);
+                buffer
+            })
         })
     })
     .collect();
@@ -181,7 +212,7 @@ fn run_command_inner(
             });
         }
         match child.try_wait() {
-            Ok(Some(exit)) if readers.iter().all(std::thread::JoinHandle::is_finished) => break exit,
+            Ok(Some(exit)) if readers.iter().flatten().all(std::thread::JoinHandle::is_finished) => break exit,
             Ok(_) => {}
             Err(e) => {
                 if let Some(job) = &job {
@@ -194,19 +225,15 @@ fn run_command_inner(
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
     };
-    let mut text = String::new();
-    for reader in readers {
-        if let Ok(bytes) = reader.join() {
-            let part = decode_console_output(&bytes);
-            if !part.is_empty() {
-                if !text.is_empty() {
-                    text.push('\n');
-                }
-                text.push_str(&part);
-            }
-        }
-    }
-    Ok((status.code().unwrap_or(-1), text))
+    let mut streams = readers.into_iter().map(|reader| {
+        reader
+            .and_then(|handle| handle.join().ok())
+            .map(|bytes| decode_console_output(&bytes))
+            .unwrap_or_default()
+    });
+    let stdout = streams.next().unwrap_or_default();
+    let stderr = streams.next().unwrap_or_default();
+    Ok((status.code().unwrap_or(-1), stdout, stderr))
 }
 
 struct ProcessJob(windows_sys::Win32::Foundation::HANDLE);
@@ -324,6 +351,35 @@ pub fn delete_reg_value(hive: Hive, path: &str, name: &str) -> Result<(), String
     }
 }
 
+pub fn reg_key_exists(hive: Hive, path: &str) -> bool {
+    root_key(hive).open_subkey_with_flags(path, KEY_READ).is_ok()
+}
+
+pub fn reg_key_is_empty_tree(hive: Hive, path: &str) -> bool {
+    fn empty(key: &RegKey) -> bool {
+        let Ok(info) = key.query_info() else {
+            return false;
+        };
+        info.values == 0
+            && key.enum_keys().all(|name| {
+                name.ok()
+                    .and_then(|name| key.open_subkey_with_flags(name, KEY_READ).ok())
+                    .is_some_and(|sub| empty(&sub))
+            })
+    }
+    root_key(hive)
+        .open_subkey_with_flags(path, KEY_READ)
+        .is_ok_and(|key| empty(&key))
+}
+
+pub fn delete_reg_tree(hive: Hive, path: &str) -> Result<(), String> {
+    match root_key(hive).delete_subkey_all(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Reg del {}: {}", path, e)),
+    }
+}
+
 pub fn restore_reg_snapshot(
     hive: Hive,
     path: &str,
@@ -430,6 +486,22 @@ pub fn is_task_disabled(task_path: &str) -> Option<bool> {
     Some(trimmed.eq_ignore_ascii_case("Disabled"))
 }
 
+pub fn task_disabled_state(task_path: &str) -> Result<Option<bool>, String> {
+    let dir = task_dir(task_path).replace('\'', "''");
+    let leaf = task_leaf(task_path).replace('\'', "''");
+    let script = format!(
+        "$t = Get-ScheduledTask -TaskPath '{}' -TaskName '{}' -ErrorAction SilentlyContinue; if ($t) {{ Write-Output $t.State }} else {{ Write-Output 'MISSING' }}",
+        dir, leaf
+    );
+    let out = run_powershell_timeout(&script, std::time::Duration::from_secs(60))
+        .map_err(|err| err.to_string())?;
+    match out.stdout.trim() {
+        "" => Err(format!("Task {}: {}", task_path, out.stderr)),
+        "MISSING" => Ok(None),
+        state => Ok(Some(state.eq_ignore_ascii_case("Disabled"))),
+    }
+}
+
 pub fn set_task_enabled(task_path: &str, enabled: bool) -> Result<(), String> {
     let dir = task_dir(task_path).replace('\'', "''");
     let leaf = task_leaf(task_path).replace('\'', "''");
@@ -472,7 +544,24 @@ fn task_leaf(task_path: &str) -> String {
 }
 
 pub fn restart_explorer() {
-    let _ = run_powershell(
-        "Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue; Start-Process explorer.exe",
+    const NO_SHELL_EXIT: i32 = 3;
+    let script = "$ProgressPreference='SilentlyContinue'; $session = (Get-Process -Id $PID).SessionId; $old = @(Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session }); $ids = @($old | ForEach-Object { $_.Id }); $old | Stop-Process -Force -ErrorAction SilentlyContinue; $old | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue; $deadline = (Get-Date).AddSeconds(10); do { Start-Sleep -Milliseconds 250; $new = @(Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session -and $ids -notcontains $_.Id }) } until ($new.Count -gt 0 -or (Get-Date) -gt $deadline); if ($new.Count -eq 0) { exit 3 }";
+    let outcome = run_process(
+        "powershell.exe",
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ],
+        false,
+        std::time::Duration::from_secs(30),
+        None,
     );
+    if matches!(outcome, Ok((NO_SHELL_EXIT, _))) {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+        let _ = spawn_detached(&format!("{}\\explorer.exe", root), &[]);
+    }
 }

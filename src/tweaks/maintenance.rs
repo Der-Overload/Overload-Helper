@@ -1,9 +1,32 @@
+use super::drivers::{system_tool, tool_failure, Failure, RestoreIssue};
+use super::ActionIssue;
 use crate::system::exec::{
-    read_service_start, run_hidden, run_powershell, start_service, stop_service, write_dword, Hive,
+    delete_reg_value, read_dword, read_service_start, run_process, start_service, stop_service,
+    write_dword, Hive, RunError,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+const DISM_TIMEOUT: Duration = Duration::from_secs(3 * 60 * 60);
+const RESTORE_TIMEOUT: Duration = Duration::from_secs(300);
+const RESTORE_KEY: &str = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\SystemRestore";
+const RESTORE_POLICY: &str = "SOFTWARE\\Policies\\Microsoft\\Windows NT\\SystemRestore";
+const RESTORE_FREQUENCY: &str = "SystemRestorePointCreationFrequency";
+const RESTORE_SCRIPT: &str = r#"$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$ErrorActionPreference = 'Stop'
+try {
+  Enable-ComputerRestore -Drive ($env:SystemDrive + '\') -ErrorAction SilentlyContinue
+  $description = 'Overload Optimizer ' + [Guid]::NewGuid().ToString('N')
+  $result = ([wmiclass]'\\.\root\default:SystemRestore').CreateRestorePoint($description, 12, 100)
+  $code = [int]$result.ReturnValue
+  if ($code -ne 0) { 'CODE ' + $code; exit }
+  $point = Get-ComputerRestorePoint | Where-Object Description -eq $description | Select-Object -First 1
+  if ($point) { 'FOUND' } else { 'CODE MISSING' }
+} catch {
+  'CODE ' + ('0x{0:X8}' -f $_.Exception.HResult)
+}"#;
 
 fn clean_directory_contents(dir: &Path) -> (u64, u64) {
     let mut freed_bytes: u64 = 0;
@@ -69,7 +92,7 @@ fn format_size(bytes: u64) -> String {
     }
 }
 
-pub fn clean_temp_files() -> Result<String, String> {
+pub fn clean_temp_files() -> String {
     let mut total_bytes: u64 = 0;
     let mut total_items: u64 = 0;
 
@@ -86,10 +109,10 @@ pub fn clean_temp_files() -> Result<String, String> {
         total_items += c;
     }
 
-    Ok(format!("{} ({})", format_size(total_bytes), total_items))
+    format!("{} ({})", format_size(total_bytes), total_items)
 }
 
-pub fn clean_update_cache() -> Result<String, String> {
+pub fn clean_update_cache() -> String {
     let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
     let wuauserv_disabled = read_service_start("wuauserv") == Some(4);
     let bits_disabled = read_service_start("BITS") == Some(4);
@@ -108,11 +131,11 @@ pub fn clean_update_cache() -> Result<String, String> {
         start_service("BITS");
     }
 
-    Ok(format!("{} ({})", format_size(bytes), items))
+    format!("{} ({})", format_size(bytes), items)
 }
 
 #[cfg(target_os = "windows")]
-pub fn empty_recycle_bin() -> Result<String, String> {
+pub fn empty_recycle_bin() -> Result<String, ActionIssue> {
     use windows_sys::Win32::UI::Shell::{
         SHEmptyRecycleBinW, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND,
     };
@@ -127,48 +150,102 @@ pub fn empty_recycle_bin() -> Result<String, String> {
     if hr == 0 || hr == -2147418113 {
         Ok(String::new())
     } else {
-        Err(format!("SHEmptyRecycleBinW (0x{:08X})", hr as u32))
+        Err(ActionIssue::RecycleBinFailed(hr))
     }
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn empty_recycle_bin() -> Result<String, String> {
+pub fn empty_recycle_bin() -> Result<String, ActionIssue> {
     Ok(String::new())
 }
 
-pub fn cleanup_winsxs() -> Result<String, String> {
-    let out = run_hidden(
-        "dism.exe",
-        &["/Online", "/Cleanup-Image", "/StartComponentCleanup"],
-    )?;
-    if out.success {
-        Ok(String::new())
-    } else {
-        Err(if out.stderr.is_empty() {
-            out.stdout
-        } else {
-            out.stderr
-        })
+fn run_issue(error: RunError) -> ActionIssue {
+    match error {
+        RunError::Timeout(_) | RunError::Cancelled(_) => ActionIssue::Timeout,
+        RunError::Start(program, _) | RunError::Wait(program, _) => ActionIssue::ToolStartFailed(
+            Path::new(&program)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or(program),
+        ),
     }
 }
 
-pub fn create_restore_point() -> Result<String, String> {
-    let _ = write_dword(
-        Hive::Hklm,
-        "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\SystemRestore",
-        "SystemRestorePointCreationFrequency",
-        0,
-    );
-    let out = run_powershell(
-        "Enable-ComputerRestore -Drive ($env:SystemDrive + '\\') -ErrorAction SilentlyContinue; Checkpoint-Computer -Description 'Overload Optimizer' -RestorePointType 'MODIFY_SETTINGS' -ErrorAction Stop",
-    )?;
-    if out.success {
+pub fn cleanup_winsxs() -> Result<String, ActionIssue> {
+    let (code, _) = run_process(
+        "dism.exe",
+        &["/Online", "/Cleanup-Image", "/StartComponentCleanup"],
+        false,
+        DISM_TIMEOUT,
+        None,
+    )
+    .map_err(run_issue)?;
+    if code == 0 {
         Ok(String::new())
     } else {
-        Err(if out.stderr.is_empty() {
-            "System Protection error".to_string()
-        } else {
-            out.stderr
-        })
+        Err(ActionIssue::ComponentCleanupFailed(code))
+    }
+}
+
+pub fn create_restore_point() -> Result<String, ActionIssue> {
+    if read_dword(Hive::Hklm, RESTORE_POLICY, "DisableSR") == Some(1) {
+        return Err(ActionIssue::RestorePoint(RestoreIssue::DisabledByPolicy));
+    }
+    let previous = read_dword(Hive::Hklm, RESTORE_KEY, RESTORE_FREQUENCY);
+    let overridden = previous != Some(0)
+        && write_dword(Hive::Hklm, RESTORE_KEY, RESTORE_FREQUENCY, 0).is_ok();
+    let result = run_process(
+        &system_tool("WindowsPowerShell\\v1.0\\powershell.exe"),
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            RESTORE_SCRIPT,
+        ],
+        true,
+        RESTORE_TIMEOUT,
+        None,
+    );
+    let rolled_back = !overridden
+        || match previous {
+            Some(value) => write_dword(Hive::Hklm, RESTORE_KEY, RESTORE_FREQUENCY, value),
+            None => delete_reg_value(Hive::Hklm, RESTORE_KEY, RESTORE_FREQUENCY),
+        }
+        .is_ok();
+    let created = restore_point_outcome(result);
+    match (created, rolled_back) {
+        (Ok(()), true) => Ok(String::new()),
+        (Err(issue), true) => Err(ActionIssue::RestorePoint(issue)),
+        (created, false) => Err(ActionIssue::RestoreFrequencyKept(created.err())),
+    }
+}
+
+fn restore_point_outcome(result: Result<(i32, String), RunError>) -> Result<(), RestoreIssue> {
+    let (code, output) = result.map_err(|error| match error {
+        RunError::Timeout(_) | RunError::Cancelled(_) => RestoreIssue::TimedOut,
+        other => RestoreIssue::Failed(Failure::from(other)),
+    })?;
+    if output.lines().any(|line| line.trim() == "FOUND") {
+        return Ok(());
+    }
+    let tag = output
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("CODE "))
+        .map(str::trim);
+    Err(match tag {
+        Some(tag) => restore_issue(tag),
+        None => RestoreIssue::Failed(tool_failure("PowerShell", code, &output)),
+    })
+}
+
+fn restore_issue(code: &str) -> RestoreIssue {
+    match code.to_ascii_uppercase().as_str() {
+        "1058" | "0X80070422" => RestoreIssue::Disabled,
+        "112" | "0X80070070" => RestoreIssue::LowDisk,
+        "1460" => RestoreIssue::TimedOut,
+        "MISSING" => RestoreIssue::NotCreated,
+        _ => RestoreIssue::Failed(Failure::Windows(code.replace("0X", "0x"))),
     }
 }

@@ -428,10 +428,13 @@ fn process_alive(pid: u32) -> bool {
 
 impl DownloadDirectory {
     pub fn remove_stale() {
-        let Ok(base) = program_files() else {
-            return;
-        };
-        let Ok(entries) = std::fs::read_dir(&base) else {
+        if let Ok(base) = program_files() {
+            Self::remove_stale_in(&base, &[]);
+        }
+    }
+
+    pub fn remove_stale_in(base: &Path, keep: &[PathBuf]) {
+        let Ok(entries) = std::fs::read_dir(base) else {
             return;
         };
         let own = std::process::id();
@@ -444,15 +447,23 @@ impl DownloadDirectory {
             else {
                 continue;
             };
-            if pid != own && !process_alive(pid) && entry.path().is_dir() {
+            if pid != own
+                && !process_alive(pid)
+                && entry.path().is_dir()
+                && !keep.iter().any(|path| path.starts_with(entry.path()))
+            {
                 let _ = std::fs::remove_dir_all(entry.path());
             }
         }
     }
 
     pub fn new() -> Result<Self, String> {
+        Self::new_in(&program_files()?)
+    }
+
+    pub fn new_in(base: &Path) -> Result<Self, String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let base = program_files()?;
+        std::fs::create_dir_all(base).map_err(|err| err.to_string())?;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|err| err.to_string())?;
@@ -468,6 +479,10 @@ impl DownloadDirectory {
 
     pub fn path(&self) -> &Path {
         &self.0
+    }
+
+    pub fn persist(self) {
+        let _ = std::mem::ManuallyDrop::new(self);
     }
 }
 
@@ -510,6 +525,90 @@ pub fn verify_installer(path: &Path) -> Result<(), String> {
     } else {
         Err(format!("{}: Authenticode {status:#010X}", path.display()))
     }
+}
+
+struct HashHandle(*mut c_void);
+
+impl Drop for HashHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                windows_sys::Win32::Security::Cryptography::BCryptDestroyHash(self.0);
+            }
+        }
+    }
+}
+
+pub enum DigestError {
+    Read(std::io::Error),
+    Crypto(String),
+}
+
+pub fn file_digest_base64(path: &Path, sha256: bool) -> Result<String, DigestError> {
+    use std::io::Read;
+    use windows_sys::Win32::Security::Cryptography::{
+        BCryptCreateHash, BCryptFinishHash, BCryptHashData, BCRYPT_SHA1_ALG_HANDLE,
+        BCRYPT_SHA256_ALG_HANDLE,
+    };
+    let (algorithm, size) = if sha256 {
+        (BCRYPT_SHA256_ALG_HANDLE, 32)
+    } else {
+        (BCRYPT_SHA1_ALG_HANDLE, 20)
+    };
+    let mut handle = HashHandle(std::ptr::null_mut());
+    let status = unsafe {
+        BCryptCreateHash(
+            algorithm,
+            &mut handle.0,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null(),
+            0,
+            0,
+        )
+    };
+    if status != 0 || handle.0.is_null() {
+        return Err(DigestError::Crypto(format!("BCryptCreateHash {status:#010X}")));
+    }
+    let mut file = std::fs::File::open(path).map_err(DigestError::Read)?;
+    let mut buffer = vec![0u8; CHUNK];
+    loop {
+        let read = file.read(&mut buffer).map_err(DigestError::Read)?;
+        if read == 0 {
+            break;
+        }
+        let status = unsafe { BCryptHashData(handle.0, buffer.as_ptr(), read as u32, 0) };
+        if status != 0 {
+            return Err(DigestError::Crypto(format!("BCryptHashData {status:#010X}")));
+        }
+    }
+    let mut digest = vec![0u8; size];
+    let status = unsafe { BCryptFinishHash(handle.0, digest.as_mut_ptr(), size as u32, 0) };
+    if status != 0 {
+        return Err(DigestError::Crypto(format!("BCryptFinishHash {status:#010X}")));
+    }
+    Ok(base64(&digest))
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            chunk.get(1).copied().unwrap_or(0),
+            chunk.get(2).copied().unwrap_or(0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for (i, shift) in [18u32, 12, 6, 0].into_iter().enumerate() {
+            if i <= chunk.len() {
+                out.push(ALPHABET[((n >> shift) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
 }
 
 pub fn url_encode(text: &str) -> String {

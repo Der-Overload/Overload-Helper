@@ -111,6 +111,11 @@ impl GlassPalette {
     }
 
     pub fn apply_to_egui(&self, ctx: &egui::Context) {
+        ctx.set_theme(if self.is_dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        });
         let mut visuals = if self.is_dark {
             Visuals::dark()
         } else {

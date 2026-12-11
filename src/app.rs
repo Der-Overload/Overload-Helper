@@ -12,13 +12,14 @@ use crate::tweaks::drivers::{
 use crate::tweaks::runtimes::{self, ComponentId, ComponentState, ComponentStatus};
 use crate::tweaks::startup::{self, StartupItem};
 use crate::tweaks::{
-    apply_tweak, debloat, defender, network, refresh_tweak_state, run_action, scan_all, ActionId,
-    Category, read_tweak_status, PresetKind, TweakId, TweakStates, TweakStatus,
+    apply_tweak_reported, debloat, defender, network, refresh_tweak_state, revert_tweak,
+    run_action, scan_all, ActionId, Category, read_tweak_status, PresetKind, TweakId, TweakIssue,
+    TweakStates, TweakStatus,
 };
 use crate::ui::theme::GlassPalette;
 use crate::ui::views::{
-    render_confirm_modal, render_main_view, render_toast, tweak_confirm_text,
-    uninstall_confirm_body, ViewContext,
+    render_confirm_modal, render_main_view, render_toast, search_is_section_local,
+    tweak_confirm_text, uninstall_confirm_body, ViewContext,
 };
 use crate::ui::widgets::{
     caption_button, handle_window_resize_borders, icon, icon_button, icon_font, nav_item,
@@ -74,8 +75,10 @@ pub enum PendingCommand {
     ToggleStartup(StartupItem),
     UndoStartup(String, bool),
     RevertSingleBackup(TweakId),
+    RequestRestoreAll,
     RestoreAllBackups,
     ApplyPreset(PresetKind),
+    RequestAction(ActionId),
     RunAction(ActionId),
     RescanAll,
     ApplyReviewedProfile(Vec<(TweakId, bool)>, bool),
@@ -102,6 +105,7 @@ pub enum UiAction {
     SelectFactoryApp(String),
     SetFactoryAllUsers(bool),
     SetFactoryDeprovision(bool),
+    OpenCategory(Category),
 }
 
 pub struct DriverPage {
@@ -227,7 +231,15 @@ enum WorkerNotice {
     AppRemoved(String),
     AppKept(String),
     AppxRemoved(AppxRemovalReport),
-    Error(String),
+    Failed(Issue),
+}
+
+enum Issue {
+    Startup(startup::StartupError),
+    Uninstall(String, apps::UninstallError),
+    Appx(debloat::AppxError),
+    Action(crate::tweaks::ActionIssue),
+    Tweak(Vec<TweakIssue>),
 }
 
 struct WorkerResult {
@@ -264,6 +276,8 @@ enum ConfirmTarget {
     Drivers(Vec<InstallJob>),
     DriversNoRestore(Vec<InstallJob>, RestoreIssue),
     Rollback(HistoryEntry),
+    RestoreAll,
+    Action(ActionId),
 }
 
 struct IconResult {
@@ -279,6 +293,7 @@ pub struct OverloadApp {
     backup: BackupStore,
     chrome_needs_refresh: bool,
     last_dark: Option<bool>,
+    last_system_theme: Option<egui::Theme>,
     cjk_loaded: bool,
     logo_src: Option<[image::RgbaImage; 2]>,
     logo_cache: Vec<(u32, [TextureHandle; 2])>,
@@ -341,6 +356,7 @@ impl OverloadApp {
         let is_dark = Self::resolve_dark(settings.theme_mode, sys.system_dark_mode);
         apply_window_chrome(Self::extract_hwnd(cc), sys.build_number, is_dark);
         GlassPalette::build(is_dark).apply_to_egui(&cc.egui_ctx);
+        cc.egui_ctx.options_mut(|options| options.zoom_with_keyboard = false);
 
         let hwnd = Self::extract_hwnd(cc);
         crate::system::dwm::apply_window_icon(hwnd);
@@ -353,6 +369,7 @@ impl OverloadApp {
             backup,
             chrome_needs_refresh: false,
             last_dark: Some(is_dark),
+            last_system_theme: None,
             cjk_loaded,
             logo_src: Self::load_logo_sources(),
             logo_cache: Vec::new(),
@@ -594,6 +611,16 @@ impl OverloadApp {
                 self.pending_confirm = Some(ConfirmTarget::App(app));
                 return;
             }
+            PendingCommand::RequestRestoreAll => {
+                if self.backup.count() > 0 {
+                    self.pending_confirm = Some(ConfirmTarget::RestoreAll);
+                }
+                return;
+            }
+            PendingCommand::RequestAction(action) => {
+                self.pending_confirm = Some(ConfirmTarget::Action(action));
+                return;
+            }
             PendingCommand::ApplyPreset(preset) => {
                 self.review_profile(preset.tweaks(&self.sys).into_iter().map(|id| (id, true)).collect(), true);
                 return;
@@ -629,7 +656,7 @@ impl OverloadApp {
             let (notice, undo_entry, need_full_scan) = match cmd {
                 PendingCommand::ToggleTweak(id, target) => {
                     let previous = cur_states.status(id);
-                    let result = apply_tweak(id, target, &mut backup, &sys);
+                    let result = apply_tweak_reported(id, target, &mut backup, &sys);
                     refresh_tweak_state(&mut cur_states, id, &sys);
                     match result {
                         Ok(_) => {
@@ -645,29 +672,29 @@ impl OverloadApp {
                             };
                             (notice, undo, false)
                         }
-                        Err(err) => (WorkerNotice::Error(err), None, false),
+                        Err(err) => (WorkerNotice::Failed(Issue::Tweak(vec![err])), None, false),
                     }
                 }
                 PendingCommand::UndoTweak(id, target) => {
-                    let result = apply_tweak(id, target, &mut backup, &sys);
+                    let result = apply_tweak_reported(id, target, &mut backup, &sys);
                     refresh_tweak_state(&mut cur_states, id, &sys);
                     match result {
                         Ok(_) => {
                             undo_succeeded = true;
                             (WorkerNotice::TweakDone(id, target), None, false)
                         }
-                        Err(err) => (WorkerNotice::Error(err), None, false),
+                        Err(err) => (WorkerNotice::Failed(Issue::Tweak(vec![err])), None, false),
                     }
                 }
                 PendingCommand::RevertSingleBackup(id) => {
-                    let result = apply_tweak(id, false, &mut backup, &sys);
+                    let result = revert_tweak(id, &mut backup, &sys);
                     refresh_tweak_state(&mut cur_states, id, &sys);
                     match result {
                         Ok(_) => {
                             restored_tweaks.push(id);
                             (WorkerNotice::TweakDone(id, false), None, false)
                         }
-                        Err(err) => (WorkerNotice::Error(err), None, false),
+                        Err(err) => (WorkerNotice::Failed(Issue::Tweak(vec![err])), None, false),
                     }
                 }
                 PendingCommand::RestoreAllBackups => {
@@ -677,7 +704,7 @@ impl OverloadApp {
                     let mut restored = 0usize;
                     for key in keys {
                         if let Some(id) = TweakId::from_key(&key) {
-                            match apply_tweak(id, false, &mut backup, &sys) {
+                            match revert_tweak(id, &mut backup, &sys) {
                                 Ok(_) => {
                                     restored_tweaks.push(id);
                                     restored += 1;
@@ -687,14 +714,14 @@ impl OverloadApp {
                         } else {
                             match backup.restore_entry(&key) {
                                 Ok(_) => restored += 1,
-                                Err(e) => errs.push(e),
+                                Err(e) => errs.push(TweakIssue::Raw(e)),
                             }
                         }
                     }
                     let n = if errs.is_empty() {
                         WorkerNotice::RestoredAll(restored)
                     } else {
-                        WorkerNotice::Error(errs.join(" | "))
+                        WorkerNotice::Failed(Issue::Tweak(errs))
                     };
                     (n, None, true)
                 }
@@ -712,7 +739,7 @@ impl OverloadApp {
                         }
                         (WorkerNotice::ActionDone(action, detail), None, false)
                     }
-                    Err(err) => (WorkerNotice::Error(err), None, false),
+                    Err(err) => (WorkerNotice::Failed(Issue::Action(err)), None, false),
                 },
                 PendingCommand::RescanAll => {
                     if rescan_apps {
@@ -736,26 +763,34 @@ impl OverloadApp {
                     startup_result = Some(startup::list_startup_items());
                     match outcome {
                         Ok(_) => (WorkerNotice::None, Some(UndoEntry::Startup(item.id, item.status.is_enabled())), false),
-                        Err(err) => (WorkerNotice::Error(err), None, false),
+                        Err(err) => (WorkerNotice::Failed(Issue::Startup(err)), None, false),
                     }
                 }
                 PendingCommand::UndoStartup(id, enabled) => {
-                    let outcome = startup::list_startup_items().and_then(|items| {
-                        let item = items.iter().find(|item| item.id == id)
-                            .ok_or_else(|| id.clone())?;
-                        if item.status.is_enabled() == enabled {
-                            Ok(item.status)
-                        } else {
-                            startup::set_startup_enabled(item, enabled)
-                        }
-                    });
+                    let outcome = startup::list_startup_items()
+                        .map_err(startup::StartupError::Windows)
+                        .and_then(|items| {
+                            let item = items.iter().find(|item| item.id == id)
+                                .ok_or(startup::StartupError::Missing)?;
+                            if item.status.is_enabled() == enabled {
+                                Ok(item.status)
+                            } else {
+                                startup::set_startup_enabled(item, enabled)
+                            }
+                        });
                     startup_result = Some(startup::list_startup_items());
                     match outcome {
                         Ok(_) => {
                             undo_succeeded = true;
                             (WorkerNotice::None, None, false)
                         }
-                        Err(err) => (WorkerNotice::Error(err), None, false),
+                        Err(err) => {
+                            undo_succeeded = !matches!(
+                                err,
+                                startup::StartupError::AccessDenied | startup::StartupError::Windows(_)
+                            );
+                            (WorkerNotice::Failed(Issue::Startup(err)), None, false)
+                        }
                     }
                 }
                 PendingCommand::UninstallApp(app) => {
@@ -767,7 +802,7 @@ impl OverloadApp {
                     }
                     apps_result = Some(fresh);
                     let notice = match outcome {
-                        Err(err) => WorkerNotice::Error(format!("{}: {}", app.name, err)),
+                        Err(err) => WorkerNotice::Failed(Issue::Uninstall(app.name.clone(), err)),
                         _ if removed => WorkerNotice::AppRemoved(app.name.clone()),
                         _ => WorkerNotice::AppKept(app.name.clone()),
                     };
@@ -781,7 +816,7 @@ impl OverloadApp {
                     }
                     let notice = match result {
                         Ok(report) => WorkerNotice::AppxRemoved(report),
-                        Err(err) => WorkerNotice::Error(err),
+                        Err(err) => WorkerNotice::Failed(Issue::Appx(err)),
                     };
                     (notice, None, false)
                 }
@@ -793,7 +828,7 @@ impl OverloadApp {
                         if !should_change_profile(status, desired, backup.has_backup(id.key())) {
                             continue;
                         }
-                        let outcome = apply_tweak(id, desired, &mut backup, &sys);
+                        let outcome = apply_tweak_reported(id, desired, &mut backup, &sys);
                         refresh_tweak_state(&mut cur_states, id, &sys);
                         match outcome {
                             Ok(_) => {
@@ -804,7 +839,7 @@ impl OverloadApp {
                         }
                     }
                     let notice = if !errs.is_empty() {
-                        WorkerNotice::Error(errs.join(" | "))
+                        WorkerNotice::Failed(Issue::Tweak(errs))
                     } else if preset {
                         WorkerNotice::PresetDone(applied)
                     } else {
@@ -814,6 +849,8 @@ impl OverloadApp {
                 }
                 PendingCommand::RequestConfirmation(_)
                 | PendingCommand::RequestUninstall(_)
+                | PendingCommand::RequestRestoreAll
+                | PendingCommand::RequestAction(_)
                 | PendingCommand::ApplyPreset(_)
                 | PendingCommand::ConfirmBloatRemoval
                 | PendingCommand::ReviewAppxRemoval(_) => {
@@ -842,7 +879,7 @@ impl OverloadApp {
         });
     }
 
-    fn export_profile(&mut self, strings: &Strings) {
+    fn export_profile(&mut self, strings: &Strings, frame: &eframe::Frame) {
         let mut map = BTreeMap::new();
         for (&id, &status) in &self.states.statuses {
             let desired = match status {
@@ -858,19 +895,21 @@ impl OverloadApp {
             tweaks: map,
         };
         if let Some(path) = rfd::FileDialog::new()
+            .set_parent(frame)
             .set_file_name("overload-profile.json")
             .add_filter("JSON", &["json"])
             .save_file()
         {
             match export.save_to_file(&path) {
                 Ok(()) => self.show_toast(strings.toast_exported(), false),
-                Err(e) => self.show_toast(e, true),
+                Err(e) => self.show_toast(strings.profile_error(e), true),
             }
         }
     }
 
-    fn import_profile(&mut self) {
+    fn import_profile(&mut self, strings: &Strings, frame: &eframe::Frame) {
         if let Some(path) = rfd::FileDialog::new()
+            .set_parent(frame)
             .add_filter("JSON", &["json"])
             .pick_file()
         {
@@ -881,21 +920,29 @@ impl OverloadApp {
                     }).collect();
                     self.review_profile(changes, false);
                 }
-                Err(e) => self.show_toast(e, true),
+                Err(e) => self.show_toast(strings.profile_error(e), true),
             }
         }
     }
 
 
     fn handle_hotkeys(&mut self, ctx: &egui::Context, pending: &mut Vec<PendingCommand>) {
+        let drivers_shortcut = ctx.input(|i| {
+            i.modifiers.matches_exact(egui::Modifiers::COMMAND) && i.key_pressed(Key::Minus)
+        });
         if self.pending_confirm.is_some() {
             if ctx.input(|i| i.key_pressed(Key::Escape)) {
-                self.pending_confirm = None;
+                if let Some(target) = self.pending_confirm.take() {
+                    self.dismiss_confirm(target, ctx);
+                }
             }
             return;
         }
 
         let typing = ctx.wants_keyboard_input();
+        if drivers_shortcut && !typing {
+            self.select_category(Category::Drivers);
+        }
         let mut trigger_undo = false;
         let mut toggle_theme = false;
         let mut open_settings = false;
@@ -958,6 +1005,14 @@ impl OverloadApp {
 
         if open_settings {
             self.open_settings();
+        }
+    }
+
+    fn dismiss_confirm(&mut self, target: ConfirmTarget, ctx: &egui::Context) {
+        if matches!(target, ConfirmTarget::DriversNoRestore(..))
+            && std::mem::take(&mut self.drivers.restart_search)
+        {
+            self.start_driver_search(ctx);
         }
     }
 
@@ -1088,6 +1143,7 @@ impl OverloadApp {
             return;
         }
         let page = &mut self.drivers;
+        page.restart_search = false;
         page.started = true;
         page.searching = true;
         page.search_cancelled = false;
@@ -1294,6 +1350,9 @@ impl OverloadApp {
                     } else if updated {
                         self.show_toast(strings.toast_drivers_done(reboot), false);
                     }
+                    if std::mem::take(&mut self.drivers.restart_search) {
+                        self.start_driver_search(ctx);
+                    }
                 }
             }
         }
@@ -1314,6 +1373,7 @@ impl eframe::App for OverloadApp {
         let mut apps_changed = false;
         while let Ok(res) = self.rx.try_recv() {
             self.busy = false;
+            let was_full_block = self.states.active.get(&TweakId::UpdatesFullBlock).copied().unwrap_or(false);
             self.states = res.states;
             self.backup = res.backup;
             self.sys.refresh_dynamic();
@@ -1343,18 +1403,20 @@ impl eframe::App for OverloadApp {
             self.factory_selection.retain(|id| self.states.bloat_apps.iter().any(|app| {
                 &app.package_id == id && !app.protected
             }));
+            let full_block_lifted = was_full_block
+                && !self.states.active.get(&TweakId::UpdatesFullBlock).copied().unwrap_or(false);
+            if full_block_lifted && self.drivers.started {
+                if self.drivers.searching || self.drivers.installing {
+                    self.drivers.restart_search = true;
+                } else {
+                    self.start_driver_search(ctx);
+                }
+            }
             match res.notice {
                 WorkerNotice::None => {}
                 WorkerNotice::Synced => self.show_toast(strings.toast_synced(), false),
                 WorkerNotice::TweakDone(id, enabled) => {
                     self.show_toast(strings.toast_tweak_done(id, enabled), false);
-                    if id == TweakId::UpdatesFullBlock && !enabled && self.drivers.started {
-                        if self.drivers.searching {
-                            self.drivers.restart_search = true;
-                        } else {
-                            self.start_driver_search(ctx);
-                        }
-                    }
                 }
                 WorkerNotice::TweakUnconfirmed(id) => {
                     self.show_toast(format!("{} · {}", strings.tweak_title(id), strings.tweak_status_label(self.states.status(id))), true);
@@ -1395,8 +1457,19 @@ impl eframe::App for OverloadApp {
                 WorkerNotice::AppKept(name) => {
                     self.show_toast(strings.toast_app_kept(&name), false);
                 }
-                WorkerNotice::Error(err) => {
-                    self.show_toast(err, true);
+                WorkerNotice::Failed(issue) => {
+                    let text = match &issue {
+                        Issue::Startup(err) => strings.startup_error(err),
+                        Issue::Uninstall(name, err) => strings.uninstall_error(name, err),
+                        Issue::Appx(err) => strings.appx_error(err),
+                        Issue::Action(err) => strings.action_issue(err),
+                        Issue::Tweak(errs) => errs
+                            .iter()
+                            .map(|err| strings.tweak_issue(err))
+                            .collect::<Vec<_>>()
+                            .join(" | "),
+                    };
+                    self.show_toast(text, true);
                 }
             }
         }
@@ -1427,18 +1500,29 @@ impl eframe::App for OverloadApp {
             }
         }
 
+        let system_theme = ctx.input(|i| i.raw.system_theme);
+        let mut system_theme_changed = false;
+        if system_theme != self.last_system_theme {
+            if self.last_system_theme.is_some() {
+                self.chrome_needs_refresh = true;
+                system_theme_changed = true;
+            }
+            self.last_system_theme = system_theme;
+        }
+
         if self.chrome_needs_refresh {
             self.chrome_needs_refresh = false;
             self.sys.refresh_dynamic();
-            let dark_now = Self::resolve_dark(self.settings.theme_mode, self.sys.system_dark_mode);
-            apply_window_chrome(Self::extract_hwnd(frame), self.sys.build_number, dark_now);
         }
 
         let is_dark = Self::resolve_dark(self.settings.theme_mode, self.sys.system_dark_mode);
         let pal = GlassPalette::build(is_dark);
         if self.last_dark != Some(is_dark) {
             pal.apply_to_egui(ctx);
+            apply_window_chrome(Self::extract_hwnd(frame), self.sys.build_number, is_dark);
             self.last_dark = Some(is_dark);
+        } else if system_theme_changed {
+            apply_window_chrome(Self::extract_hwnd(frame), self.sys.build_number, is_dark);
         }
 
         let strings = Strings::new(self.settings.language);
@@ -1661,7 +1745,12 @@ impl eframe::App for OverloadApp {
                     pos2(full.left() + 10.0, body_top + 4.0),
                     pos2(full.left() + nav_w - 10.0, full.bottom() - 10.0),
                 );
-                let searching = !self.search_query.trim().is_empty();
+                let searching = !self.search_query.trim().is_empty()
+                    && !search_is_section_local(
+                        self.settings.active_category,
+                        self.settings_open,
+                        self.settings.apps_section,
+                    );
 
                 let mut nav_ui = ui.new_child(
                     UiBuilder::new()
@@ -1789,7 +1878,7 @@ impl eframe::App for OverloadApp {
                 );
                 paint_glass(&painter, surface, 16, pal.surface, pal.surface_border, &pal);
 
-                let page_key = if !self.search_query.trim().is_empty() {
+                let page_key = if searching {
                     100usize
                 } else if self.settings_open {
                     99usize
@@ -1959,6 +2048,21 @@ impl eframe::App for OverloadApp {
                     &pal,
                 )
             }
+            Some(ConfirmTarget::RestoreAll) => {
+                let body = strings.restore_all_confirm_body(self.backup.count());
+                render_confirm_modal(
+                    ctx,
+                    strings.restore_all_confirm_title(),
+                    &body,
+                    strings.btn_revert_all(),
+                    &strings,
+                    &pal,
+                )
+            }
+            Some(ConfirmTarget::Action(action)) => {
+                let (title, body) = strings.action_confirm_text(*action);
+                render_confirm_modal(ctx, title, body, strings.btn_confirm(), &strings, &pal)
+            }
             None => None,
         };
         if let Some(confirmed) = decision {
@@ -1979,7 +2083,11 @@ impl eframe::App for OverloadApp {
                         ConfirmTarget::Rollback(entry) => {
                             self.start_driver_jobs(vec![InstallJob::Rollback(entry)], true, ctx)
                         }
+                        ConfirmTarget::RestoreAll => pending.push(PendingCommand::RestoreAllBackups),
+                        ConfirmTarget::Action(action) => pending.push(PendingCommand::RunAction(action)),
                     }
+                } else {
+                    self.dismiss_confirm(target, ctx);
                 }
             }
         }
@@ -2005,8 +2113,9 @@ impl eframe::App for OverloadApp {
             match action {
                 UiAction::SetTheme(mode) => self.set_theme(mode),
                 UiAction::SetLanguage(lang) => self.set_language(lang, ctx),
-                UiAction::ExportProfile => self.export_profile(&strings),
-                UiAction::ImportProfile => self.import_profile(),
+                UiAction::ExportProfile => self.export_profile(&strings, frame),
+                UiAction::ImportProfile => self.import_profile(&strings, frame),
+                UiAction::OpenCategory(cat) => self.select_category(cat),
                 UiAction::PrepareCjkFont => self.ensure_cjk_font(ctx),
                 UiAction::SelectAppsSection(section) => {
                     self.settings.apps_section = section;

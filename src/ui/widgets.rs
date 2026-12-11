@@ -61,6 +61,17 @@ fn hand_cursor(ui: &Ui, resp: &Response) {
     }
 }
 
+fn focus_ring(ui: &Ui, resp: &Response, rect: Rect, radius: u8, pal: &GlassPalette) {
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(radius),
+            Stroke::new(1.5_f32, pal.text_secondary),
+            StrokeKind::Inside,
+        );
+    }
+}
+
 pub fn paint_background(painter: &egui::Painter, rect: Rect, pal: &GlassPalette) {
     let mut mesh = Mesh::default();
     mesh.colored_vertex(rect.left_top(), pal.bg_top);
@@ -154,6 +165,7 @@ pub fn toggle(ui: &mut Ui, on: bool, enabled: bool, pal: &GlassPalette) -> Respo
     let knob_r = if hovered { 6.0 } else { 5.0 } + t;
     let x = egui::lerp((rect.left() + 10.0)..=(rect.right() - 10.0), t);
     painter.circle_filled(pos2(x, rect.center().y), knob_r, knob);
+    focus_ring(ui, &resp, rect.expand(3.0), 13, pal);
     resp
 }
 
@@ -223,6 +235,7 @@ pub fn button(
         FontId::proportional(13.0),
         fg,
     );
+    focus_ring(ui, &resp, rect.expand(3.0), 19, pal);
     resp
 }
 
@@ -246,6 +259,7 @@ pub fn icon_button(ui: &mut Ui, glyph: &str, enabled: bool, pal: &GlassPalette) 
         pal.text_secondary
     };
     painter.text(rect.center(), Align2::CENTER_CENTER, glyph, icon_font(14.0), color);
+    focus_ring(ui, &resp, rect, 8, pal);
     resp
 }
 
@@ -328,6 +342,8 @@ pub fn chip_at(
         FontId::proportional(13.0),
         fg,
     );
+    let radius = (rect.height() * 0.5) as u8;
+    focus_ring(ui, &resp, rect.expand(3.0), radius.saturating_add(3), pal);
     resp
 }
 
@@ -399,6 +415,7 @@ pub fn nav_item(
             }
         }
     }
+    focus_ring(ui, &resp, rect, 10, pal);
     resp
 }
 
@@ -671,6 +688,7 @@ pub fn segmented(
                 pal.text_secondary
             },
         );
+        focus_ring(ui, &resp, seg, 14, pal);
         if resp.clicked() && !is_sel {
             clicked = Some(idx);
         }

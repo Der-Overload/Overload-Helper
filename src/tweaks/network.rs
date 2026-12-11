@@ -1,8 +1,12 @@
+use super::ActionIssue;
 use crate::backup::{BackupStore, DnsBackupEntry, RegBackupEntry, TweakBackup};
 use crate::system::exec::{
-    delete_reg_value, read_dword, read_string, run_hidden, run_powershell, snapshot_dword,
-    write_dword, Hive,
+    delete_reg_value, read_dword, read_string, run_hidden, run_powershell, run_process,
+    snapshot_dword, write_dword, Hive, RunError,
 };
+use std::time::Duration;
+
+const NETWORK_COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 
 const DELIVERY_OPT: &str = "SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization";
 const TCPIP_INTERFACES: &str = "SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces";
@@ -81,9 +85,12 @@ fn snapshot_active_dns() -> Vec<DnsBackupEntry> {
         .collect()
 }
 
-fn remember_original_dns(backup: &mut BackupStore, snapshot: Vec<DnsBackupEntry>) -> Result<(), String> {
+fn remember_original_dns(backup: &mut BackupStore, snapshot: Vec<DnsBackupEntry>) -> Result<(), ActionIssue> {
+    if backup.load_error().is_some() {
+        return Err(ActionIssue::BackupFailed);
+    }
     if snapshot.is_empty() {
-        return Err("Could not save DNS for an active network adapter".into());
+        return Err(ActionIssue::NoActiveAdapter);
     }
     let previous = backup.entries.get(DNS_BACKUP_KEY).cloned();
     let entry = backup.entries.entry(DNS_BACKUP_KEY.to_string()).or_default();
@@ -99,13 +106,13 @@ fn remember_original_dns(backup: &mut BackupStore, snapshot: Vec<DnsBackupEntry>
         }
     }
     if changed {
-        if let Err(err) = backup.save() {
+        if backup.save().is_err() {
             if let Some(previous) = previous {
                 backup.entries.insert(DNS_BACKUP_KEY.to_string(), previous);
             } else {
                 backup.entries.remove(DNS_BACKUP_KEY);
             }
-            return Err(err);
+            return Err(ActionIssue::BackupFailed);
         }
     }
     Ok(())
@@ -150,15 +157,30 @@ pub fn restore_dns_entries(entries: &[DnsBackupEntry]) -> Result<(), String> {
     }
 }
 
-pub fn restore_original_dns(backup: &mut BackupStore) -> Result<String, String> {
+pub fn restore_original_dns(backup: &mut BackupStore) -> Result<String, ActionIssue> {
+    if backup.load_error().is_some() {
+        return Err(ActionIssue::BackupFailed);
+    }
     if !backup.has_backup(DNS_BACKUP_KEY) {
         return Ok(detect_current_dns());
     }
-    backup.restore_entry(DNS_BACKUP_KEY)?;
+    backup
+        .restore_entry(DNS_BACKUP_KEY)
+        .map_err(|_| ActionIssue::DnsChangeFailed)?;
     Ok(detect_current_dns())
 }
 
-pub fn set_dns_servers(v4: &[&str], v6: &[&str], backup: &mut BackupStore) -> Result<String, String> {
+fn change_dns(script: &str) -> Result<(), ActionIssue> {
+    match run_powershell(script) {
+        Ok(out) if out.success => {
+            let _ = run_hidden("ipconfig.exe", &["/flushdns"]);
+            Ok(())
+        }
+        _ => Err(ActionIssue::DnsChangeFailed),
+    }
+}
+
+pub fn set_dns_servers(v4: &[&str], v6: &[&str], backup: &mut BackupStore) -> Result<String, ActionIssue> {
     remember_original_dns(backup, snapshot_active_dns())?;
     let all_quoted = v4
         .iter()
@@ -170,47 +192,35 @@ pub fn set_dns_servers(v4: &[&str], v6: &[&str], backup: &mut BackupStore) -> Re
         "$ErrorActionPreference = 'Stop'; $adapters = Get-NetAdapter | Where-Object {{ $_.Status -eq 'Up' -and $_.HardwareInterface -eq $true }}; if (-not $adapters) {{ throw 'No active adapter' }}; foreach ($a in $adapters) {{ Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses @({}) }}",
         all_quoted
     );
-    let out = run_powershell(&script)?;
-    if out.success {
-        let _ = run_hidden("ipconfig.exe", &["/flushdns"]);
-        Ok(v4.join(", "))
-    } else {
-        Err(if out.stderr.is_empty() {
-            "DNS update failed".to_string()
-        } else {
-            out.stderr
-        })
-    }
+    change_dns(&script)?;
+    Ok(v4.join(", "))
 }
 
-pub fn reset_dns_dhcp(backup: &mut BackupStore) -> Result<String, String> {
+pub fn reset_dns_dhcp(backup: &mut BackupStore) -> Result<String, ActionIssue> {
     remember_original_dns(backup, snapshot_active_dns())?;
     let script = "$ErrorActionPreference = 'Stop'; $adapters = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.HardwareInterface -eq $true }; if (-not $adapters) { throw 'No active adapter' }; foreach ($a in $adapters) { Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ResetServerAddresses }";
-    let out = run_powershell(script)?;
-    if out.success {
-        let _ = run_hidden("ipconfig.exe", &["/flushdns"]);
-        Ok("DHCP".to_string())
-    } else {
-        Err(out.stderr)
+    change_dns(script)?;
+    Ok("DHCP".to_string())
+}
+
+fn network_command(program: &str, args: &[&str], failure: ActionIssue) -> Result<(), ActionIssue> {
+    match run_process(program, args, false, NETWORK_COMMAND_TIMEOUT, None) {
+        Ok((0, _)) => Ok(()),
+        Ok(_) | Err(RunError::Start(..)) | Err(RunError::Wait(..)) => Err(failure),
+        Err(RunError::Timeout(_)) | Err(RunError::Cancelled(_)) => Err(ActionIssue::Timeout),
     }
 }
 
-pub fn flush_dns() -> Result<String, String> {
-    let out = run_hidden("ipconfig.exe", &["/flushdns"])?;
-    if out.success {
-        Ok(String::new())
-    } else {
-        Err(out.stderr)
-    }
+pub fn flush_dns() -> Result<String, ActionIssue> {
+    network_command("ipconfig.exe", &["/flushdns"], ActionIssue::DnsFlushFailed)?;
+    Ok(String::new())
 }
 
-pub fn reset_network_stack() -> Result<String, String> {
-    let _ = run_hidden("ipconfig.exe", &["/flushdns"]);
-    let w = run_hidden("netsh.exe", &["winsock", "reset"])?;
-    let i = run_hidden("netsh.exe", &["int", "ip", "reset"])?;
-    if w.success && i.success {
-        Ok(String::new())
-    } else {
-        Err(format!("{} {}", w.stderr, i.stderr).trim().to_string())
-    }
+pub fn reset_network_stack() -> Result<String, ActionIssue> {
+    let _ = network_command("ipconfig.exe", &["/flushdns"], ActionIssue::DnsFlushFailed);
+    let winsock = network_command("netsh.exe", &["winsock", "reset"], ActionIssue::NetworkResetFailed);
+    let ip = network_command("netsh.exe", &["int", "ip", "reset"], ActionIssue::NetworkResetFailed);
+    winsock?;
+    ip?;
+    Ok(String::new())
 }

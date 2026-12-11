@@ -135,13 +135,7 @@ pub fn set_game_mode(enable: bool, backup: &mut BackupStore) -> Result<String, S
         original: snapshot_dword(Hive::Hkcu, GAME_BAR, "AutoGameModeEnabled"),
     });
     backup.record_if_absent("enable_game_mode", bk)?;
-
-    write_dword(
-        Hive::Hkcu,
-        GAME_BAR,
-        "AutoGameModeEnabled",
-        if enable { 1 } else { 0 },
-    )?;
+    write_dword(Hive::Hkcu, GAME_BAR, "AutoGameModeEnabled", u32::from(enable))?;
     Ok(String::new())
 }
 
@@ -151,7 +145,11 @@ pub fn detect_hibernation_disabled() -> bool {
 
 pub fn set_hibernation_disabled(enable: bool, backup: &mut BackupStore) -> Result<String, String> {
     if enable {
-        backup.record_if_absent("disable_hibernation", TweakBackup::default())?;
+        let bk = TweakBackup {
+            hibernate_was_enabled: Some(!detect_hibernation_disabled()),
+            ..TweakBackup::default()
+        };
+        backup.record_if_absent("disable_hibernation", bk)?;
         let out = run_hidden("powercfg.exe", &["-h", "off"])?;
         if out.success {
             Ok(String::new())
@@ -159,6 +157,13 @@ pub fn set_hibernation_disabled(enable: bool, backup: &mut BackupStore) -> Resul
             Err(command_error(out.stderr, out.stdout))
         }
     } else {
+        let was_enabled = backup
+            .entries
+            .get("disable_hibernation")
+            .and_then(|entry| entry.hibernate_was_enabled);
+        if was_enabled == Some(false) {
+            return Ok(String::new());
+        }
         let out = run_hidden("powercfg.exe", &["-h", "on"])?;
         if out.success {
             Ok(String::new())
@@ -170,6 +175,7 @@ pub fn set_hibernation_disabled(enable: bool, backup: &mut BackupStore) -> Resul
 
 pub fn detect_fast_startup_disabled() -> bool {
     read_dword(Hive::Hklm, POWER_SESSION, "HiberbootEnabled") == Some(0)
+        || detect_hibernation_disabled()
 }
 
 pub fn set_fast_startup_disabled(

@@ -386,6 +386,53 @@ pub enum ActionId {
     RestartExplorer,
 }
 
+impl ActionId {
+    pub fn requires_confirmation(&self) -> bool {
+        matches!(self, ActionId::EmptyRecycleBin | ActionId::ResetNetworkStack)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActionIssue {
+    Timeout,
+    RestorePoint(drivers::RestoreIssue),
+    ComponentCleanupFailed(i32),
+    DnsFlushFailed,
+    NetworkResetFailed,
+    DnsChangeFailed,
+    NoActiveAdapter,
+    BackupFailed,
+    ToolStartFailed(String),
+    RecycleBinFailed(i32),
+    AppSelectionRequired,
+    RestoreFrequencyKept(Option<drivers::RestoreIssue>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TweakIssue {
+    Raw(String),
+    Appx(debloat::AppxError),
+    CopilotRemains,
+    OneDrive(debloat::OneDriveIssue),
+}
+
+impl std::fmt::Display for TweakIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TweakIssue::Raw(detail) => f.write_str(detail),
+            TweakIssue::Appx(error) => std::fmt::Display::fmt(error, f),
+            TweakIssue::CopilotRemains => f.write_str("Microsoft Copilot remains installed or provisioned"),
+            TweakIssue::OneDrive(issue) => std::fmt::Display::fmt(issue, f),
+        }
+    }
+}
+
+impl From<String> for TweakIssue {
+    fn from(detail: String) -> Self {
+        TweakIssue::Raw(detail)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TweakStatus {
     On,
@@ -544,10 +591,16 @@ pub fn apply_tweak(
     if !enable && id == TweakId::UpdatesFullBlock {
         return updates::set_full_block(false, backup);
     }
+    if !enable && id == TweakId::EnableGameMode {
+        return performance::set_game_mode(false, backup);
+    }
     if !enable && backup.has_backup(id.key()) {
         match id {
-            TweakId::ClassicContextMenu if backup.entries[id.key()].registry.is_empty() => {
+            TweakId::ClassicContextMenu if backup.entries[id.key()].created_keys.is_none() => {
                 debloat::set_classic_context_menu(false, backup)?;
+            }
+            TweakId::DisableTelemetryTasks => {
+                backup.drop_settled_tasks(id.key())?;
             }
             TweakId::DisableHibernation => {
                 performance::set_hibernation_disabled(false, backup)?;
@@ -583,7 +636,7 @@ pub fn apply_tweak(
         return Ok(String::new());
     }
     match id {
-        TweakId::RemoveCopilot => ai::set_remove_copilot(enable, backup),
+        TweakId::RemoveCopilot => ai::set_remove_copilot(enable, backup).map_err(|issue| issue.to_string()),
         TweakId::DisableRecall => ai::set_disable_recall(enable, backup),
         TweakId::DisableClickToDo => ai::set_disable_click_to_do(enable, backup),
         TweakId::DisableEdgeCopilot => ai::set_disable_edge_copilot(enable, backup),
@@ -604,7 +657,7 @@ pub fn apply_tweak(
         }
         TweakId::DisableAdsAndSuggestions => debloat::set_disable_ads_suggestions(enable, backup),
         TweakId::DisableEdgeBackground => debloat::set_disable_edge_background(enable, backup),
-        TweakId::RemoveOneDrive => debloat::set_remove_onedrive(enable, backup),
+        TweakId::RemoveOneDrive => debloat::set_remove_onedrive(enable, backup).map_err(|issue| issue.to_string()),
         TweakId::UltimatePerformancePlan => performance::set_ultimate_performance(enable, backup),
         TweakId::EnableGameMode => performance::set_game_mode(enable, backup),
         TweakId::DisableHibernation => performance::set_hibernation_disabled(enable, backup),
@@ -619,14 +672,48 @@ pub fn apply_tweak(
     }
 }
 
-pub fn run_action(action: ActionId, backup: &mut BackupStore) -> Result<String, String> {
+pub fn apply_tweak_reported(
+    id: TweakId,
+    enable: bool,
+    backup: &mut BackupStore,
+    sys: &SystemInfo,
+) -> Result<String, TweakIssue> {
+    let ready = backup.load_error().is_none();
+    match id {
+        TweakId::RemoveCopilot if enable && ready && id.available(sys) => {
+            ai::set_remove_copilot(true, backup)
+        }
+        TweakId::RemoveOneDrive if enable && ready && id.available(sys) => {
+            debloat::set_remove_onedrive(true, backup)
+        }
+        TweakId::RemoveOneDrive if !enable && ready && backup.has_backup(id.key()) => {
+            backup.restore_entry_reported(id.key())?;
+            Ok(String::new())
+        }
+        _ => apply_tweak(id, enable, backup, sys).map_err(TweakIssue::Raw),
+    }
+}
+
+pub fn revert_tweak(
+    id: TweakId,
+    backup: &mut BackupStore,
+    sys: &SystemInfo,
+) -> Result<String, TweakIssue> {
+    if id == TweakId::EnableGameMode {
+        backup.restore_entry(id.key())?;
+        return Ok(String::new());
+    }
+    apply_tweak_reported(id, false, backup, sys)
+}
+
+pub fn run_action(action: ActionId, backup: &mut BackupStore) -> Result<String, ActionIssue> {
     match action {
-        ActionId::CleanTempFiles => maintenance::clean_temp_files(),
-        ActionId::CleanUpdateCache => maintenance::clean_update_cache(),
+        ActionId::CleanTempFiles => Ok(maintenance::clean_temp_files()),
+        ActionId::CleanUpdateCache => Ok(maintenance::clean_update_cache()),
         ActionId::EmptyRecycleBin => maintenance::empty_recycle_bin(),
         ActionId::CleanupWinSxs => maintenance::cleanup_winsxs(),
         ActionId::CreateRestorePoint => maintenance::create_restore_point(),
-        ActionId::RemoveBloatwareAppx => Err("App removal requires confirmed package selection".into()),
+        ActionId::RemoveBloatwareAppx => Err(ActionIssue::AppSelectionRequired),
         ActionId::FlushDns => network::flush_dns(),
         ActionId::ResetNetworkStack => network::reset_network_stack(),
         ActionId::SetDnsCloudflare => network::set_dns_servers(

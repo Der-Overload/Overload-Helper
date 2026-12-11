@@ -109,6 +109,51 @@ impl StartupStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartupError {
+    DisabledByWindows,
+    Missing,
+    BackupMissing,
+    BackupInvalid,
+    EntryExists,
+    Unsupported,
+    AccessDenied,
+    Windows(String),
+}
+
+impl From<io::Error> for StartupError {
+    fn from(error: io::Error) -> Self {
+        if error.kind() == io::ErrorKind::PermissionDenied {
+            Self::AccessDenied
+        } else {
+            Self::Windows(error.to_string())
+        }
+    }
+}
+
+impl std::fmt::Display for StartupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DisabledByWindows => f.write_str("Startup entry is disabled by Windows"),
+            Self::Missing => f.write_str("Startup entry no longer exists"),
+            Self::BackupMissing => f.write_str("Startup backup not found"),
+            Self::BackupInvalid => f.write_str("Startup backup is invalid"),
+            Self::EntryExists => f.write_str("A different startup entry with this name already exists"),
+            Self::Unsupported => f.write_str("Startup entry cannot be changed"),
+            Self::AccessDenied => f.write_str("Access denied"),
+            Self::Windows(detail) => f.write_str(detail),
+        }
+    }
+}
+
+fn missing_or(error: io::Error) -> StartupError {
+    if error.kind() == io::ErrorKind::NotFound {
+        StartupError::Missing
+    } else {
+        error.into()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartupItem {
     pub id: String,
     pub name: String,
@@ -142,10 +187,12 @@ struct BackupDirs {
 }
 
 impl BackupDirs {
-    fn for_scope(machine_wide: bool) -> Result<Self, String> {
+    fn for_scope(machine_wide: bool) -> Result<Self, StartupError> {
         let root = if machine_wide {
             use windows_sys::Win32::UI::Shell::FOLDERID_ProgramFiles;
-            known_folder(&FOLDERID_ProgramFiles)?.join("OverloadOptimizer")
+            known_folder(&FOLDERID_ProgramFiles)
+                .map_err(StartupError::Windows)?
+                .join("OverloadOptimizer")
         } else {
             AppSettings::app_data_dir()
         };
@@ -162,21 +209,21 @@ impl BackupDirs {
         }
     }
 
-    fn check(&self) -> Result<(), String> {
+    fn check(&self) -> Result<(), StartupError> {
         for dir in self.root.parent().into_iter().chain([self.root.as_path(), &self.items, &self.files]) {
             match fs::symlink_metadata(dir) {
                 Ok(meta) if meta.is_dir() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 => {}
-                Ok(_) => return Err(format!("Invalid startup backup directory: {}", dir.display())),
+                Ok(_) => return Err(StartupError::BackupInvalid),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.to_string()),
+                Err(e) => return Err(e.into()),
             }
         }
         Ok(())
     }
 
-    fn ensure(&self) -> Result<(), String> {
-        fs::create_dir_all(&self.items).map_err(|e| e.to_string())?;
-        fs::create_dir_all(&self.files).map_err(|e| e.to_string())?;
+    fn ensure(&self) -> Result<(), StartupError> {
+        fs::create_dir_all(&self.items)?;
+        fs::create_dir_all(&self.files)?;
         Ok(())
     }
 
@@ -188,9 +235,76 @@ impl BackupDirs {
         format!("{}.bak", key_hash)
     }
 
-    fn payload_path(&self, relative_name: &str) -> Result<PathBuf, String> {
-        validate_relative_name(relative_name)?;
+    fn payload_path(&self, relative_name: &str) -> Result<PathBuf, StartupError> {
+        validate_relative_name(relative_name).map_err(|_| StartupError::BackupInvalid)?;
         Ok(self.files.join(relative_name))
+    }
+
+    fn free_payload_name(&self, key_hash: &str) -> Result<String, StartupError> {
+        let names: Vec<String> = (0..64u32)
+            .map(|n| {
+                if n == 0 {
+                    Self::payload_name(key_hash)
+                } else {
+                    format!("{}.{}.bak", key_hash, n)
+                }
+            })
+            .collect();
+        self.remove_orphan_payloads(&names);
+        names
+            .into_iter()
+            .find(|name| fs::symlink_metadata(self.files.join(name)).is_err())
+            .ok_or(StartupError::BackupInvalid)
+    }
+
+    fn referenced_payloads(&self) -> Option<std::collections::HashSet<String>> {
+        let mut referenced = std::collections::HashSet::new();
+        let entries = match fs::read_dir(&self.items) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Some(referenced),
+            Err(_) => return None,
+        };
+        for entry in entries {
+            let path = entry.ok()?.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let raw = fs::read(&path).ok()?;
+            let value: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+            match value.get("backup_file") {
+                Some(serde_json::Value::String(name)) => {
+                    referenced.insert(name.to_lowercase());
+                }
+                Some(serde_json::Value::Null) | None => {}
+                Some(_) => return None,
+            }
+        }
+        Some(referenced)
+    }
+
+    fn remove_orphan_payloads(&self, names: &[String]) {
+        let present: Vec<&String> = names
+            .iter()
+            .filter(|name| fs::symlink_metadata(self.files.join(name)).is_ok())
+            .collect();
+        if present.is_empty() {
+            return;
+        }
+        let Some(referenced) = self.referenced_payloads() else {
+            return;
+        };
+        for name in present {
+            if referenced.contains(&name.to_lowercase()) {
+                continue;
+            }
+            let path = self.files.join(name);
+            let regular = fs::symlink_metadata(&path).is_ok_and(|meta| {
+                meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+            });
+            if regular {
+                let _ = fs::remove_file(&path);
+            }
+        }
     }
 }
 
@@ -215,7 +329,7 @@ pub fn list_startup_items() -> Result<Vec<StartupItem>, String> {
     }
 
     for machine_wide in [false, true] {
-        let backup_dirs = BackupDirs::for_scope(machine_wide)?;
+        let backup_dirs = BackupDirs::for_scope(machine_wide).map_err(|e| e.to_string())?;
         merge_backed_up_items(&backup_dirs, machine_wide, &mut items);
     }
 
@@ -230,12 +344,9 @@ pub fn list_startup_items() -> Result<Vec<StartupItem>, String> {
     Ok(list)
 }
 
-pub fn set_startup_enabled(item: &StartupItem, enable: bool) -> Result<StartupStatus, String> {
+pub fn set_startup_enabled(item: &StartupItem, enable: bool) -> Result<StartupStatus, StartupError> {
     if item.status == StartupStatus::DisabledByWindows {
-        return Err(
-            "Startup entry is disabled by Windows; manage it in Task Manager or Windows Settings"
-                .to_string(),
-        );
+        return Err(StartupError::DisabledByWindows);
     }
     let backup_dirs = BackupDirs::for_scope(item.location.is_machine_wide())?;
     if enable {
@@ -247,24 +358,18 @@ pub fn set_startup_enabled(item: &StartupItem, enable: bool) -> Result<StartupSt
         }
     } else {
         if is_os_disabled(item.location, &item.entry_name) {
-            return Err(
-                "Startup entry is disabled by Windows; manage it in Task Manager or Windows Settings"
-                    .to_string(),
-            );
+            return Err(StartupError::DisabledByWindows);
         }
         disable_startup_item(item, &backup_dirs)?;
         Ok(StartupStatus::Disabled)
     }
 }
 
-pub fn toggle_startup_item(item: &StartupItem) -> Result<StartupStatus, String> {
+pub fn toggle_startup_item(item: &StartupItem) -> Result<StartupStatus, StartupError> {
     match item.status {
         StartupStatus::Enabled => set_startup_enabled(item, false),
         StartupStatus::Disabled => set_startup_enabled(item, true),
-        StartupStatus::DisabledByWindows => Err(
-            "Startup entry is disabled by Windows; manage it in Task Manager or Windows Settings"
-                .to_string(),
-        ),
+        StartupStatus::DisabledByWindows => Err(StartupError::DisabledByWindows),
     }
 }
 
@@ -606,7 +711,9 @@ fn merge_backed_up_items(
         }
         let id = canonical_id(record.location, &record.entry_name);
         if let Some(existing) = out.get_mut(&id) {
-            existing.has_backup_conflict = true;
+            if !(live_matches_record(&record, backup_dirs) && discard_record(&path, &record, backup_dirs)) {
+                existing.has_backup_conflict = true;
+            }
             continue;
         }
         if record.location.is_registry() {
@@ -656,10 +763,7 @@ fn merge_backed_up_items(
     }
 }
 
-fn write_file_create_new_atomic(dir: &Path, final_path: &Path, data: &[u8]) -> Result<(), String> {
-    if final_path.exists() {
-        return Err("Backup target already exists; refusing to overwrite".to_string());
-    }
+fn write_file_atomic(dir: &Path, final_path: &Path, data: &[u8]) -> Result<(), StartupError> {
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_path = dir.join(format!("startup.{}.{}.tmp", std::process::id(), seq));
     let write_res = (|| -> io::Result<()> {
@@ -669,58 +773,134 @@ fn write_file_create_new_atomic(dir: &Path, final_path: &Path, data: &[u8]) -> R
             .open(&tmp_path)?;
         f.write_all(data)?;
         f.sync_all()?;
-        Ok(())
+        drop(f);
+        fs::rename(&tmp_path, final_path)
     })();
     if let Err(e) = write_res {
         let _ = fs::remove_file(&tmp_path);
-        return Err(e.to_string());
+        return Err(e.into());
     }
-    match fs::hard_link(&tmp_path, final_path) {
-        Ok(()) => {
-            let _ = fs::remove_file(&tmp_path);
-            Ok(())
+    Ok(())
+}
+
+fn read_previous_record(record_path: &Path) -> Result<Option<Vec<u8>>, StartupError> {
+    match fs::read(record_path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn put_back_previous_record(dir: &Path, record_path: &Path, previous: Option<&[u8]>) {
+    match previous {
+        Some(bytes) => {
+            let _ = write_file_atomic(dir, record_path, bytes);
         }
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            let _ = fs::remove_file(&tmp_path);
-            Err("Backup target already exists; refusing to overwrite".to_string())
-        }
-        Err(_) => {
-            let _ = fs::remove_file(&tmp_path);
-            let mut f = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(final_path)
-                .map_err(|err| {
-                    if err.kind() == io::ErrorKind::AlreadyExists {
-                        "Backup target already exists; refusing to overwrite".to_string()
-                    } else {
-                        err.to_string()
-                    }
-                })?;
-            if let Err(err) = f.write_all(data).and_then(|_| f.sync_all()) {
-                drop(f);
-                let _ = fs::remove_file(final_path);
-                return Err(err.to_string());
-            }
-            Ok(())
+        None => {
+            let _ = fs::remove_file(record_path);
         }
     }
 }
 
-fn disable_startup_item(item: &StartupItem, backup_dirs: &BackupDirs) -> Result<(), String> {
+fn load_record(
+    record_path: &Path,
+    location: StartupLocation,
+    entry_name: &str,
+) -> Result<StartupBackupRecord, StartupError> {
+    let raw = match fs::read_to_string(record_path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(StartupError::BackupMissing),
+        Err(e) => return Err(e.into()),
+    };
+    let record: StartupBackupRecord =
+        serde_json::from_str(&raw).map_err(|_| StartupError::BackupInvalid)?;
+    validate_backup_record(&record).map_err(|_| StartupError::BackupInvalid)?;
+    if record.location != location
+        || record.entry_name.to_lowercase() != entry_name.to_lowercase()
+    {
+        return Err(StartupError::BackupInvalid);
+    }
+    Ok(record)
+}
+
+fn record_payload(record: &StartupBackupRecord, backup_dirs: &BackupDirs) -> Option<PathBuf> {
+    record
+        .backup_file
+        .as_deref()
+        .and_then(|rel| backup_dirs.payload_path(rel).ok())
+}
+
+fn discard_record(record_path: &Path, record: &StartupBackupRecord, backup_dirs: &BackupDirs) -> bool {
+    if fs::remove_file(record_path).is_err() {
+        return false;
+    }
+    if let Some(payload) = record_payload(record, backup_dirs) {
+        let _ = fs::remove_file(payload);
+    }
+    true
+}
+
+fn registry_value_matches(live: &RegValue, record: &StartupBackupRecord) -> bool {
+    let kind = RegStringKind::from_reg_type(live.vtype.clone());
+    kind.is_some()
+        && kind == record.reg_kind
+        && record.raw_bytes.as_deref() == Some(live.bytes.as_slice())
+}
+
+fn files_equal(a: &Path, b: &Path) -> bool {
+    let (Ok(meta_a), Ok(meta_b)) = (fs::metadata(a), fs::metadata(b)) else {
+        return false;
+    };
+    if !meta_a.is_file() || !meta_b.is_file() || meta_a.len() != meta_b.len() {
+        return false;
+    }
+    let (Ok(mut file_a), Ok(mut file_b)) = (File::open(a), File::open(b)) else {
+        return false;
+    };
+    let mut buf_a = [0u8; 8192];
+    let mut buf_b = [0u8; 8192];
+    loop {
+        let n = match file_a.read(&mut buf_a) {
+            Ok(n) => n,
+            Err(_) => return false,
+        };
+        if n == 0 {
+            return true;
+        }
+        if file_b.read_exact(&mut buf_b[..n]).is_err() || buf_a[..n] != buf_b[..n] {
+            return false;
+        }
+    }
+}
+
+fn live_matches_record(record: &StartupBackupRecord, backup_dirs: &BackupDirs) -> bool {
+    if record.location.is_registry() {
+        open_run_key(record.location, false)
+            .and_then(|key| key.get_raw_value(&record.entry_name))
+            .is_ok_and(|live| registry_value_matches(&live, record))
+    } else {
+        let Ok(folder) = known_startup_folder(record.location) else {
+            return false;
+        };
+        record_payload(record, backup_dirs)
+            .is_some_and(|payload| files_equal(&folder.join(&record.entry_name), &payload))
+    }
+}
+
+fn disable_startup_item(item: &StartupItem, backup_dirs: &BackupDirs) -> Result<(), StartupError> {
     if item.location.is_registry() {
         disable_registry_item(item.location, &item.entry_name, backup_dirs)
     } else {
-        let folder = known_startup_folder(item.location)?;
+        let folder = known_startup_folder(item.location).map_err(StartupError::Windows)?;
         disable_folder_item_in(item.location, &folder, &item.entry_name, backup_dirs)
     }
 }
 
-fn enable_startup_item(item: &StartupItem, backup_dirs: &BackupDirs) -> Result<(), String> {
+fn enable_startup_item(item: &StartupItem, backup_dirs: &BackupDirs) -> Result<(), StartupError> {
     if item.location.is_registry() {
         enable_registry_item(item.location, &item.entry_name, backup_dirs)
     } else {
-        let folder = known_startup_folder(item.location)?;
+        let folder = known_startup_folder(item.location).map_err(StartupError::Windows)?;
         enable_folder_item_in(item.location, &folder, &item.entry_name, backup_dirs)
     }
 }
@@ -729,18 +909,18 @@ fn disable_registry_item(
     location: StartupLocation,
     entry_name: &str,
     backup_dirs: &BackupDirs,
-) -> Result<(), String> {
-    validate_reg_value_name(entry_name)?;
+) -> Result<(), StartupError> {
+    validate_reg_value_name(entry_name).map_err(|_| StartupError::Unsupported)?;
     backup_dirs.ensure()?;
 
-    let key = open_run_key(location, true).map_err(|e| e.to_string())?;
-    let raw_val = key.get_raw_value(entry_name).map_err(|e| e.to_string())?;
-    let reg_kind = RegStringKind::from_reg_type(raw_val.vtype)
-        .ok_or_else(|| "Unsupported registry value type; expected REG_SZ or REG_EXPAND_SZ".to_string())?;
+    let key = open_run_key(location, true).map_err(missing_or)?;
+    let raw_val = key.get_raw_value(entry_name).map_err(missing_or)?;
+    let reg_kind = RegStringKind::from_reg_type(raw_val.vtype).ok_or(StartupError::Unsupported)?;
 
     let id = canonical_id(location, entry_name);
     let key_hash = hash_canonical_id(&id);
     let record_path = backup_dirs.record_path(&key_hash);
+    let previous = read_previous_record(&record_path)?;
 
     let record = StartupBackupRecord {
         version: BACKUP_VERSION,
@@ -750,12 +930,12 @@ fn disable_registry_item(
         raw_bytes: Some(raw_val.bytes),
         backup_file: None,
     };
-    let json = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
-    write_file_create_new_atomic(&backup_dirs.items, &record_path, &json)?;
+    let json = serde_json::to_vec_pretty(&record).map_err(|e| StartupError::Windows(e.to_string()))?;
+    write_file_atomic(&backup_dirs.items, &record_path, &json)?;
 
     if let Err(e) = key.delete_value(entry_name) {
-        let _ = fs::remove_file(&record_path);
-        return Err(e.to_string());
+        put_back_previous_record(&backup_dirs.items, &record_path, previous.as_deref());
+        return Err(e.into());
     }
     Ok(())
 }
@@ -764,46 +944,32 @@ fn enable_registry_item(
     location: StartupLocation,
     entry_name: &str,
     backup_dirs: &BackupDirs,
-) -> Result<(), String> {
-    validate_reg_value_name(entry_name)?;
+) -> Result<(), StartupError> {
+    validate_reg_value_name(entry_name).map_err(|_| StartupError::Unsupported)?;
     let id = canonical_id(location, entry_name);
     let key_hash = hash_canonical_id(&id);
     let record_path = backup_dirs.record_path(&key_hash);
 
-    let raw = fs::read_to_string(&record_path)
-        .map_err(|_| "No durable backup found for this startup entry".to_string())?;
-    let record: StartupBackupRecord = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-    validate_backup_record(&record)?;
-    if record.location != location
-        || record.entry_name.to_lowercase() != entry_name.to_lowercase()
-    {
-        return Err("Backup record does not match requested startup entry".to_string());
-    }
+    let record = load_record(&record_path, location, entry_name)?;
+    let reg_kind = record.reg_kind.ok_or(StartupError::BackupInvalid)?;
+    let raw_bytes = record.raw_bytes.clone().ok_or(StartupError::BackupInvalid)?;
 
-    let reg_kind = record
-        .reg_kind
-        .ok_or_else(|| "Missing registry value type in backup".to_string())?;
-    let raw_bytes = record
-        .raw_bytes
-        .ok_or_else(|| "Missing registry raw bytes in backup".to_string())?;
-
-    let key = open_run_key(location, true).map_err(|e| e.to_string())?;
+    let key = open_run_key(location, true)?;
     match key.get_raw_value(&record.entry_name) {
-        Ok(_) => {
-            return Err(
-                "Startup registry entry already exists; refusing to overwrite".to_string(),
-            );
+        Ok(live) if registry_value_matches(&live, &record) => {
+            discard_record(&record_path, &record, backup_dirs);
+            return Ok(());
         }
+        Ok(_) => return Err(StartupError::EntryExists),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.to_string()),
+        Err(e) => return Err(e.into()),
     }
 
     let val = RegValue {
         vtype: reg_kind.into_reg_type(),
         bytes: raw_bytes,
     };
-    key.set_raw_value(&record.entry_name, &val)
-        .map_err(|e| e.to_string())?;
+    key.set_raw_value(&record.entry_name, &val)?;
     let _ = fs::remove_file(&record_path);
     Ok(())
 }
@@ -813,24 +979,30 @@ fn disable_folder_item_in(
     folder: &Path,
     entry_name: &str,
     backup_dirs: &BackupDirs,
-) -> Result<(), String> {
-    validate_relative_name(entry_name)?;
+) -> Result<(), StartupError> {
+    validate_relative_name(entry_name).map_err(|_| StartupError::Unsupported)?;
     backup_dirs.ensure()?;
 
     let live_path = folder.join(entry_name);
     if !is_regular_startup_file(&live_path, entry_name) {
-        return Err("Startup file is missing or not a regular file".to_string());
+        return Err(StartupError::Missing);
     }
 
     let id = canonical_id(location, entry_name);
     let key_hash = hash_canonical_id(&id);
     let record_path = backup_dirs.record_path(&key_hash);
-    let payload_rel = BackupDirs::payload_name(&key_hash);
+    let previous = read_previous_record(&record_path)?;
+    let stale_payload = previous
+        .as_deref()
+        .and_then(|raw| serde_json::from_slice::<StartupBackupRecord>(raw).ok())
+        .filter(|old| {
+            validate_backup_record(old).is_ok()
+                && old.location == location
+                && old.entry_name.to_lowercase() == entry_name.to_lowercase()
+        })
+        .and_then(|old| record_payload(&old, backup_dirs));
+    let payload_rel = backup_dirs.free_payload_name(&key_hash)?;
     let payload_path = backup_dirs.payload_path(&payload_rel)?;
-
-    if record_path.exists() || payload_path.exists() {
-        return Err("Backup already exists for this startup file; refusing to overwrite".to_string());
-    }
 
     copy_startup_file(&live_path, &payload_path)?;
 
@@ -846,18 +1018,21 @@ fn disable_folder_item_in(
         Ok(j) => j,
         Err(e) => {
             let _ = fs::remove_file(&payload_path);
-            return Err(e.to_string());
+            return Err(StartupError::Windows(e.to_string()));
         }
     };
-    if let Err(e) = write_file_create_new_atomic(&backup_dirs.items, &record_path, &json) {
+    if let Err(e) = write_file_atomic(&backup_dirs.items, &record_path, &json) {
         let _ = fs::remove_file(&payload_path);
         return Err(e);
     }
 
     if let Err(e) = fs::remove_file(&live_path) {
-        let _ = fs::remove_file(&record_path);
+        put_back_previous_record(&backup_dirs.items, &record_path, previous.as_deref());
         let _ = fs::remove_file(&payload_path);
-        return Err(e.to_string());
+        return Err(e.into());
+    }
+    if let Some(stale) = stale_payload.filter(|stale| *stale != payload_path) {
+        let _ = fs::remove_file(stale);
     }
     Ok(())
 }
@@ -867,35 +1042,33 @@ fn enable_folder_item_in(
     folder: &Path,
     entry_name: &str,
     backup_dirs: &BackupDirs,
-) -> Result<(), String> {
-    validate_relative_name(entry_name)?;
+) -> Result<(), StartupError> {
+    validate_relative_name(entry_name).map_err(|_| StartupError::Unsupported)?;
     let id = canonical_id(location, entry_name);
     let key_hash = hash_canonical_id(&id);
     let record_path = backup_dirs.record_path(&key_hash);
 
-    let raw = fs::read_to_string(&record_path)
-        .map_err(|_| "No durable backup found for this startup file".to_string())?;
-    let record: StartupBackupRecord = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-    validate_backup_record(&record)?;
-    if record.location != location
-        || record.entry_name.to_lowercase() != entry_name.to_lowercase()
-    {
-        return Err("Backup record does not match requested startup file".to_string());
-    }
-
-    let payload_rel = record
-        .backup_file
-        .as_deref()
-        .ok_or_else(|| "Missing backup payload name".to_string())?;
-    let payload_path = backup_dirs.payload_path(payload_rel)?;
-    let payload_meta = fs::symlink_metadata(&payload_path).map_err(|e| e.to_string())?;
+    let record = load_record(&record_path, location, entry_name)?;
+    let payload_path = record_payload(&record, backup_dirs).ok_or(StartupError::BackupInvalid)?;
+    let payload_meta = match fs::symlink_metadata(&payload_path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(StartupError::BackupMissing),
+        Err(e) => return Err(e.into()),
+    };
     if !payload_meta.is_file() || (payload_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
     {
-        return Err("Backup payload is not a regular file".to_string());
+        return Err(StartupError::BackupInvalid);
     }
     let live_path = folder.join(&record.entry_name);
+    if fs::symlink_metadata(&live_path).is_ok() {
+        if files_equal(&live_path, &payload_path) {
+            discard_record(&record_path, &record, backup_dirs);
+            return Ok(());
+        }
+        return Err(StartupError::EntryExists);
+    }
     if !folder.is_dir() {
-        fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+        fs::create_dir_all(folder)?;
     }
     copy_startup_file(&payload_path, &live_path)?;
 
@@ -904,14 +1077,19 @@ fn enable_folder_item_in(
     Ok(())
 }
 
-fn copy_startup_file(source: &Path, destination: &Path) -> Result<(), String> {
+fn copy_startup_file(source: &Path, destination: &Path) -> Result<(), StartupError> {
     use windows_sys::Win32::Storage::FileSystem::CopyFileW;
 
     let source: Vec<u16> = source.as_os_str().encode_wide().chain([0]).collect();
     let destination_wide: Vec<u16> = destination.as_os_str().encode_wide().chain([0]).collect();
     let copied = unsafe { CopyFileW(source.as_ptr(), destination_wide.as_ptr(), 1) };
     if copied == 0 {
-        return Err(io::Error::last_os_error().to_string());
+        let error = io::Error::last_os_error();
+        return Err(if error.kind() == io::ErrorKind::AlreadyExists {
+            StartupError::EntryExists
+        } else {
+            error.into()
+        });
     }
     Ok(())
 }
@@ -1408,16 +1586,8 @@ mod tests {
             "Example.url",
             &backup_dirs,
         );
-        assert!(overwrite_err.is_err());
+        assert_eq!(overwrite_err, Err(StartupError::EntryExists));
         assert_eq!(fs::read(&shortcut_path).unwrap(), b"recreated by app");
-
-        let backup_overwrite_err = disable_folder_item_in(
-            StartupLocation::UserStartupFolder,
-            &startup_dir,
-            "Example.url",
-            &backup_dirs,
-        );
-        assert!(backup_overwrite_err.is_err());
 
         fs::remove_file(&shortcut_path).unwrap();
         enable_folder_item_in(
@@ -1431,6 +1601,53 @@ mod tests {
         if has_zone_stream {
             assert_eq!(fs::read(&zone_path).unwrap(), zone);
         }
+
+        disable_folder_item_in(
+            StartupLocation::UserStartupFolder,
+            &startup_dir,
+            "Example.url",
+            &backup_dirs,
+        )
+        .unwrap();
+        fs::write(&shortcut_path, original).unwrap();
+        enable_folder_item_in(
+            StartupLocation::UserStartupFolder,
+            &startup_dir,
+            "Example.url",
+            &backup_dirs,
+        )
+        .unwrap();
+        assert_eq!(fs::read(&shortcut_path).unwrap(), original);
+        assert_eq!(fs::read_dir(&backup_dirs.items).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&backup_dirs.files).unwrap().count(), 0);
+
+        disable_folder_item_in(
+            StartupLocation::UserStartupFolder,
+            &startup_dir,
+            "Example.url",
+            &backup_dirs,
+        )
+        .unwrap();
+        fs::write(&shortcut_path, b"recreated by app").unwrap();
+        disable_folder_item_in(
+            StartupLocation::UserStartupFolder,
+            &startup_dir,
+            "Example.url",
+            &backup_dirs,
+        )
+        .unwrap();
+        assert!(!shortcut_path.exists());
+        assert_eq!(fs::read_dir(&backup_dirs.items).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&backup_dirs.files).unwrap().count(), 1);
+        enable_folder_item_in(
+            StartupLocation::UserStartupFolder,
+            &startup_dir,
+            "Example.url",
+            &backup_dirs,
+        )
+        .unwrap();
+        assert_eq!(fs::read(&shortcut_path).unwrap(), b"recreated by app");
+        assert_eq!(fs::read_dir(&backup_dirs.files).unwrap().count(), 0);
     }
 
     #[test]

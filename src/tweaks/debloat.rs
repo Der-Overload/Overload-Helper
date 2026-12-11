@@ -1,7 +1,9 @@
-use crate::backup::{BackupStore, RegBackupEntry, TweakBackup};
+use super::TweakIssue;
+use crate::backup::{BackupStore, RegBackupEntry, RegKeyBackupEntry, TweakBackup};
 use crate::system::exec::{
-    delete_reg_value, read_dword, read_string, run_powershell, snapshot_dword, snapshot_string,
-    write_dword, write_string, Hive,
+    delete_reg_tree, delete_reg_value, read_dword, read_string, reg_key_exists,
+    reg_key_is_empty_tree, run_powershell, snapshot_dword, snapshot_string, write_dword,
+    write_string, Hive,
 };
 use std::path::PathBuf;
 
@@ -17,6 +19,8 @@ const ONEDRIVE_CLSID: &str = "Software\\Classes\\CLSID\\{018D5C66-4533-4307-9B53
 const ONEDRIVE_CLSID_WOW: &str =
     "Software\\Classes\\Wow6432Node\\CLSID\\{018D5C66-4533-4307-9B53-224DE2ED1FE6}";
 
+const CLASSIC_CLSID_1: &str = "Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}";
+const CLASSIC_CLSID_2: &str = "Software\\Classes\\CLSID\\{51668040-5e31-4023-bbe3-149163bd80f1}";
 const CLASSIC_CLSID_1_INPROC: &str =
     "Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32";
 const CLASSIC_CLSID_2_INPROC: &str =
@@ -130,22 +134,46 @@ pub fn detect_classic_context_menu() -> bool {
 pub fn set_classic_context_menu(enable: bool, backup: &mut BackupStore) -> Result<String, String> {
     if enable {
         let mut bk = TweakBackup::default();
-        for path in [CLASSIC_CLSID_1_INPROC, CLASSIC_CLSID_2_INPROC] {
+        let mut created_keys = Vec::new();
+        for (key, path) in [
+            (CLASSIC_CLSID_1, CLASSIC_CLSID_1_INPROC),
+            (CLASSIC_CLSID_2, CLASSIC_CLSID_2_INPROC),
+        ] {
             bk.registry.push(RegBackupEntry {
                 hive: Hive::Hkcu,
                 path: path.into(),
                 name: String::new(),
                 original: snapshot_string(Hive::Hkcu, path, ""),
             });
+            let created = if !reg_key_exists(Hive::Hkcu, key) {
+                Some(key)
+            } else if !reg_key_exists(Hive::Hkcu, path) {
+                Some(path)
+            } else {
+                None
+            };
+            if let Some(created) = created {
+                created_keys.push(RegKeyBackupEntry {
+                    hive: Hive::Hkcu,
+                    path: created.into(),
+                });
+            }
         }
+        bk.created_keys = Some(created_keys);
         backup.record_if_absent("classic_context_menu", bk)?;
         write_string(Hive::Hkcu, CLASSIC_CLSID_1_INPROC, "", "")?;
         write_string(Hive::Hkcu, CLASSIC_CLSID_2_INPROC, "", "")?;
         Ok(String::new())
     } else {
-        for path in [CLASSIC_CLSID_1_INPROC, CLASSIC_CLSID_2_INPROC] {
+        for (key, path) in [
+            (CLASSIC_CLSID_1, CLASSIC_CLSID_1_INPROC),
+            (CLASSIC_CLSID_2, CLASSIC_CLSID_2_INPROC),
+        ] {
             if read_string(Hive::Hkcu, path, "").as_deref() == Some("") {
                 delete_reg_value(Hive::Hkcu, path, "")?;
+            }
+            if reg_key_is_empty_tree(Hive::Hkcu, key) {
+                delete_reg_tree(Hive::Hkcu, key)?;
             }
         }
         Ok(String::new())
@@ -237,25 +265,56 @@ pub fn onedrive_status() -> super::TweakStatus {
     }
 }
 
-fn run_onedrive_setup(args: &[&str]) -> Result<(), String> {
-    let root = std::env::var_os("SystemRoot").ok_or("Windows directory could not be determined")?;
-    let path = ["SysWOW64", "System32"].iter()
-        .map(|dir| PathBuf::from(&root).join(dir).join("OneDriveSetup.exe"))
-        .find(|path| path.is_file())
-        .ok_or("Windows did not include OneDriveSetup.exe on this PC")?;
-    crate::system::http::verify_installer(&path)?;
-    let exe = path.to_str().ok_or("Invalid path to OneDriveSetup.exe")?;
-    let (code, output) = crate::system::exec::run_with_timeout(
-        exe, args, true, std::time::Duration::from_secs(120),
-    )?;
-    if matches!(code, 0 | 3010) {
-        Ok(())
-    } else {
-        Err(format!("OneDriveSetup ({code}): {output}"))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OneDriveIssue {
+    SetupMissing,
+    SetupUntrusted,
+    SetupNotStarted,
+    SetupTimeout,
+    SetupFailed(i32),
+    StillInstalled,
+    ReinstallUnverified,
+}
+
+impl std::fmt::Display for OneDriveIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SetupMissing => f.write_str("Windows did not include OneDriveSetup.exe on this PC"),
+            Self::SetupUntrusted => f.write_str("OneDriveSetup.exe has no valid digital signature"),
+            Self::SetupNotStarted => f.write_str("OneDriveSetup could not be started"),
+            Self::SetupTimeout => f.write_str("OneDriveSetup took too long"),
+            Self::SetupFailed(code) => write!(f, "OneDriveSetup ({code})"),
+            Self::StillInstalled => f.write_str("OneDrive removal could not be verified"),
+            Self::ReinstallUnverified => f.write_str("OneDrive reinstallation could not be verified"),
+        }
     }
 }
 
-pub fn restore_onedrive_install(original: OneDriveInstall) -> Result<(), String> {
+fn run_onedrive_setup(args: &[&str]) -> Result<(), OneDriveIssue> {
+    let root = std::env::var_os("SystemRoot").ok_or(OneDriveIssue::SetupMissing)?;
+    let path = ["SysWOW64", "System32"].iter()
+        .map(|dir| PathBuf::from(&root).join(dir).join("OneDriveSetup.exe"))
+        .find(|path| path.is_file())
+        .ok_or(OneDriveIssue::SetupMissing)?;
+    crate::system::http::verify_installer(&path).map_err(|_| OneDriveIssue::SetupUntrusted)?;
+    let exe = path.to_str().ok_or(OneDriveIssue::SetupMissing)?;
+    let (code, _) = crate::system::exec::run_process(
+        exe, args, false, std::time::Duration::from_secs(120), None,
+    )
+    .map_err(|error| match error {
+        crate::system::exec::RunError::Timeout(_) | crate::system::exec::RunError::Cancelled(_) => {
+            OneDriveIssue::SetupTimeout
+        }
+        _ => OneDriveIssue::SetupNotStarted,
+    })?;
+    if matches!(code, 0 | 3010) {
+        Ok(())
+    } else {
+        Err(OneDriveIssue::SetupFailed(code))
+    }
+}
+
+pub fn restore_onedrive_install(original: OneDriveInstall) -> Result<(), OneDriveIssue> {
     let current = onedrive_install();
     if original.machine && !current.machine {
         run_onedrive_setup(&["/silent", "/allusers"])?;
@@ -264,12 +323,12 @@ pub fn restore_onedrive_install(original: OneDriveInstall) -> Result<(), String>
     }
     let after = onedrive_install();
     if (original.machine && !after.machine) || (original.user && !after.user && !after.machine) {
-        return Err("OneDrive reinstallation could not be verified".into());
+        return Err(OneDriveIssue::ReinstallUnverified);
     }
     Ok(())
 }
 
-pub fn set_remove_onedrive(enable: bool, backup: &mut BackupStore) -> Result<String, String> {
+pub fn set_remove_onedrive(enable: bool, backup: &mut BackupStore) -> Result<String, TweakIssue> {
     let settings = [
         (Hive::Hklm, POLICY_ONEDRIVE, "DisableFileSyncNGSC", 1),
         (Hive::Hklm, POLICY_ONEDRIVE, "DisableFileSync", 1),
@@ -290,14 +349,14 @@ pub fn set_remove_onedrive(enable: bool, backup: &mut BackupStore) -> Result<Str
             ..TweakBackup::default()
         })?;
         if installed.user {
-            run_onedrive_setup(&["/uninstall"])?;
+            run_onedrive_setup(&["/uninstall"]).map_err(TweakIssue::OneDrive)?;
         }
         if installed.machine {
-            run_onedrive_setup(&["/uninstall", "/allusers"])?;
+            run_onedrive_setup(&["/uninstall", "/allusers"]).map_err(TweakIssue::OneDrive)?;
         }
         let after = onedrive_install();
         if after.user || after.machine {
-            return Err("OneDrive removal could not be verified".into());
+            return Err(TweakIssue::OneDrive(OneDriveIssue::StillInstalled));
         }
         for (hive, path, name, value) in settings {
             write_dword(hive, path, name, value)?;
@@ -391,6 +450,8 @@ pub struct AppxPackageState {
     pub non_removable: bool,
     pub is_framework: bool,
     pub protected: bool,
+    #[serde(default)]
+    pub installed_for_current_user: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -441,6 +502,23 @@ pub struct AppxRemovalReport {
     pub outcomes: Vec<AppxPackageOutcome>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppxError {
+    InventoryFailed,
+    ProvisionedCheckFailed,
+    RemovalFailed,
+}
+
+impl std::fmt::Display for AppxError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::InventoryFailed => "Could not read installed Appx packages",
+            Self::ProvisionedCheckFailed => "Could not check provisioned Appx packages",
+            Self::RemovalFailed => "Appx removal did not complete",
+        })
+    }
+}
+
 #[derive(serde::Deserialize)]
 struct RawAppxInventoryItem {
     id: String,
@@ -456,6 +534,8 @@ struct RawAppxInventoryItem {
     fw: bool,
     #[serde(default)]
     sys: bool,
+    #[serde(default)]
+    cu: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -628,6 +708,7 @@ pub fn inspect_appx_packages(
                     non_removable: false,
                     is_framework: false,
                     protected,
+                    installed_for_current_user: false,
                 }
             })
             .collect();
@@ -644,6 +725,10 @@ pub fn inspect_appx_packages(
         AppxScope::AllUsers => "Get-AppxPackage -AllUsers -PackageTypeFilter Main,Framework,Bundle -ErrorAction Stop",
         AppxScope::CurrentUser => "Get-AppxPackage -PackageTypeFilter Main,Framework,Bundle -ErrorAction Stop",
     };
+    let current_pkg_cmd = match scope {
+        AppxScope::AllUsers => "Get-AppxPackage -PackageTypeFilter Main,Framework,Bundle -ErrorAction Stop",
+        AppxScope::CurrentUser => "$pkgs",
+    };
     let include_prov_ps = if include_provisioned { "$true" } else { "$false" };
 
     let script = format!(
@@ -659,6 +744,8 @@ $provChecked = $false
 $provErr = $null
 try {{
     $pkgs = {}
+    $currentSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($p in @({})) {{ [void]$currentSet.Add([string]$p.Name) }}
     $pm = $null
     try {{
         [void][Windows.Management.Deployment.PackageManager, Windows.Management.Deployment, ContentType = WindowsRuntime]
@@ -724,11 +811,12 @@ foreach ($name in $targets) {{
         nr=[bool]$installed.nr
         fw=[bool]$installed.fw
         sys=[bool]$installed.sys
+        cu=$currentSet.Contains([string]$name)
     }})
 }}
 $result = [pscustomobject]@{{ ok=$true; pc=$provChecked; pe=$provErr; items=@($list) }}
 Write-Output ('{}' + (ConvertTo-Json -InputObject $result -Depth 5 -Compress))"#,
-        targets_ps, get_pkg_cmd, APPX_JSON_MARKER, include_prov_ps, APPX_JSON_MARKER
+        targets_ps, get_pkg_cmd, current_pkg_cmd, APPX_JSON_MARKER, include_prov_ps, APPX_JSON_MARKER
     );
 
     let out = run_powershell(&script)?;
@@ -791,6 +879,7 @@ Write-Output ('{}' + (ConvertTo-Json -InputObject $result -Depth 5 -Compress))"#
                     non_removable: item.nr,
                     is_framework: item.fw,
                     protected,
+                    installed_for_current_user: installed && item.cu,
                 }
             } else {
                 AppxPackageState {
@@ -803,6 +892,7 @@ Write-Output ('{}' + (ConvertTo-Json -InputObject $result -Depth 5 -Compress))"#
                     non_removable: false,
                     is_framework: false,
                     protected: static_protected,
+                    installed_for_current_user: false,
                 }
             }
         })
@@ -816,7 +906,7 @@ Write-Output ('{}' + (ConvertTo-Json -InputObject $result -Depth 5 -Compress))"#
     })
 }
 
-pub fn remove_appx_packages(request: &AppxRemovalRequest) -> Result<AppxRemovalReport, String> {
+pub fn remove_appx_packages(request: &AppxRemovalRequest) -> Result<AppxRemovalReport, AppxError> {
     if request.package_ids.is_empty() {
         return Ok(AppxRemovalReport {
             scope: request.scope,
@@ -868,9 +958,10 @@ pub fn remove_appx_packages(request: &AppxRemovalRequest) -> Result<AppxRemovalR
         });
     }
 
-    let before_inv = inspect_appx_packages(&valid_ids, request.scope, request.deprovision)?;
+    let before_inv = inspect_appx_packages(&valid_ids, request.scope, request.deprovision)
+        .map_err(|_| AppxError::InventoryFailed)?;
     if request.deprovision && !before_inv.provisioned_checked {
-        return Err(before_inv.provisioned_error.unwrap_or_else(|| "Could not inspect provisioned packages".into()));
+        return Err(AppxError::ProvisionedCheckFailed);
     }
     let deprovision_available = request.deprovision;
     let deprovision_error = before_inv.provisioned_error.clone();
@@ -975,15 +1066,11 @@ Write-Output ('{}' + (ConvertTo-Json -InputObject @($results) -Depth 5 -Compress
             jobs_ps, remove_scope_flag, APPX_JSON_MARKER
         );
 
-        let out = run_powershell(&script)?;
+        let out = run_powershell(&script).map_err(|_| AppxError::RemovalFailed)?;
         let Some(json) = extract_marked_json(&out.stdout) else {
-            return Err(if out.stderr.is_empty() {
-                "Appx removal failed".to_string()
-            } else {
-                out.stderr
-            });
+            return Err(AppxError::RemovalFailed);
         };
-        for item in parse_removal_items(json)? {
+        for item in parse_removal_items(json).map_err(|_| AppxError::RemovalFailed)? {
             let errs: Vec<String> = item
                 .errs
                 .into_iter()
@@ -994,9 +1081,10 @@ Write-Output ('{}' + (ConvertTo-Json -InputObject @($results) -Depth 5 -Compress
         }
 
         let eligible_ids: Vec<&str> = jobs.iter().map(|j| j.id.as_str()).collect();
-        let after_inv = inspect_appx_packages(&eligible_ids, request.scope, deprovision_available)?;
+        let after_inv = inspect_appx_packages(&eligible_ids, request.scope, deprovision_available)
+            .map_err(|_| AppxError::InventoryFailed)?;
         if deprovision_available && !after_inv.provisioned_checked {
-            return Err(after_inv.provisioned_error.unwrap_or_else(|| "Could not verify provisioned packages after removal".into()));
+            return Err(AppxError::ProvisionedCheckFailed);
         }
         for pkg in after_inv.packages {
             after_map.insert(pkg.package_id.to_ascii_lowercase(), pkg);

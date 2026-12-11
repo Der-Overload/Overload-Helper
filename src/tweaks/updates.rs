@@ -17,6 +17,7 @@ const SAFE_PAUSE_BACKUP_KEY: &str = "updates_safe_pause";
 const FULL_BLOCK_BACKUP_KEY: &str = "updates_full_block";
 
 const SAFE_PAUSE_DAYS: i64 = 3650;
+const SETTINGS_MAX_PAUSE_DAYS: i64 = 35;
 const PAUSE_AU_VALUES: &[(&str, u32)] = &[("NoAutoUpdate", 1), ("AUOptions", 2)];
 const MAX_PAUSE_SETTING: &str = "FlightSettingsMaxPauseDays";
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -269,16 +270,22 @@ fn long_pause_configured() -> bool {
 }
 
 pub fn detect_safe_pause() -> bool {
-    if long_pause_configured() && read_dword(Hive::Hklm, WU_AU_POLICY, "NoAutoUpdate") == Some(1) {
+    let long_pause = long_pause_configured();
+    if long_pause && read_dword(Hive::Hklm, WU_AU_POLICY, "NoAutoUpdate") == Some(1) {
         return true;
     }
     let Ok(now) = current_unix_secs() else {
         return false;
     };
+    let threshold = if long_pause {
+        now
+    } else {
+        now.saturating_add((SETTINGS_MAX_PAUSE_DAYS + 1) * SECONDS_PER_DAY)
+    };
     let values: Vec<_> = PAUSE_EXPIRY_KEYS.iter()
         .map(|name| read_string(Hive::Hklm, WU_UX_SETTINGS, name))
         .collect();
-    has_future_pause_expiry(&values, now)
+    has_future_pause_expiry(&values, threshold)
 }
 
 pub fn set_safe_pause(enable: bool, backup: &mut BackupStore) -> Result<String, String> {
@@ -419,6 +426,7 @@ pub fn set_full_block(enable: bool, backup: &mut BackupStore) -> Result<String, 
             if long_pause_configured() || (backup.has_backup(SAFE_PAUSE_BACKUP_KEY) && detect_safe_pause()) {
                 preserve_shared_policies(backup, FULL_BLOCK_BACKUP_KEY, SAFE_PAUSE_BACKUP_KEY)?;
             }
+            backup.drop_settled_tasks(FULL_BLOCK_BACKUP_KEY)?;
             backup.restore_entry(FULL_BLOCK_BACKUP_KEY)?;
             return Ok(String::new());
         }
@@ -427,6 +435,13 @@ pub fn set_full_block(enable: bool, backup: &mut BackupStore) -> Result<String, 
             WU_POLICY,
             "DoNotConnectToWindowsUpdateInternetLocations",
         )?;
+        if !long_pause_configured() && !backup.has_backup(SAFE_PAUSE_BACKUP_KEY) {
+            for &(name, value) in PAUSE_AU_VALUES {
+                if read_dword(Hive::Hklm, WU_AU_POLICY, name) == Some(value) {
+                    delete_reg_value(Hive::Hklm, WU_AU_POLICY, name)?;
+                }
+            }
+        }
 
         set_service_start("wuauserv", 3)?;
         set_service_start("UsoSvc", 2)?;

@@ -230,6 +230,14 @@ pub enum Failure {
     StillMissing,
     NoPreviousDriver,
     RebootPending,
+    ExtensionPackage,
+    DriverBlocked,
+    DriverStoreFailed,
+    Wow64,
+    Setup(u32),
+    DiskFull,
+    Corrupted,
+    RateLimited,
     Unknown(String),
 }
 
@@ -299,7 +307,47 @@ pub(crate) fn tool_failure(name: &str, code: i32, output: &str) -> Failure {
 }
 
 fn windows_error() -> Failure {
-    Failure::Windows(std::io::Error::last_os_error().to_string())
+    os_failure(std::io::Error::last_os_error())
+}
+
+fn os_failure(error: std::io::Error) -> Failure {
+    use windows_sys::Win32::Foundation::{
+        ERROR_AUTHENTICODE_DISALLOWED, ERROR_AUTHENTICODE_PUBLISHER_NOT_TRUSTED,
+        ERROR_AUTHENTICODE_TRUST_NOT_ESTABLISHED, ERROR_DEVICE_INSTALL_BLOCKED, ERROR_DISK_FULL,
+        ERROR_DRIVER_INSTALL_BLOCKED, ERROR_DRIVER_NONNATIVE, ERROR_DRIVER_STORE_ADD_FAILED,
+        ERROR_FILE_HASH_NOT_IN_CATALOG, ERROR_HANDLE_DISK_FULL, ERROR_IN_WOW64,
+        ERROR_NO_CATALOG_FOR_OEM_INF, ERROR_NO_COMPAT_DRIVERS, ERROR_NO_DRIVER_SELECTED,
+        ERROR_NO_SUCH_DEVINST, ERROR_SIGNATURE_OSATTRIBUTE_MISMATCH,
+    };
+    let Some(raw) = error.raw_os_error() else {
+        return Failure::Windows(error.to_string());
+    };
+    let code = raw as u32;
+    match code {
+        ERROR_DEVICE_INSTALL_BLOCKED | ERROR_DRIVER_INSTALL_BLOCKED => Failure::DriverBlocked,
+        ERROR_DRIVER_STORE_ADD_FAILED => Failure::DriverStoreFailed,
+        ERROR_NO_SUCH_DEVINST => Failure::DeviceGone,
+        ERROR_IN_WOW64 => Failure::Wow64,
+        ERROR_NO_COMPAT_DRIVERS | ERROR_NO_DRIVER_SELECTED | ERROR_DRIVER_NONNATIVE => {
+            Failure::PackageMismatch
+        }
+        ERROR_FILE_HASH_NOT_IN_CATALOG
+        | ERROR_NO_CATALOG_FOR_OEM_INF
+        | ERROR_SIGNATURE_OSATTRIBUTE_MISMATCH
+        | ERROR_AUTHENTICODE_DISALLOWED
+        | ERROR_AUTHENTICODE_PUBLISHER_NOT_TRUSTED
+        | ERROR_AUTHENTICODE_TRUST_NOT_ESTABLISHED => Failure::BadSignature,
+        ERROR_DISK_FULL | ERROR_HANDLE_DISK_FULL => Failure::DiskFull,
+        _ if code & 0xE000_0000 == 0xE000_0000 => Failure::Setup(code),
+        _ => Failure::Windows(error.to_string()),
+    }
+}
+
+fn disk_failure(error: std::io::Error) -> Failure {
+    match os_failure(error) {
+        Failure::Windows(detail) => Failure::Disk(detail),
+        other => other,
+    }
 }
 
 fn wu_failure(code: &str) -> Failure {
@@ -770,6 +818,17 @@ struct CatalogDetails {
     hardware_ids: HashSet<String>,
 }
 
+fn extension_title(title: &str) -> bool {
+    let parts: Vec<&str> = title.split(" - ").collect();
+    if parts.len() >= 3 {
+        return parts[parts.len() - 2].trim().eq_ignore_ascii_case("extension");
+    }
+    title
+        .split_once(" Driver Update (")
+        .and_then(|(head, _)| head.split_whitespace().last())
+        .is_some_and(|class| class.eq_ignore_ascii_case("extension"))
+}
+
 fn is_guid_text(text: &str) -> bool {
     text.len() == 36
         && text.chars().enumerate().all(|(i, c)| {
@@ -885,7 +944,22 @@ fn catalog_details(update_id: &str) -> Result<CatalogDetails, Failure> {
     })
 }
 
-fn catalog_download_url(update_id: &str) -> Result<String, Failure> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CabDigest {
+    Sha256(String),
+    Sha1(String),
+    Signed,
+}
+
+fn dialog_value(html: &str, key: &str) -> Option<String> {
+    let marker = format!("{key} = '");
+    let start = html.find(&marker)? + marker.len();
+    let len = html[start..].find('\'')?;
+    let value = html[start..start + len].trim();
+    (!value.is_empty()).then(|| value.to_string())
+}
+
+fn catalog_download_url(update_id: &str) -> Result<(String, CabDigest), Failure> {
     let payload = format!(
         "[{{\"size\":0,\"languages\":\"\",\"uidInfo\":\"{0}\",\"updateID\":\"{0}\"}}]",
         update_id
@@ -906,7 +980,20 @@ fn catalog_download_url(update_id: &str) -> Result<String, Failure> {
         };
         let url = &line[start + 1..start + 1 + len];
         if let Some(url) = catalog_cab_url(url) {
-            return Ok(url);
+            let prefix = line[..start]
+                .trim()
+                .trim_end_matches('=')
+                .trim()
+                .trim_end_matches(".url");
+            let digest = match (
+                dialog_value(&html, &format!("{prefix}.sha256")),
+                dialog_value(&html, &format!("{prefix}.digest")),
+            ) {
+                (Some(sha256), _) => CabDigest::Sha256(sha256),
+                (None, Some(sha1)) => CabDigest::Sha1(sha1),
+                (None, None) => CabDigest::Signed,
+            };
+            return Ok((url, digest));
         }
     }
     Err(Failure::PackageUnavailable)
@@ -937,6 +1024,7 @@ fn download_host(url: &str, suffix: &str) -> bool {
 
 fn product_min_build(segment: &str, win11: bool) -> u32 {
     const VERSIONS: &[(&str, u32, u32)] = &[
+        ("26h1", 28000, 28000),
         ("25h2", 26200, 26200),
         ("24h2", 26100, 26100),
         ("germanium", 26100, 26100),
@@ -1043,6 +1131,9 @@ pub fn catalog_key(device: &Device) -> Option<String> {
         "PCI" => pick(&["VEN_", "DEV_"]).map(|v| format!("PCI\\{}", v)),
         "USB" => pick(&["VID_", "PID_"]).map(|v| format!("USB\\{}", v)),
         "SDIO" => pick(&["VID_", "PID_"]).map(|v| format!("SDIO\\{}", v)),
+        "SD" if !parts.iter().any(|p| p.starts_with("OID_")) => {
+            pick(&["VID_", "PID_"]).map(|v| format!("SD\\{}", v))
+        }
         "HDAUDIO" | "INTELAUDIO" => {
             pick(&["FUNC_", "VEN_", "DEV_"]).map(|v| format!("{}\\{}", bus, v))
         }
@@ -1133,6 +1224,7 @@ fn catalog_offers(
             evaluated += 1;
             if !row.classification.starts_with("Drivers")
                 || row.title.to_ascii_lowercase().contains("firmware")
+                || extension_title(&row.title)
                 || !product_fits(&row.products, ctx.build)
             {
                 continue;
@@ -1167,7 +1259,7 @@ fn catalog_offers(
                 let Some(details) = details.as_ref() else {
                     break;
                 };
-                if !supports_arch(&details.arch, ctx.arch) {
+                if !supports_arch(&details.arch, ctx.arch) || extension_title(&details.title) {
                     break;
                 }
                 let Some(rank) = device
@@ -1248,7 +1340,7 @@ try {
     foreach ($entry in $entries) {
       if (-not $entry.DriverHardwareID) { continue }
       $date = ''
-      try { $date = $entry.DriverVerDate.ToString('yyyy-MM-dd') } catch {}
+      try { $date = $entry.DriverVerDate.ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture) } catch {}
       [pscustomobject]@{ id = $u.Identity.UpdateID; title = $u.Title; hwid = $entry.DriverHardwareID; class = $entry.DriverClass; date = $date; size = [int64]$u.MaxDownloadSize }
     }
   }
@@ -1339,13 +1431,15 @@ fn wu_offers(devices: &[Device], cancel: &AtomicBool) -> Result<Vec<DriverOffer>
     for item in items {
         let update_id = json_field(&item, "id");
         let hwid = json_field(&item, "hwid").to_ascii_lowercase();
+        let title = json_field(&item, "title");
         if !is_guid_text(&update_id)
             || hwid.is_empty()
             || json_field(&item, "class").eq_ignore_ascii_case("firmware")
+            || json_field(&item, "class").eq_ignore_ascii_case("extension")
+            || extension_title(&title)
         {
             continue;
         }
-        let title = json_field(&item, "title");
         let date = parse_iso_date(&json_field(&item, "date"));
         let version = version_in_text(&title).unwrap_or_default();
         let size_bytes = item.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -1719,38 +1813,259 @@ pub struct HistoryEntry {
 }
 
 pub fn load_history() -> Vec<HistoryEntry> {
-    std::fs::read_to_string(history_path())
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+    let path = history_path();
+    let Ok(bytes) = std::fs::read(&path) else {
+        return Vec::new();
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(entries) => entries,
+        Err(_) => {
+            let _ = std::fs::rename(&path, path.with_extension("json.bad"));
+            Vec::new()
+        }
+    }
 }
 
-fn save_history(entries: &[HistoryEntry]) -> Result<(), String> {
-    let path = history_path();
+fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let text = serde_json::to_string_pretty(entries).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
-fn export_current_driver(device: &Device, stamp: &str) -> Result<Option<PathBuf>, Failure> {
+fn save_history(entries: &[HistoryEntry]) -> Result<(), String> {
+    write_json(&history_path(), entries)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct KeptOffer {
+    instance_id: String,
+    version: String,
+    current_version: String,
+    current_date: Option<DriverDate>,
+}
+
+impl KeptOffer {
+    fn hides(&self, offer: &DriverOffer) -> bool {
+        self.instance_id == offer.instance_id && self.version == offer.version
+    }
+
+    fn still_current(&self, device: &Device) -> bool {
+        self.instance_id == device.instance_id
+            && self.current_version == device.version
+            && self.current_date == device.date
+    }
+}
+
+fn kept_path() -> PathBuf {
+    AppSettings::app_data_dir().join("drivers-kept.json")
+}
+
+fn load_kept() -> Vec<KeptOffer> {
+    std::fs::read(kept_path())
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn remember_kept(device: &Device, offer: &DriverOffer) {
+    let entry = KeptOffer {
+        instance_id: device.instance_id.clone(),
+        version: offer.version.clone(),
+        current_version: device.version.clone(),
+        current_date: device.date,
+    };
+    let mut kept = load_kept();
+    kept.retain(|old| {
+        if old.instance_id == entry.instance_id {
+            old.still_current(device) && !old.hides(offer)
+        } else {
+            read_device_by_id(&old.instance_id).is_some_and(|now| old.still_current(&now))
+        }
+    });
+    kept.push(entry);
+    let _ = write_json(&kept_path(), &kept);
+}
+
+fn forget_kept(instance_id: &str) {
+    let mut kept = load_kept();
+    let count = kept.len();
+    kept.retain(|old| old.instance_id != instance_id);
+    if kept.len() != count {
+        let _ = write_json(&kept_path(), &kept);
+    }
+}
+
+fn trusted_backup(dir: &Path) -> Option<PathBuf> {
+    let root = std::fs::canonicalize(driver_backup_dir()).ok()?;
+    let real = std::fs::canonicalize(dir).ok()?;
+    if real == root || !real.starts_with(&root) {
+        return None;
+    }
+    let text = real.to_string_lossy();
+    Some(if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        real.clone()
+    })
+}
+
+fn remove_backup(dir: &Path) {
+    let Some(real) = trusted_backup(dir) else {
+        return;
+    };
+    if std::fs::remove_dir_all(&real).is_ok() {
+        if let Some(parent) = real.parent().filter(|parent| trusted_backup(parent).is_some()) {
+            let _ = std::fs::remove_dir(parent);
+        }
+    }
+}
+
+fn export_current_driver(device: &Device, into: &Path) -> Result<Option<PathBuf>, Failure> {
+    use windows_sys::Win32::Foundation::{ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL};
     let inf = device.inf.trim();
     if !inf.to_ascii_lowercase().starts_with("oem") {
         return Ok(None);
     }
-    let folder = format!("{} - {}", safe_folder_name(device.display_name()), inf);
-    let target = driver_backup_dir().join(stamp).join(folder);
-    std::fs::create_dir_all(&target).map_err(|e| Failure::Disk(e.to_string()))?;
+    let target = into.join(format!("{} - {}", safe_folder_name(device.display_name()), inf));
+    std::fs::create_dir_all(&target).map_err(disk_failure)?;
     let target_text = target.to_string_lossy().to_string();
     let (code, output) = pnputil(&["/export-driver", inf, &target_text])?;
-    if code == 0 {
-        Ok(Some(target))
-    } else {
-        Err(tool_failure("pnputil", code, &output))
+    match code {
+        0 => Ok(Some(target)),
+        _ if matches!(code as u32, ERROR_DISK_FULL | ERROR_HANDLE_DISK_FULL) => {
+            Err(Failure::DiskFull)
+        }
+        _ => Err(tool_failure("pnputil", code, &output)),
     }
+}
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+fn move_backup(exported: &Path, stamp: &str) -> Option<PathBuf> {
+    let name = exported.file_name()?.to_string_lossy().to_string();
+    let parent = driver_backup_dir().join(stamp);
+    std::fs::create_dir_all(&parent).ok()?;
+    let target = (1..100)
+        .map(|n| {
+            if n == 1 {
+                parent.join(&name)
+            } else {
+                parent.join(format!("{name} {n}"))
+            }
+        })
+        .find(|path| !path.exists());
+    if let Some(target) = target {
+        for attempt in 0..5u64 {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_millis(250 * attempt));
+            }
+            if std::fs::rename(exported, &target).is_ok() {
+                return Some(target);
+            }
+        }
+        if copy_tree(exported, &target).is_ok() {
+            return Some(target);
+        }
+        let _ = std::fs::remove_dir_all(&target);
+    }
+    let _ = std::fs::remove_dir(&parent);
+    None
+}
+
+fn keep_backup(staging: http::DownloadDirectory, exported: &Path, stamp: &str) -> PathBuf {
+    match move_backup(exported, stamp) {
+        Some(target) => target,
+        None => {
+            staging.persist();
+            exported.to_path_buf()
+        }
+    }
+}
+
+fn verify_cab(cab: &Path, digest: &CabDigest) -> Result<(), Failure> {
+    let (expected, sha256) = match digest {
+        CabDigest::Sha256(value) => (value, true),
+        CabDigest::Sha1(value) => (value, false),
+        CabDigest::Signed => {
+            return http::verify_installer(cab).map_err(|_| Failure::BadSignature);
+        }
+    };
+    let actual = http::file_digest_base64(cab, sha256).map_err(|err| match err {
+        http::DigestError::Read(error) => disk_failure(error),
+        http::DigestError::Crypto(detail) => Failure::Windows(detail),
+    })?;
+    if actual == *expected {
+        Ok(())
+    } else {
+        Err(Failure::Corrupted)
+    }
+}
+
+fn inf_text(bytes: &[u8]) -> String {
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] => String::from_utf16_lossy(&utf16_units(rest)),
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
+fn inf_version_value(text: &str, key: &str) -> Option<String> {
+    let mut in_version = false;
+    for raw in text.lines() {
+        let line = raw.split(';').next().unwrap_or("").trim();
+        if line.starts_with('[') {
+            in_version = line.eq_ignore_ascii_case("[version]");
+            continue;
+        }
+        if !in_version {
+            continue;
+        }
+        if let Some((name, value)) = line.split_once('=') {
+            if name.trim().eq_ignore_ascii_case(key) {
+                return Some(value.trim().trim_matches('"').trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+fn is_extension_inf(text: &str) -> bool {
+    inf_version_value(text, "ClassGuid")
+        .is_some_and(|guid| guid.eq_ignore_ascii_case("{e2f84ce7-8efa-411c-aa69-97454ca4cb57}"))
+        || inf_version_value(text, "Class").is_some_and(|class| class.eq_ignore_ascii_case("Extension"))
+}
+
+fn only_extension_infs(files: &Path, version: [u32; 4]) -> bool {
+    let mut infs = Vec::new();
+    package_infs(files, &mut infs);
+    let offered: Vec<String> = infs
+        .iter()
+        .map(|bytes| inf_text(bytes))
+        .filter(|text| {
+            inf_version_value(text, "DriverVer")
+                .and_then(|value| value.split(',').nth(1).and_then(parse_version))
+                == Some(version)
+        })
+        .collect();
+    !offered.is_empty() && offered.iter().all(|text| is_extension_inf(text))
 }
 
 fn work_directory() -> Result<http::DownloadDirectory, Failure> {
@@ -1778,9 +2093,13 @@ fn download_with_progress(
 fn install_package(
     before: &Device,
     update_id: &str,
+    backup: &mut dyn FnMut() -> Result<(), Failure>,
     report: &mut dyn FnMut(TaskState),
 ) -> Result<Option<bool>, Failure> {
     let details = catalog_details(update_id)?;
+    if extension_title(&details.title) {
+        return Err(Failure::ExtensionPackage);
+    }
     let rank = before.match_rank(&details.hardware_ids);
     let version_text = if details.version.is_empty() {
         version_in_text(&details.title).unwrap_or_default()
@@ -1795,13 +2114,14 @@ fn install_package(
     }
     let version = parse_version(&version_text).ok_or(Failure::PackageMismatch)?;
     let date = details.version_date;
-    let url = catalog_download_url(update_id)?;
+    let (url, digest) = catalog_download_url(update_id)?;
     let work = work_directory()?;
     let files = work.path().join("files");
     std::fs::create_dir(&files).map_err(|e| Failure::Disk(e.to_string()))?;
     let cab = work.path().join("package.cab");
     download_with_progress(&url, &cab, report)?;
     report(TaskState::Installing);
+    verify_cab(&cab, &digest)?;
     let (code, output) = run_process(
         &system_tool("expand.exe"),
         &[&cab.to_string_lossy(), "-F:*", &files.to_string_lossy()],
@@ -1812,9 +2132,13 @@ fn install_package(
     if code != 0 {
         return Err(tool_failure("expand", code, &output));
     }
+    if only_extension_infs(&files, version) {
+        return Err(Failure::ExtensionPackage);
+    }
     if !package_has_matching_driver(&files, before, version, date)? {
         return Err(Failure::PackageMismatch);
     }
+    backup()?;
     let staged_before = staged_packages();
     let pattern = files.join("*.inf");
     let added = pnputil(&["/add-driver", &pattern.to_string_lossy(), "/subdirs"]);
@@ -1892,7 +2216,7 @@ fn package_has_matching_driver(
                 {
                     Ok(false)
                 } else {
-                    Err(Failure::Windows(error.to_string()))
+                    Err(os_failure(error))
                 };
             }
             if driver_matches_offer(&driver, version, date) {
@@ -1989,7 +2313,7 @@ fn install_driver_version(
                 {
                     Ok(None)
                 } else {
-                    Err(Failure::Windows(error.to_string()))
+                    Err(os_failure(error))
                 };
             }
             if driver_matches_offer(&driver, version, date) {
@@ -2019,7 +2343,11 @@ fn tar_supports_nvidia() -> bool {
     .is_ok_and(|(code, output)| code == 0 && output.to_ascii_lowercase().contains("liblzma"))
 }
 
-fn install_nvidia(url: &str, report: &mut dyn FnMut(TaskState)) -> Result<bool, Failure> {
+fn install_nvidia(
+    url: &str,
+    backup: &mut dyn FnMut() -> Result<(), Failure>,
+    report: &mut dyn FnMut(TaskState),
+) -> Result<bool, Failure> {
     let work = work_directory()?;
     let files = work.path().join("files");
     std::fs::create_dir(&files).map_err(|e| Failure::Disk(e.to_string()))?;
@@ -2044,6 +2372,7 @@ fn install_nvidia(url: &str, report: &mut dyn FnMut(TaskState)) -> Result<bool, 
         return Err(tool_failure("tar", code, &output));
     }
     http::verify_installer(&setup).map_err(|_| Failure::BadSignature)?;
+    backup()?;
     let (code, _) = run_process(
         &setup.to_string_lossy(),
         &["-s", "-noreboot", "-noeula", "-nofinish", "Display.Driver"],
@@ -2062,6 +2391,7 @@ fn install_nvidia(url: &str, report: &mut dyn FnMut(TaskState)) -> Result<bool, 
 pub enum InstallOutcome {
     Updated { reboot: bool },
     Kept,
+    Failed(Failure),
 }
 
 fn device_has_offer(device: &Device, offer: &DriverOffer) -> bool {
@@ -2118,29 +2448,50 @@ fn install_driver(
         }
         return Err(Failure::DeviceChanged);
     }
-    let backup_dir = export_current_driver(&before, stamp)?;
+    let staging = http::DownloadDirectory::new_in(&driver_backup_dir()).map_err(Failure::Disk)?;
+    let mut exported: Option<PathBuf> = None;
+    let mut backed_up = false;
+    let mut backup = || -> Result<(), Failure> {
+        exported = export_current_driver(&before, staging.path())?;
+        backed_up = true;
+        Ok(())
+    };
     let installed = match (offer.source, &offer.payload) {
-        (_, OfferPayload::Nvidia { url }) => Some(install_nvidia(url, report)?),
+        (_, OfferPayload::Nvidia { url }) => install_nvidia(url, &mut backup, report).map(Some),
         (DriverSource::WindowsUpdate, OfferPayload::Package { update_id }) => {
-            report(TaskState::Installing);
-            Some(wu_install(update_id)?)
+            backup().and_then(|()| {
+                report(TaskState::Installing);
+                wu_install(update_id).map(Some)
+            })
         }
-        (_, OfferPayload::Package { update_id }) => install_package(&before, update_id, report)?,
+        (_, OfferPayload::Package { update_id }) => {
+            install_package(&before, update_id, &mut backup, report)
+        }
     };
-    let Some(reboot) = installed else {
-        return Ok((InstallOutcome::Kept, None));
+    let after = read_device_by_id(&device.instance_id);
+    let switched = after
+        .as_ref()
+        .filter(|now| now.driver_signature() != before.driver_signature());
+    let (reboot, failure) = match installed {
+        Ok(Some(reboot)) => (reboot, None),
+        Ok(None) => return Ok((InstallOutcome::Kept, None)),
+        Err(err) if backed_up && (after.is_none() || switched.is_some()) => (false, Some(err)),
+        Err(err) => return Err(err),
     };
-    match read_device_by_id(&device.instance_id) {
-        Some(now) if now.driver_signature() != before.driver_signature() => {
-            let entry = history_entry(&before, &now.version, &now.inf, backup_dir, stamp);
-            Ok((InstallOutcome::Updated { reboot }, Some(entry)))
-        }
-        _ if reboot => {
-            let entry = history_entry(&before, &offer.version, "", backup_dir, stamp);
-            Ok((InstallOutcome::Updated { reboot }, Some(entry)))
-        }
-        _ => Ok((InstallOutcome::Kept, None)),
-    }
+    let (new_version, new_inf) = match switched {
+        Some(now) => (now.version.clone(), now.inf.clone()),
+        None if reboot || failure.is_some() => (offer.version.clone(), String::new()),
+        None => return Ok((InstallOutcome::Kept, None)),
+    };
+    let backup_dir = exported
+        .as_deref()
+        .map(|dir| keep_backup(staging, dir, stamp));
+    let entry = history_entry(&before, &new_version, &new_inf, backup_dir, stamp);
+    let outcome = match failure {
+        Some(err) => InstallOutcome::Failed(err),
+        None => InstallOutcome::Updated { reboot },
+    };
+    Ok((outcome, Some(entry)))
 }
 
 fn rollback(entry: &HistoryEntry) -> Result<bool, Failure> {
@@ -2181,7 +2532,12 @@ fn rollback(entry: &HistoryEntry) -> Result<bool, Failure> {
         return Ok(reboot);
     }
     let version = old_version.ok_or(Failure::NoPreviousDriver)?;
-    if let Some(dir) = entry.backup_dir.as_ref().filter(|dir| dir.is_dir()) {
+    if let Some(dir) = entry
+        .backup_dir
+        .as_deref()
+        .and_then(trusted_backup)
+        .filter(|dir| dir.is_dir())
+    {
         let pattern = dir.join("*.inf");
         let (code, output) = pnputil(&["/add-driver", &pattern.to_string_lossy(), "/subdirs"])?;
         if !matches!(code, 0 | 259 | 1641 | 3010) {
@@ -2336,6 +2692,27 @@ pub fn run_search(
         return;
     }
     send(DriverEvent::Devices(devices.clone()));
+    let stored = load_kept();
+    let kept: Vec<KeptOffer> = stored
+        .iter()
+        .filter(|entry| devices.iter().any(|device| entry.still_current(device)))
+        .cloned()
+        .collect();
+    if !devices.is_empty() && kept.len() != stored.len() {
+        let _ = write_json(&kept_path(), &kept);
+    }
+    let send_offers = {
+        let send = Arc::clone(&send);
+        Arc::new(move |offers: Vec<DriverOffer>| {
+            let offers: Vec<DriverOffer> = offers
+                .into_iter()
+                .filter(|offer| !kept.iter().any(|entry| entry.hides(offer)))
+                .collect();
+            if !offers.is_empty() {
+                send(DriverEvent::Offers(offers));
+            }
+        })
+    };
 
     let mut groups: Vec<(String, Vec<Device>)> = Vec::new();
     for device in &devices {
@@ -2380,6 +2757,7 @@ pub fn run_search(
     }
     {
         let send = Arc::clone(&send);
+        let send_offers = Arc::clone(&send_offers);
         let step = Arc::clone(&step);
         let devices = devices.clone();
         let cancel = Arc::clone(&cancel);
@@ -2388,7 +2766,7 @@ pub fn run_search(
                 send(DriverEvent::WuBlocked);
             } else {
                 match wu_offers(&devices, &cancel) {
-                    Ok(offers) => send(DriverEvent::Offers(offers)),
+                    Ok(offers) => send_offers(offers),
                     Err(err) => send(DriverEvent::SourceFailed(DriverSource::WindowsUpdate, err)),
                 }
             }
@@ -2397,6 +2775,7 @@ pub fn run_search(
     }
     if !nvidia.is_empty() {
         let send = Arc::clone(&send);
+        let send_offers = Arc::clone(&send_offers);
         let step = Arc::clone(&step);
         let cancel = Arc::clone(&cancel);
         handles.push(std::thread::spawn(move || {
@@ -2405,7 +2784,7 @@ pub fn run_search(
                     break;
                 }
                 match nvidia_offer(&device, build, &cancel) {
-                    Ok(Some(offer)) => send(DriverEvent::Offers(vec![offer])),
+                    Ok(Some(offer)) => send_offers(vec![offer]),
                     Ok(None) => {}
                     Err(err) => send(DriverEvent::SourceFailed(DriverSource::Nvidia, err)),
                 }
@@ -2426,7 +2805,7 @@ pub fn run_search(
     for _ in 0..CATALOG_THREADS {
         let queue = Arc::clone(&queue);
         let ctx = Arc::clone(&ctx);
-        let send = Arc::clone(&send);
+        let send_offers = Arc::clone(&send_offers);
         let step = Arc::clone(&step);
         let unchecked = Arc::clone(&unchecked);
         let last_error = Arc::clone(&last_error);
@@ -2442,11 +2821,7 @@ pub fn run_search(
                 unchecked.fetch_add(group.len(), Ordering::Relaxed);
             } else {
                 match catalog_offers(&key, &group, &ctx) {
-                    Ok(offers) => {
-                        if !offers.is_empty() {
-                            send(DriverEvent::Offers(offers));
-                        }
-                    }
+                    Ok(offers) => send_offers(offers),
                     Err(err) => {
                         unchecked.fetch_add(group.len(), Ordering::Relaxed);
                         if err != Failure::Timeout {
@@ -2486,6 +2861,11 @@ pub fn run_installs(
         notify();
     };
     http::DownloadDirectory::remove_stale();
+    let saved_backups: Vec<PathBuf> = load_history()
+        .into_iter()
+        .filter_map(|entry| entry.backup_dir)
+        .collect();
+    http::DownloadDirectory::remove_stale_in(&driver_backup_dir(), &saved_backups);
     for job in &jobs {
         send(DriverEvent::Task(job.key(), TaskState::Queued));
     }
@@ -2510,17 +2890,38 @@ pub fn run_installs(
         let key = job.key();
         let mut report = |state: TaskState| send(DriverEvent::Task(key.clone(), state));
         let mut history_changed = false;
+        let mut stale_backups: Vec<PathBuf> = Vec::new();
         let result: Result<TaskState, Failure> = match &job {
             InstallJob::Driver(device, offer) => install_driver(device, offer, &stamp, &mut report)
                 .map(|(outcome, entry)| {
-                    if let Some(entry) = entry {
+                    if let Some(mut entry) = entry {
+                        for old in history.iter().filter(|old| old.instance_id == entry.instance_id) {
+                            let Some(dir) = old.backup_dir.clone() else {
+                                continue;
+                            };
+                            if entry.backup_dir.is_none()
+                                && old.old_version == entry.old_version
+                                && old.old_date == entry.old_date
+                            {
+                                entry.backup_dir = Some(dir);
+                            } else if entry.backup_dir.as_ref() != Some(&dir) {
+                                stale_backups.push(dir);
+                            }
+                        }
                         history.retain(|old| old.instance_id != entry.instance_id);
                         history.push(entry);
                         history_changed = true;
                     }
                     match outcome {
-                        InstallOutcome::Updated { reboot } => TaskState::Done { reboot },
-                        InstallOutcome::Kept => TaskState::Kept,
+                        InstallOutcome::Updated { reboot } => {
+                            forget_kept(&device.instance_id);
+                            TaskState::Done { reboot }
+                        }
+                        InstallOutcome::Kept => {
+                            remember_kept(device, offer);
+                            TaskState::Kept
+                        }
+                        InstallOutcome::Failed(err) => TaskState::Failed(err),
                     }
                 }),
             InstallJob::Component(id) => {
@@ -2529,6 +2930,13 @@ pub fn run_installs(
             InstallJob::Rollback(entry) => {
                 report(TaskState::Installing);
                 rollback(entry).map(|reboot| {
+                    stale_backups.extend(
+                        history
+                            .iter()
+                            .filter(|old| old.instance_id == entry.instance_id)
+                            .filter_map(|old| old.backup_dir.clone()),
+                    );
+                    stale_backups.extend(entry.backup_dir.clone());
                     history.retain(|old| old.instance_id != entry.instance_id);
                     history_changed = true;
                     TaskState::Done { reboot }
@@ -2536,13 +2944,19 @@ pub fn run_installs(
             }
         };
         if history_changed {
-            history_saved &= save_history(&history).is_ok();
+            let saved = save_history(&history).is_ok();
+            history_saved &= saved;
+            if saved {
+                for dir in &stale_backups {
+                    remove_backup(dir);
+                }
+            }
             send(DriverEvent::History(history.clone()));
         }
-        let state = result.unwrap_or_else(|err| {
+        let state = result.unwrap_or_else(TaskState::Failed);
+        if matches!(state, TaskState::Failed(_)) {
             failed += 1;
-            TaskState::Failed(err)
-        });
+        }
         if let TaskState::Done { reboot } = state {
             reboot_any |= reboot;
             updated = true;
@@ -2719,8 +3133,9 @@ mod tests {
         let OfferPayload::Package { update_id, .. } = &offer.payload else {
             panic!("Catalog package");
         };
-        let url = catalog_download_url(update_id).expect("BCM4360 CAB link");
+        let (url, digest) = catalog_download_url(update_id).expect("BCM4360 CAB link");
         assert!(url.starts_with("https://"));
+        assert!(matches!(digest, CabDigest::Sha256(_)));
         println!("BCM4360 {} · {}", offer.version, update_id);
 
         let mut intel = device(&["PCI\\VEN_8086&DEV_2725&SUBSYS_00248086"], "", "", None);
@@ -2809,6 +3224,14 @@ mod tests {
             "Windows 11 Client, version 26H1 and later, Servicing Drivers",
             26200
         ));
+        assert!(product_fits(
+            "Windows 11 Client, version 26H1 and later, Servicing Drivers",
+            28000
+        ));
+        assert!(!product_fits(
+            "Windows 11 Client, version 27H1 and later, Servicing Drivers",
+            28000
+        ));
         assert!(!product_fits("Windows 10 IoT Enterprise, version 1809 and later", 26100));
         assert!(product_fits(
             "Windows 10, version 1809 and later, Servicing Drivers, Windows Server 2019 and later, Servicing Drivers",
@@ -2822,6 +3245,52 @@ mod tests {
             "Windows 10 Mobile, version 1607, Windows 10, version 1607 and later, Servicing Drivers",
             19045
         ));
+    }
+
+    #[test]
+    fn extension_packages_are_detected() {
+        let extension = "[Version]\r\nSignature=\"$WINDOWS NT$\"\r\nClass=Extension\r\nClassGuid={E2F84CE7-8EFA-411C-AA69-97454CA4CB57} ; extension\r\nDriverVer=05/14/2026,27.0.4.28\r\n[Manufacturer]\r\nClass=Display\r\n";
+        let base = "[Version]\r\nClass=Display\r\nClassGuid={4d36e968-e325-11ce-bfc1-08002be10318}\r\nDriverVer=05/14/2026,27.0.4.28\r\n";
+        assert!(is_extension_inf(extension));
+        assert!(!is_extension_inf(base));
+        assert_eq!(
+            inf_version_value(extension, "DriverVer").as_deref(),
+            Some("05/14/2026,27.0.4.28")
+        );
+        let utf16: Vec<u8> = [0xFF, 0xFE]
+            .into_iter()
+            .chain(base.encode_utf16().flat_map(|unit| unit.to_le_bytes()))
+            .collect();
+        assert_eq!(inf_text(&utf16), base);
+        assert!(extension_title("Huawei Device Co., Ltd. - Extension - 27.0.1.1"));
+        assert!(extension_title("Contoso Extension Driver Update (1.2.3.4)"));
+        assert!(!extension_title("Intel(R) PROSet/Wireless WiFi Software extension"));
+        assert!(!extension_title("Intel(R) Software Guard Extensions Device"));
+        assert!(!extension_title("Intel Corporation - System - 2.25.100.3"));
+        assert!(!extension_title("Intel Corporation SoftwareComponent Driver Update (24.1070.0.1)"));
+        assert!(!extension_title("Intel - Net - 24.40.0.4"));
+    }
+
+    #[test]
+    fn setup_errors_map_to_reasons() {
+        let code = |value: u32| os_failure(std::io::Error::from_raw_os_error(value as i32));
+        assert_eq!(code(0xE000_0248), Failure::DriverBlocked);
+        assert_eq!(code(0xE000_0247), Failure::DriverStoreFailed);
+        assert_eq!(code(0xE000_020B), Failure::DeviceGone);
+        assert_eq!(code(0xE000_0235), Failure::Wow64);
+        assert_eq!(code(0xE000_0246), Failure::Setup(0xE000_0246));
+        assert_eq!(code(112), Failure::DiskFull);
+        assert!(matches!(code(5), Failure::Windows(_)));
+    }
+
+    #[test]
+    fn catalog_dialog_digest_is_parsed() {
+        let html = "downloadInformation[0].files[0].url = 'https://x';\ndownloadInformation[0].files[0].digest = 'SYKVw3JspTrRSl4kqueomilz+Xk=';\ndownloadInformation[0].files[0].sha256 = 'Hzq7ZoCUfWGVjPUtbFopfqJU9TfqtaLioIb1E54JrtY=';";
+        assert_eq!(
+            dialog_value(html, "downloadInformation[0].files[0].sha256").as_deref(),
+            Some("Hzq7ZoCUfWGVjPUtbFopfqJU9TfqtaLioIb1E54JrtY=")
+        );
+        assert_eq!(dialog_value(html, "downloadInformation[0].files[1].sha256"), None);
     }
 
     #[test]
@@ -2848,6 +3317,10 @@ mod tests {
         assert_eq!(catalog_key(&d).as_deref(), Some("ACPI\\INT33A0"));
         d.hardware_ids = vec!["SDIO\\VID_02D0&PID_A9A6&FN_1".into()];
         assert_eq!(catalog_key(&d).as_deref(), Some("SDIO\\VID_02D0&PID_A9A6"));
+        d.hardware_ids = vec!["SD\\VID_02D0&PID_4329".into()];
+        assert_eq!(catalog_key(&d).as_deref(), Some("SD\\VID_02D0&PID_4329"));
+        d.hardware_ids = vec!["SD\\VID_03&OID_5344&PID_SD32G&REV_8.0".into()];
+        assert_eq!(catalog_key(&d), None);
         d.hardware_ids = vec!["HID\\VID_046D&PID_C52B&MI_00".into()];
         assert_eq!(catalog_key(&d), None);
         d.hardware_ids = vec!["MONITOR\\SAM0F9C".into()];

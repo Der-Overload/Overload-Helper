@@ -6,8 +6,10 @@ use crate::tweaks::drivers::{
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::collections::HashMap;
 use std::process::Command;
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use winreg::enums::HKEY_LOCAL_MACHINE;
 use winreg::RegKey;
 
@@ -180,16 +182,34 @@ fn vc_runtime_version(directory: &Path) -> Option<[u32; 4]> {
 }
 
 fn winget_latest(path: &str) -> Result<([u32; 4], String), Failure> {
-    let text = http::get_text(&format!("{}{}", WINGET_API, path))?;
+    const CACHE_TTL: Duration = Duration::from_secs(3600);
+    static CACHE: OnceLock<Mutex<HashMap<String, (Instant, ([u32; 4], String))>>> =
+        OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(found) = cache.lock().ok().and_then(|map| {
+        map.get(path)
+            .filter(|(stored, _)| stored.elapsed() < CACHE_TTL)
+            .map(|(_, latest)| latest.clone())
+    }) {
+        return Ok(found);
+    }
+    let text = http::get_text(&format!("{}{}", WINGET_API, path)).map_err(|err| match err {
+        HttpError::Status(403 | 429) => Failure::RateLimited,
+        other => Failure::from(other),
+    })?;
     let items: Vec<serde_json::Value> =
         serde_json::from_str(&text).map_err(|_| Failure::UnexpectedPage)?;
-    items
+    let latest = items
         .iter()
         .filter(|item| item.get("type").and_then(|t| t.as_str()) == Some("dir"))
         .filter_map(|item| item.get("name").and_then(|n| n.as_str()))
         .filter_map(|name| parse_version(name).map(|version| (version, name.to_string())))
         .max_by_key(|(version, _)| *version)
-        .ok_or(Failure::UnexpectedPage)
+        .ok_or(Failure::UnexpectedPage)?;
+    if let Ok(mut map) = cache.lock() {
+        map.insert(path.to_string(), (Instant::now(), latest.clone()));
+    }
+    Ok(latest)
 }
 
 fn vc_latest(arch: &str) -> Result<([u32; 4], String), Failure> {

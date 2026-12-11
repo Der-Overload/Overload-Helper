@@ -1,3 +1,5 @@
+use super::debloat::AppxError;
+use super::TweakIssue;
 use crate::backup::{BackupStore, RegBackupEntry, TweakBackup};
 use crate::system::exec::{
     delete_reg_value, read_dword, run_powershell, snapshot_dword, write_dword, Hive,
@@ -26,12 +28,13 @@ fn checked_powershell(script: &str) -> Result<String, String> {
     }
 }
 
-fn copilot_present() -> Result<bool, String> {
+fn copilot_present() -> Result<bool, AppxError> {
     let inventory = super::debloat::inspect_appx_packages(
         &["Microsoft.Copilot"], super::debloat::AppxScope::AllUsers, true
-    )?;
+    )
+    .map_err(|_| AppxError::InventoryFailed)?;
     if !inventory.provisioned_checked {
-        return Err(inventory.provisioned_error.unwrap_or_else(|| "Could not verify Copilot provisioning".into()));
+        return Err(AppxError::ProvisionedCheckFailed);
     }
     Ok(inventory.packages.iter().any(|pkg| pkg.installed || pkg.provisioned))
 }
@@ -47,7 +50,7 @@ pub fn copilot_status() -> super::TweakStatus {
     }
 }
 
-pub fn set_remove_copilot(enable: bool, backup: &mut BackupStore) -> Result<String, String> {
+pub fn set_remove_copilot(enable: bool, backup: &mut BackupStore) -> Result<String, TweakIssue> {
     if enable {
         let mut bk = TweakBackup::default();
         for (hive, path, name) in [
@@ -70,15 +73,15 @@ pub fn set_remove_copilot(enable: bool, backup: &mut BackupStore) -> Result<Stri
         write_dword(Hive::Hklm, POLICY_COPILOT, "TurnOffWindowsCopilot", 1)?;
         write_dword(Hive::Hkcu, POLICY_COPILOT, "TurnOffWindowsCopilot", 1)?;
 
-        if copilot_present()? {
-            let report = super::debloat::remove_appx_packages(&super::debloat::AppxRemovalRequest {
+        if copilot_present().map_err(TweakIssue::Appx)? {
+            super::debloat::remove_appx_packages(&super::debloat::AppxRemovalRequest {
                 package_ids: vec!["Microsoft.Copilot".into()],
                 scope: super::debloat::AppxScope::AllUsers,
                 deprovision: true,
-            })?;
-            if copilot_present()? {
-                return Err(report.outcomes.into_iter().find_map(|outcome| outcome.error)
-                    .unwrap_or_else(|| "Microsoft Copilot remains installed or provisioned".into()));
+            })
+            .map_err(TweakIssue::Appx)?;
+            if copilot_present().map_err(TweakIssue::Appx)? {
+                return Err(TweakIssue::CopilotRemains);
             }
         }
         Ok("Copilot disabled and packages purged".to_string())
@@ -205,24 +208,49 @@ pub fn set_disable_click_to_do(enable: bool, backup: &mut BackupStore) -> Result
     }
 }
 
+const EDGE_COPILOT_POLICIES: &[&str] = &["HubsSidebarEnabled", "Microsoft365CopilotChatIconEnabled"];
+
 pub fn detect_disable_edge_copilot() -> bool {
-    read_dword(Hive::Hklm, POLICY_EDGE, "HubsSidebarEnabled") == Some(0)
+    EDGE_COPILOT_POLICIES
+        .iter()
+        .all(|name| read_dword(Hive::Hklm, POLICY_EDGE, name) == Some(0))
 }
 
 pub fn set_disable_edge_copilot(enable: bool, backup: &mut BackupStore) -> Result<String, String> {
     if enable {
         let mut bk = TweakBackup::default();
-        bk.registry.push(RegBackupEntry {
-            hive: Hive::Hklm,
-            path: POLICY_EDGE.to_string(),
-            name: "HubsSidebarEnabled".to_string(),
-            original: snapshot_dword(Hive::Hklm, POLICY_EDGE, "HubsSidebarEnabled"),
-        });
-        backup.record_if_absent("disable_edge_copilot", bk)?;
-        write_dword(Hive::Hklm, POLICY_EDGE, "HubsSidebarEnabled", 0)?;
+        for &name in EDGE_COPILOT_POLICIES {
+            bk.registry.push(RegBackupEntry {
+                hive: Hive::Hklm,
+                path: POLICY_EDGE.to_string(),
+                name: name.to_string(),
+                original: snapshot_dword(Hive::Hklm, POLICY_EDGE, name),
+            });
+        }
+        backup.record_if_absent("disable_edge_copilot", bk.clone())?;
+        if let Some(previous) = backup.entries.get("disable_edge_copilot").cloned() {
+            let mut entry = previous.clone();
+            for reg in bk.registry {
+                if !entry.registry.iter().any(|r| r.hive == reg.hive && r.path == reg.path && r.name == reg.name) {
+                    entry.registry.push(reg);
+                }
+            }
+            if entry.registry.len() != previous.registry.len() {
+                backup.entries.insert("disable_edge_copilot".to_string(), entry);
+                if let Err(err) = backup.save() {
+                    backup.entries.insert("disable_edge_copilot".to_string(), previous);
+                    return Err(err);
+                }
+            }
+        }
+        for &name in EDGE_COPILOT_POLICIES {
+            write_dword(Hive::Hklm, POLICY_EDGE, name, 0)?;
+        }
         Ok("Edge Copilot sidebar disabled".to_string())
     } else {
-        delete_reg_value(Hive::Hklm, POLICY_EDGE, "HubsSidebarEnabled")?;
+        for &name in EDGE_COPILOT_POLICIES {
+            delete_reg_value(Hive::Hklm, POLICY_EDGE, name)?;
+        }
         Ok("Edge Copilot policy restored".to_string())
     }
 }

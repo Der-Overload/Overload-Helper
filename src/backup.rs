@@ -1,7 +1,10 @@
 use crate::config::AppSettings;
+use crate::tweaks::debloat::OneDriveIssue;
+use crate::tweaks::TweakIssue;
 use crate::system::exec::{
-    restore_reg_snapshot, restore_registry_sddl, set_protected_service_start, set_service_start,
-    set_task_enabled, start_service, CmdOutput, Hive, RegValueSnapshot,
+    delete_reg_tree, restore_reg_snapshot, restore_registry_sddl, set_protected_service_start,
+    set_service_start, set_task_enabled, start_service, task_disabled_state, CmdOutput, Hive,
+    RegValueSnapshot,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -35,6 +38,12 @@ pub struct TaskBackupEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegKeyBackupEntry {
+    pub hive: Hive,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DnsBackupEntry {
     pub interface_guid: String,
     pub ipv4: Vec<String>,
@@ -53,6 +62,10 @@ pub struct TweakBackup {
     pub onedrive_install: Option<crate::tweaks::debloat::OneDriveInstall>,
     #[serde(default)]
     pub dns: Vec<DnsBackupEntry>,
+    #[serde(default)]
+    pub created_keys: Option<Vec<RegKeyBackupEntry>>,
+    #[serde(default)]
+    pub hibernate_was_enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -182,35 +195,81 @@ impl BackupStore {
         self.entries.contains_key(tweak_key)
     }
 
+    pub fn drop_settled_tasks(&mut self, tweak_key: &str) -> Result<(), String> {
+        if let Some(ref err) = self.load_error {
+            return Err(err.clone());
+        }
+        let Some(entry) = self.entries.get(tweak_key) else {
+            return Ok(());
+        };
+        let pending: Vec<TaskBackupEntry> = entry
+            .tasks
+            .iter()
+            .filter(|task| match task_disabled_state(&task.path) {
+                Ok(Some(disabled)) => disabled == task.originally_enabled,
+                Ok(None) => false,
+                Err(_) => true,
+            })
+            .cloned()
+            .collect();
+        if pending.len() == entry.tasks.len() {
+            return Ok(());
+        }
+        let Some(entry) = self.entries.get_mut(tweak_key) else {
+            return Ok(());
+        };
+        let previous = std::mem::replace(&mut entry.tasks, pending);
+        if let Err(err) = self.save() {
+            if let Some(entry) = self.entries.get_mut(tweak_key) {
+                entry.tasks = previous;
+            }
+            return Err(err);
+        }
+        Ok(())
+    }
+
     pub fn count(&self) -> usize {
         self.entries.len()
     }
 
     pub fn restore_entry(&mut self, tweak_key: &str) -> Result<bool, String> {
+        self.restore_entry_reported(tweak_key)
+            .map_err(|issue| issue.to_string())
+    }
+
+    pub fn restore_entry_reported(&mut self, tweak_key: &str) -> Result<bool, TweakIssue> {
         if let Some(ref err) = self.load_error {
-            return Err(err.clone());
+            return Err(TweakIssue::Raw(err.clone()));
         }
         let Some(entry) = self.entries.get(tweak_key).cloned() else {
             return Ok(false);
         };
 
-        let errors = Self::apply_restore_entry(&entry);
+        let (errors, onedrive) = Self::apply_restore_entry(&entry);
+        if let Some(issue) = onedrive {
+            return Err(TweakIssue::OneDrive(issue));
+        }
         self.finalize_restore(tweak_key, errors)
+            .map_err(TweakIssue::Raw)
     }
 
-    fn apply_restore_entry(entry: &TweakBackup) -> Vec<String> {
+    fn apply_restore_entry(entry: &TweakBackup) -> (Vec<String>, Option<OneDriveIssue>) {
         let mut errors = Vec::new();
+        let mut onedrive = None;
 
         for reg in &entry.registry {
             if let Err(e) = restore_reg_snapshot(reg.hive, &reg.path, &reg.name, &reg.original) {
                 errors.push(e);
             }
         }
+        for key in entry.created_keys.iter().flatten() {
+            if let Err(e) = delete_reg_tree(key.hive, &key.path) {
+                errors.push(e);
+            }
+        }
         if let Some(install) = entry.onedrive_install {
             if errors.is_empty() {
-                if let Err(err) = crate::tweaks::debloat::restore_onedrive_install(install) {
-                    errors.push(err);
-                }
+                onedrive = crate::tweaks::debloat::restore_onedrive_install(install).err();
             }
         }
 
@@ -252,7 +311,7 @@ impl BackupStore {
             }
         }
 
-        errors
+        (errors, onedrive)
     }
 
     fn finalize_restore(&mut self, tweak_key: &str, errors: Vec<String>) -> Result<bool, String> {

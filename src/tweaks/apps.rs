@@ -37,8 +37,22 @@ const CAUTION_STORE_PREFIXES: &[&str] = &[
     "Microsoft.StorePurchaseApp",
     "Microsoft.XboxIdentityProvider",
     "MicrosoftCorporationII.WinAppRuntime",
+    "MicrosoftCorporationII.WindowsAppRuntime",
+    "Microsoft.WinAppRuntime.DDLM",
+    "Microsoft.WindowsAppRuntime",
     "Microsoft.WidgetsPlatformRuntime",
 ];
+const STORE_ERROR_MARKER: &str = "OVERLOAD_APPX_ERROR=";
+const STORE_STILL_MARKER: &str = "OVERLOAD_APPX_STILL";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UninstallError {
+    Locked,
+    UninstallerMissing,
+    StartFailed(String),
+    StoreRefused(Option<String>),
+    StillInstalled,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegScope {
@@ -423,7 +437,7 @@ fn wide_z(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn run_and_wait(program: &Path, args: &str, still_installed: &dyn Fn() -> bool) -> Result<(), String> {
+fn run_and_wait(program: &Path, args: &str, still_installed: &dyn Fn() -> bool) -> Result<(), UninstallError> {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JobObjectAssociateCompletionPortInformation,
@@ -462,7 +476,7 @@ fn run_and_wait(program: &Path, args: &str, still_installed: &dyn Fn() -> bool) 
         )
     };
     if created == 0 {
-        return Err(format!("{}: {}", program_text, std::io::Error::last_os_error()));
+        return Err(UninstallError::StartFailed(std::io::Error::last_os_error().to_string()));
     }
 
     let job: HANDLE = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
@@ -526,25 +540,31 @@ fn ps_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 
-fn uninstall_store(full_name: &str) -> Result<(), String> {
-    let (name, _) = full_name.split_once('_').ok_or_else(|| "Invalid Appx full name".to_string())?;
-    let (_, publisher) = full_name.rsplit_once('_').ok_or_else(|| "Invalid Appx publisher".to_string())?;
+fn uninstall_store(full_name: &str) -> Result<(), UninstallError> {
+    let (name, _) = full_name.split_once('_').ok_or(UninstallError::UninstallerMissing)?;
+    let (_, publisher) = full_name.rsplit_once('_').ok_or(UninstallError::UninstallerMissing)?;
     let family = ps_quote(&format!("{name}_{publisher}"));
     let package = ps_quote(full_name);
     let script = format!(
-        "$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; Remove-AppxPackage -Package {package}; if (Get-AppxPackage | Where-Object PackageFamilyName -eq {family}) {{ throw 'App remains registered for the current account' }}"
+        "$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; try {{ Remove-AppxPackage -Package {package} }} catch {{ $m = [regex]::Match([string]$_.Exception.Message, '0x[0-9A-Fa-f]{{8}}'); if ($m.Success) {{ $c = $m.Value }} else {{ $c = '0x{{0:X8}}' -f $_.Exception.HResult }}; Write-Output ('{STORE_ERROR_MARKER}' + $c); exit 1 }}; if (Get-AppxPackage | Where-Object PackageFamilyName -eq {family}) {{ Write-Output '{STORE_STILL_MARKER}'; exit 1 }}"
     );
-    let out = run_powershell(&script)?;
+    let out = run_powershell(&script).map_err(UninstallError::StartFailed)?;
     if out.success {
-        Ok(())
-    } else if out.stderr.is_empty() {
-        Err(out.stdout)
-    } else {
-        Err(out.stderr)
+        return Ok(());
     }
+    if out.stdout.lines().any(|line| line.trim() == STORE_STILL_MARKER) {
+        return Err(UninstallError::StillInstalled);
+    }
+    let code = out
+        .stdout
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(STORE_ERROR_MARKER))
+        .map(|code| code.trim().to_ascii_uppercase().replacen("0X", "0x", 1))
+        .filter(|code| code.len() == 10);
+    Err(UninstallError::StoreRefused(code))
 }
 
-pub fn uninstall_app(app: &InstalledApp) -> Result<(), String> {
+pub fn uninstall_app(app: &InstalledApp) -> Result<(), UninstallError> {
     match &app.remover {
         Remover::Store { full_name } => uninstall_store(full_name),
         Remover::Msi {
@@ -561,7 +581,7 @@ pub fn uninstall_app(app: &InstalledApp) -> Result<(), String> {
             subkey,
             command,
         } => {
-            let (program, args) = split_command(command).ok_or_else(|| command.clone())?;
+            let (program, args) = split_command(command).ok_or(UninstallError::UninstallerMissing)?;
             let is_msiexec = program
                 .file_name()
                 .map(|f| f.to_string_lossy().eq_ignore_ascii_case("msiexec.exe"))
@@ -575,7 +595,7 @@ pub fn uninstall_app(app: &InstalledApp) -> Result<(), String> {
             run_and_wait(&program, &args, &move || uninstall_entry_exists(scope, &subkey))
         }
         Remover::Edge { scope } => uninstall_edge(*scope),
-        Remover::Locked => Err(app.name.clone()),
+        Remover::Locked => Err(UninstallError::Locked),
     }
 }
 
@@ -626,13 +646,13 @@ fn cleanup_edge_leftovers() {
     }
 }
 
-fn uninstall_edge(scope: RegScope) -> Result<(), String> {
+fn uninstall_edge(scope: RegScope) -> Result<(), UninstallError> {
     let command = open_uninstall_root(scope)
         .and_then(|root| root.open_subkey_with_flags("Microsoft Edge", KEY_READ).ok())
         .map(|key| read_text(&key, "UninstallString"))
         .filter(|cmd| !cmd.is_empty())
-        .ok_or_else(|| "Microsoft Edge".to_string())?;
-    let (program, args) = split_command(&command).ok_or_else(|| command.clone())?;
+        .ok_or(UninstallError::UninstallerMissing)?;
+    let (program, args) = split_command(&command).ok_or(UninstallError::UninstallerMissing)?;
     let args = if args.contains("--force-uninstall") {
         args
     } else {

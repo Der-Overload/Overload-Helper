@@ -1,7 +1,11 @@
-use crate::tweaks::debloat::{AppxPackageStatus, AppxScope};
+use crate::tweaks::apps::UninstallError;
+use crate::tweaks::debloat::{AppxError, AppxPackageStatus, AppxScope, OneDriveIssue};
+use crate::tweaks::startup::StartupError;
 use crate::tweaks::drivers::{DriverDate, DriverSource, Failure, RestoreIssue};
 use crate::tweaks::runtimes::{ComponentId, ComponentState};
-use crate::tweaks::{ActionId, Category, PresetKind, RiskLevel, TweakId, TweakStatus};
+use crate::tweaks::{
+    ActionId, ActionIssue, Category, PresetKind, RiskLevel, TweakId, TweakIssue, TweakStatus,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,7 +213,7 @@ impl Strings {
         match self.lang {
             Language::PtBr => "O Copilot será removido das contas deste PC. Restaurar as políticas libera uma reinstalação pela Store.",
             Language::En => "Copilot will be removed from accounts on this PC. Restoring policies lets you reinstall it from the Store.",
-            Language::Es => "Copilot se quitará de las cuentas de este PC. Al restaurar las políticas podrás reinstalarlo desde la Store.",
+            Language::Es => "Copilot se quitará de las cuentas de este PC. Al restaurar las directivas podrás reinstalarlo desde Microsoft Store.",
             Language::De => "Copilot wird für die Konten auf diesem PC entfernt. Nach dem Wiederherstellen der Richtlinien können Sie ihn aus dem Store neu installieren.",
             Language::Ru => "Copilot будет удалён из учётных записей этого ПК. После восстановления политик его можно установить из Store.",
             Language::Zh => "将从此电脑的账户中移除 Copilot。恢复策略后，可以从商店重新安装。",
@@ -320,12 +324,12 @@ impl Strings {
 
     pub fn startup_hint(&self) -> &'static str {
         match self.lang {
-            Language::PtBr => "Controle os programas que iniciam junto com o Windows.",
-            Language::En => "Control which programs start with Windows.",
-            Language::Es => "Controla qué programas se inician con Windows.",
-            Language::De => "Legen Sie fest, welche Programme mit Windows starten.",
-            Language::Ru => "Управляйте программами, которые запускаются вместе с Windows.",
-            Language::Zh => "管理随 Windows 启动的程序。",
+            Language::PtBr => "Controle os programas que iniciam junto com o Windows",
+            Language::En => "Control which programs start with Windows",
+            Language::Es => "Controla qué programas se inician con Windows",
+            Language::De => "Legen Sie fest, welche Programme mit Windows starten",
+            Language::Ru => "Управляйте программами, которые запускаются вместе с Windows",
+            Language::Zh => "管理随 Windows 启动的程序",
         }
     }
 
@@ -369,7 +373,7 @@ impl Strings {
             Language::Es => "Selecciona las apps que deseas eliminar. De forma predeterminada, solo se eliminan de tu cuenta.",
             Language::De => "Wählen Sie die Apps zum Entfernen aus. Standardmäßig gilt dies nur für Ihr Konto.",
             Language::Ru => "Выберите приложения для удаления. По умолчанию они удаляются только из вашей учётной записи.",
-            Language::Zh => "选择要移除的应用。默认只从当前帐户移除。",
+            Language::Zh => "选择要移除的应用。默认只从当前账户移除。",
         }
     }
 
@@ -381,6 +385,17 @@ impl Strings {
             Language::De => "Für neue Profile",
             Language::Ru => "Для новых профилей",
             Language::Zh => "适用于新用户",
+        }
+    }
+
+    pub fn factory_other_accounts(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Só em outras contas",
+            Language::En => "Only on other accounts",
+            Language::Es => "Solo en otras cuentas",
+            Language::De => "Nur in anderen Konten",
+            Language::Ru => "Только в других учётных записях",
+            Language::Zh => "仅在其他账户中",
         }
     }
 
@@ -548,7 +563,7 @@ impl Strings {
             (Language::Ru, Category::Performance) => "Производительность",
             (Language::Ru, Category::Maintenance) => "Очистка",
             (Language::Ru, Category::Network) => "Сеть",
-            (Language::Ru, Category::Apps) => "Все приложения",
+            (Language::Ru, Category::Apps) => "Приложения",
             (Language::Ru, Category::Drivers) => "Драйверы",
             (Language::Ru, Category::Defender) => "Windows Defender",
 
@@ -636,7 +651,7 @@ impl Strings {
 
             (Language::Ru, PresetKind::EssentialSafe) => "Убирает Copilot и рекламу. Безопасно для любого ПК.",
             (Language::Ru, PresetKind::LowEndPc) => "Отключает тяжёлые фоновые процессы. Для слабых ПК.",
-            (Language::Ru, PresetKind::Gamer) => "Включает игровой режим и схему «Максимальная производительность»",
+            (Language::Ru, PresetKind::Gamer) => "Включает Игровой режим и схему «Максимальная производительность»",
 
             (Language::Zh, PresetKind::EssentialSafe) => "移除 Copilot 和广告，放心使用",
             (Language::Zh, PresetKind::LowEndPc) => "关闭后台耗资源的项目，适合配置较低的电脑",
@@ -663,7 +678,7 @@ impl Strings {
             (Language::Es, TweakId::ExplorerThisPc) => "Abrir el Explorador en Este equipo",
             (Language::De, TweakId::ExplorerThisPc) => "Explorer mit Dieser PC öffnen",
             (Language::Ru, TweakId::ExplorerThisPc) => "Открывать Проводник в разделе Этот компьютер",
-            (Language::Zh, TweakId::ExplorerThisPc) => "文件资源管理器打开此电脑",
+            (Language::Zh, TweakId::ExplorerThisPc) => "文件资源管理器默认打开此电脑",
             (Language::PtBr, TweakId::TaskbarEndTask) => "Finalizar tarefa pela barra de tarefas",
             (Language::En, TweakId::TaskbarEndTask) => "End task from the taskbar",
             (Language::Es, TweakId::TaskbarEndTask) => "Finalizar tareas desde la barra de tareas",
@@ -809,7 +824,7 @@ impl Strings {
             (Language::Ru, TweakId::DisableClickToDo) => "Отключить Click to Do",
             (Language::Ru, TweakId::DisableEdgeCopilot) => "Убрать Copilot из Edge",
             (Language::Ru, TweakId::UpdatesSafePause) => "Приостановить автообновления",
-            (Language::Ru, TweakId::UpdatesFullBlock) => "Заблокировать Windows Update",
+            (Language::Ru, TweakId::UpdatesFullBlock) => "Заблокировать Центр обновления Windows",
             (Language::Ru, TweakId::DisableTelemetry) => "Отключить телеметрию",
             (Language::Ru, TweakId::DisableAdvertisingId) => "Отключить рекламный идентификатор",
             (Language::Ru, TweakId::DisableActivityHistory) => "Отключить журнал действий",
@@ -866,30 +881,30 @@ impl Strings {
 
     pub fn tweak_desc(&self, id: TweakId) -> &'static str {
         match (self.lang, id) {
-            (Language::PtBr, TweakId::DisableSetupPrompts) => "Oculta lembretes para concluir a configuração e telas de boas-vindas depois de atualizações.",
-            (Language::En, TweakId::DisableSetupPrompts) => "Hides finish-setup reminders and welcome screens after updates.",
-            (Language::Es, TweakId::DisableSetupPrompts) => "Oculta los recordatorios de configuración y las pantallas de bienvenida tras las actualizaciones.",
-            (Language::De, TweakId::DisableSetupPrompts) => "Blendet Einrichtungserinnerungen und Willkommensseiten nach Updates aus.",
-            (Language::Ru, TweakId::DisableSetupPrompts) => "Скрывает напоминания о завершении настройки и экраны приветствия после обновлений.",
-            (Language::Zh, TweakId::DisableSetupPrompts) => "隐藏更新后的设置提醒和欢迎屏幕。",
-            (Language::PtBr, TweakId::ShowFileExtensions) => "Exibe extensões como .exe, .pdf e .zip no Explorador.",
-            (Language::En, TweakId::ShowFileExtensions) => "Shows extensions such as .exe, .pdf and .zip in File Explorer.",
-            (Language::Es, TweakId::ShowFileExtensions) => "Muestra extensiones como .exe, .pdf y .zip en el Explorador.",
-            (Language::De, TweakId::ShowFileExtensions) => "Zeigt Erweiterungen wie .exe, .pdf und .zip im Explorer an.",
-            (Language::Ru, TweakId::ShowFileExtensions) => "Показывает в Проводнике расширения .exe, .pdf, .zip и другие.",
-            (Language::Zh, TweakId::ShowFileExtensions) => "在文件资源管理器中显示 .exe、.pdf 和 .zip 等扩展名。",
-            (Language::PtBr, TweakId::ExplorerThisPc) => "Mostra suas unidades ao abrir uma nova janela do Explorador.",
-            (Language::En, TweakId::ExplorerThisPc) => "Shows your drives when you open a new File Explorer window.",
-            (Language::Es, TweakId::ExplorerThisPc) => "Muestra tus unidades al abrir una ventana nueva del Explorador.",
-            (Language::De, TweakId::ExplorerThisPc) => "Zeigt beim Öffnen eines neuen Explorer-Fensters die Laufwerke an.",
-            (Language::Ru, TweakId::ExplorerThisPc) => "Показывает диски в новом окне Проводника.",
-            (Language::Zh, TweakId::ExplorerThisPc) => "新建文件资源管理器窗口时显示驱动器。",
-            (Language::PtBr, TweakId::TaskbarEndTask) => "Adiciona ao menu do botão direito a opção de fechar um app à força.",
-            (Language::En, TweakId::TaskbarEndTask) => "Adds an option to force-close apps to the right-click menu.",
-            (Language::Es, TweakId::TaskbarEndTask) => "Añade al menú contextual la opción de forzar el cierre de aplicaciones.",
-            (Language::De, TweakId::TaskbarEndTask) => "Ergänzt das Kontextmenü um eine Option zum erzwungenen Schließen von Apps.",
-            (Language::Ru, TweakId::TaskbarEndTask) => "Добавляет в контекстное меню принудительное закрытие приложений.",
-            (Language::Zh, TweakId::TaskbarEndTask) => "在右键菜单中添加强制关闭应用的选项。",
+            (Language::PtBr, TweakId::DisableSetupPrompts) => "Oculta lembretes para concluir a configuração e telas de boas-vindas depois de atualizações",
+            (Language::En, TweakId::DisableSetupPrompts) => "Hides finish-setup reminders and welcome screens after updates",
+            (Language::Es, TweakId::DisableSetupPrompts) => "Oculta los recordatorios de configuración y las pantallas de bienvenida tras las actualizaciones",
+            (Language::De, TweakId::DisableSetupPrompts) => "Blendet Einrichtungserinnerungen und Willkommensseiten nach Updates aus",
+            (Language::Ru, TweakId::DisableSetupPrompts) => "Скрывает напоминания о завершении настройки и экраны приветствия после обновлений",
+            (Language::Zh, TweakId::DisableSetupPrompts) => "隐藏更新后的设置提醒和欢迎屏幕",
+            (Language::PtBr, TweakId::ShowFileExtensions) => "Exibe extensões como .exe, .pdf e .zip no Explorador",
+            (Language::En, TweakId::ShowFileExtensions) => "Shows extensions such as .exe, .pdf and .zip in File Explorer",
+            (Language::Es, TweakId::ShowFileExtensions) => "Muestra extensiones como .exe, .pdf y .zip en el Explorador",
+            (Language::De, TweakId::ShowFileExtensions) => "Zeigt Erweiterungen wie .exe, .pdf und .zip im Explorer an",
+            (Language::Ru, TweakId::ShowFileExtensions) => "Показывает в Проводнике расширения .exe, .pdf, .zip и другие",
+            (Language::Zh, TweakId::ShowFileExtensions) => "在文件资源管理器中显示 .exe、.pdf 和 .zip 等扩展名",
+            (Language::PtBr, TweakId::ExplorerThisPc) => "Mostra suas unidades ao abrir uma nova janela do Explorador",
+            (Language::En, TweakId::ExplorerThisPc) => "Shows your drives when you open a new File Explorer window",
+            (Language::Es, TweakId::ExplorerThisPc) => "Muestra tus unidades al abrir una ventana nueva del Explorador",
+            (Language::De, TweakId::ExplorerThisPc) => "Zeigt beim Öffnen eines neuen Explorer-Fensters die Laufwerke an",
+            (Language::Ru, TweakId::ExplorerThisPc) => "Показывает диски в новом окне Проводника",
+            (Language::Zh, TweakId::ExplorerThisPc) => "新建文件资源管理器窗口时显示驱动器",
+            (Language::PtBr, TweakId::TaskbarEndTask) => "Adiciona ao menu do botão direito a opção de fechar um app à força",
+            (Language::En, TweakId::TaskbarEndTask) => "Adds an option to force-close apps to the right-click menu",
+            (Language::Es, TweakId::TaskbarEndTask) => "Añade al menú contextual la opción de forzar el cierre de aplicaciones",
+            (Language::De, TweakId::TaskbarEndTask) => "Ergänzt das Kontextmenü um eine Option zum erzwungenen Schließen von Apps",
+            (Language::Ru, TweakId::TaskbarEndTask) => "Добавляет в контекстное меню принудительное закрытие приложений",
+            (Language::Zh, TweakId::TaskbarEndTask) => "在右键菜单中添加强制关闭应用的选项",
             (Language::PtBr, TweakId::CleanEdge) => "Desativa o feed da nova aba e sugestões de compras. O Edge pode indicar que é gerenciado.",
             (Language::En, TweakId::CleanEdge) => "Turns off the new-tab feed and shopping suggestions. Edge may show that it is managed.",
             (Language::Es, TweakId::CleanEdge) => "Desactiva el contenido de la nueva pestaña y las sugerencias de compras. Edge puede indicar que está administrado.",
@@ -900,19 +915,19 @@ impl Strings {
             (Language::En, TweakId::ExcludeUpdateDrivers) => "Keeps drivers out of Windows quality updates. Available on Pro and supported enterprise editions.",
             (Language::Es, TweakId::ExcludeUpdateDrivers) => "Separa los controladores de las actualizaciones de calidad. Disponible desde la edición Pro.",
             (Language::De, TweakId::ExcludeUpdateDrivers) => "Schließt Treiber aus Windows-Qualitätsupdates aus. Verfügbar ab der Pro-Edition.",
-            (Language::Ru, TweakId::ExcludeUpdateDrivers) => "Исключает драйверы из обновлений качества Windows. Доступно начиная с редакции Pro.",
+            (Language::Ru, TweakId::ExcludeUpdateDrivers) => "Исключает драйверы из обновлений качества Windows. Доступно начиная с выпуска Pro.",
             (Language::Zh, TweakId::ExcludeUpdateDrivers) => "Windows 质量更新将排除驱动程序。适用于专业版及受支持的企业版本。",
             (Language::PtBr, TweakId::DeferFeatureUpdates) => "Adia atualizações de versão. Correções de segurança seguem a configuração atual.",
             (Language::En, TweakId::DeferFeatureUpdates) => "Defers feature updates. Security fixes follow your current settings.",
             (Language::Es, TweakId::DeferFeatureUpdates) => "Aplaza las actualizaciones de versión. Las correcciones de seguridad siguen la configuración actual.",
-            (Language::De, TweakId::DeferFeatureUpdates) => "Verschiebt Versionsupdates. Sicherheitskorrekturen folgen den aktuellen Einstellungen.",
+            (Language::De, TweakId::DeferFeatureUpdates) => "Verschiebt Funktionsupdates. Sicherheitsupdates folgen den aktuellen Einstellungen.",
             (Language::Ru, TweakId::DeferFeatureUpdates) => "Откладывает новые версии Windows. Исправления безопасности следуют текущим настройкам.",
             (Language::Zh, TweakId::DeferFeatureUpdates) => "推迟 Windows 版本更新。安全补丁遵循当前设置。",
             (Language::PtBr, TweakId::RemoveCopilot) => "Desinstala o Copilot e impede que ele volte",
             (Language::PtBr, TweakId::DisableRecall) => "Impede que o Windows salve capturas da sua tela",
             (Language::PtBr, TweakId::DisableClickToDo) => "Desliga as ações de IA sobre o que está na tela",
             (Language::PtBr, TweakId::DisableEdgeCopilot) => "Esconde o botão e a barra lateral do Copilot no Edge",
-            (Language::PtBr, TweakId::UpdatesSafePause) => "Mantém a pausa configurada por até dez anos, até você reverter.",
+            (Language::PtBr, TweakId::UpdatesSafePause) => "Mantém a pausa de até dez anos ativa até você desfazer",
             (Language::PtBr, TweakId::UpdatesFullBlock) => "Desliga o Windows Update e bloqueia até as atualizações de segurança",
             (Language::PtBr, TweakId::DisableTelemetry) => "Envia o mínimo de dados de diagnóstico à Microsoft",
             (Language::PtBr, TweakId::DisableAdvertisingId) => "Os apps param de usar seu perfil para mostrar anúncios",
@@ -941,7 +956,7 @@ impl Strings {
             (Language::En, TweakId::DisableRecall) => "Stops Windows from saving snapshots of your screen",
             (Language::En, TweakId::DisableClickToDo) => "Turns off AI actions on what's on your screen",
             (Language::En, TweakId::DisableEdgeCopilot) => "Hides the Copilot button and sidebar in Edge",
-            (Language::En, TweakId::UpdatesSafePause) => "Keeps the ten-year pause active until you undo it.",
+            (Language::En, TweakId::UpdatesSafePause) => "Keeps the ten-year pause active until you undo it",
             (Language::En, TweakId::UpdatesFullBlock) => "Turns off Windows Update and blocks security fixes too",
             (Language::En, TweakId::DisableTelemetry) => "Sends Microsoft the minimum diagnostic data",
             (Language::En, TweakId::DisableAdvertisingId) => "Apps stop using your profile to show ads",
@@ -970,7 +985,7 @@ impl Strings {
             (Language::Es, TweakId::DisableRecall) => "Evita que Windows guarde capturas de tu pantalla",
             (Language::Es, TweakId::DisableClickToDo) => "Apaga las acciones de IA sobre lo que ves en pantalla",
             (Language::Es, TweakId::DisableEdgeCopilot) => "Oculta el botón y la barra lateral de Copilot en Edge",
-            (Language::Es, TweakId::UpdatesSafePause) => "Mantiene la pausa de hasta diez años hasta que la reviertas.",
+            (Language::Es, TweakId::UpdatesSafePause) => "Mantiene la pausa de hasta diez años hasta que la reviertas",
             (Language::Es, TweakId::UpdatesFullBlock) => "Apaga Windows Update y bloquea también las actualizaciones de seguridad",
             (Language::Es, TweakId::DisableTelemetry) => "Envía a Microsoft el mínimo de datos de diagnóstico",
             (Language::Es, TweakId::DisableAdvertisingId) => "Las apps dejan de usar tu perfil para mostrarte anuncios",
@@ -986,7 +1001,7 @@ impl Strings {
             (Language::Es, TweakId::UltimatePerformancePlan) => "Más velocidad en equipos de escritorio. Gasta más batería en portátiles.",
             (Language::Es, TweakId::EnableGameMode) => "Da prioridad al juego que tienes abierto",
             (Language::Es, TweakId::DisableHibernation) => "Libera varios GB en el disco C",
-            (Language::Es, TweakId::DisableFastStartup) => "Apaga el PC por completo. Evita fallos de drivers y de arranque dual.",
+            (Language::Es, TweakId::DisableFastStartup) => "Apaga el PC por completo. Evita fallos de controladores y de arranque dual.",
             (Language::Es, TweakId::DisableBackgroundApps) => "Las apps de Microsoft Store dejan de ejecutarse en segundo plano. Las notificaciones pueden retrasarse.",
             (Language::Es, TweakId::DisableSysMain) => "Apaga el servicio SysMain. Ayuda en PC con disco duro y poca RAM.",
             (Language::Es, TweakId::DisableDeliveryOptP2p) => "Desactiva la Optimización de distribución y ahorra datos",
@@ -999,7 +1014,7 @@ impl Strings {
             (Language::De, TweakId::DisableRecall) => "Windows speichert keine Aufnahmen Ihres Bildschirms mehr",
             (Language::De, TweakId::DisableClickToDo) => "Schaltet KI-Aktionen für Bildschirminhalte aus",
             (Language::De, TweakId::DisableEdgeCopilot) => "Blendet Copilot-Schaltfläche und Seitenleiste in Edge aus",
-            (Language::De, TweakId::UpdatesSafePause) => "Die Pause bleibt bis zu zehn Jahre aktiv, bis Sie sie rückgängig machen.",
+            (Language::De, TweakId::UpdatesSafePause) => "Die Pause bleibt bis zu zehn Jahre aktiv, bis Sie sie rückgängig machen",
             (Language::De, TweakId::UpdatesFullBlock) => "Schaltet Windows Update aus und blockiert auch Sicherheitsupdates",
             (Language::De, TweakId::DisableTelemetry) => "Sendet nur minimale Diagnosedaten an Microsoft",
             (Language::De, TweakId::DisableAdvertisingId) => "Apps nutzen Ihr Profil nicht mehr für Werbung",
@@ -1028,8 +1043,8 @@ impl Strings {
             (Language::Ru, TweakId::DisableRecall) => "Windows перестаёт сохранять снимки вашего экрана",
             (Language::Ru, TweakId::DisableClickToDo) => "Отключает ИИ-действия для содержимого экрана",
             (Language::Ru, TweakId::DisableEdgeCopilot) => "Скрывает кнопку и панель Copilot в Edge",
-            (Language::Ru, TweakId::UpdatesSafePause) => "Пауза сохраняется до десяти лет, пока вы её не отмените.",
-            (Language::Ru, TweakId::UpdatesFullBlock) => "Отключает Windows Update и блокирует даже исправления безопасности",
+            (Language::Ru, TweakId::UpdatesSafePause) => "Пауза сохраняется до десяти лет, пока вы её не отмените",
+            (Language::Ru, TweakId::UpdatesFullBlock) => "Отключает Центр обновления Windows и блокирует даже исправления безопасности",
             (Language::Ru, TweakId::DisableTelemetry) => "Microsoft получает минимум диагностических данных",
             (Language::Ru, TweakId::DisableAdvertisingId) => "Приложения перестают показывать рекламу по вашему профилю",
             (Language::Ru, TweakId::DisableActivityHistory) => "Windows перестаёт записывать, что вы делаете на ПК",
@@ -1057,7 +1072,7 @@ impl Strings {
             (Language::Zh, TweakId::DisableRecall) => "Windows 不再保存屏幕快照",
             (Language::Zh, TweakId::DisableClickToDo) => "关闭针对屏幕内容的 AI 操作",
             (Language::Zh, TweakId::DisableEdgeCopilot) => "隐藏 Edge 里的 Copilot 按钮和侧边栏",
-            (Language::Zh, TweakId::UpdatesSafePause) => "保留最长十年的暂停设置，直到你撤销。",
+            (Language::Zh, TweakId::UpdatesSafePause) => "保留最长十年的暂停设置，直到你撤销",
             (Language::Zh, TweakId::UpdatesFullBlock) => "关闭所有更新服务，包括安全更新",
             (Language::Zh, TweakId::DisableTelemetry) => "只向 Microsoft 发送最少的诊断数据",
             (Language::Zh, TweakId::DisableAdvertisingId) => "应用不再根据你的资料展示广告",
@@ -1129,7 +1144,7 @@ impl Strings {
             (Language::Es, ActionId::SetDnsQuad9) => "Quad9",
             (Language::Es, ActionId::SetDnsDhcp) => "Automático",
             (Language::Es, ActionId::RestoreDnsOriginal) => "Original",
-            (Language::Es, ActionId::RestartExplorer) => "Reiniciar Explorador",
+            (Language::Es, ActionId::RestartExplorer) => "Reiniciar el Explorador",
 
             (Language::De, ActionId::CleanTempFiles) => "Temporäre Dateien löschen",
             (Language::De, ActionId::CleanUpdateCache) => "Update-Cache leeren",
@@ -1148,7 +1163,7 @@ impl Strings {
 
             (Language::Ru, ActionId::CleanTempFiles) => "Очистить временные файлы",
             (Language::Ru, ActionId::CleanUpdateCache) => "Очистить кэш обновлений",
-            (Language::Ru, ActionId::EmptyRecycleBin) => "Очистить корзину",
+            (Language::Ru, ActionId::EmptyRecycleBin) => "Очистить Корзину",
             (Language::Ru, ActionId::CleanupWinSxs) => "Очистить старые компоненты",
             (Language::Ru, ActionId::CreateRestorePoint) => "Создать точку восстановления",
             (Language::Ru, ActionId::RemoveBloatwareAppx) => "Удалить ненужные приложения",
@@ -1187,7 +1202,7 @@ impl Strings {
             (Language::PtBr, ActionId::CreateRestorePoint) => "Salva o estado atual do Windows para voltar se precisar",
             (Language::PtBr, ActionId::RemoveBloatwareAppx) => "Tira apps pré-instalados. Microsoft Store e apps do sistema ficam.",
             (Language::PtBr, ActionId::FlushDns) => "Ajuda quando um site não abre",
-            (Language::PtBr, ActionId::ResetNetworkStack) => "Reseta Winsock e TCP/IP. Exige reiniciar e apaga IP fixo.",
+            (Language::PtBr, ActionId::ResetNetworkStack) => "Redefine Winsock e TCP/IP. Exige reiniciar e apaga IP fixo.",
             (Language::PtBr, _) => "",
 
             (Language::En, ActionId::CleanTempFiles) => "Deletes temporary files that aren't in use",
@@ -1222,7 +1237,7 @@ impl Strings {
 
             (Language::Ru, ActionId::CleanTempFiles) => "Удаляет неиспользуемые временные файлы",
             (Language::Ru, ActionId::CleanUpdateCache) => "Удаляет уже скачанные файлы обновлений",
-            (Language::Ru, ActionId::EmptyRecycleBin) => "Очищает корзину на всех дисках",
+            (Language::Ru, ActionId::EmptyRecycleBin) => "Очищает Корзину на всех дисках",
             (Language::Ru, ActionId::CleanupWinSxs) => "Очистка WinSxS через DISM. Может занять несколько минут.",
             (Language::Ru, ActionId::CreateRestorePoint) => "Сохраняет текущее состояние Windows, чтобы можно было вернуться",
             (Language::Ru, ActionId::RemoveBloatwareAppx) => "Удаляет предустановленные приложения. Microsoft Store и системные остаются.",
@@ -1437,9 +1452,9 @@ impl Strings {
 
     pub fn working_label(&self) -> &'static str {
         match self.lang {
-            Language::PtBr => "Aplicando",
+            Language::PtBr => "Executando",
             Language::En => "Working",
-            Language::Es => "Aplicando",
+            Language::Es => "Ejecutando",
             Language::De => "Wird ausgeführt",
             Language::Ru => "Выполняется",
             Language::Zh => "正在执行",
@@ -1449,9 +1464,13 @@ impl Strings {
 
     pub fn bloat_found_label(&self, count: usize) -> String {
         match self.lang {
+            Language::PtBr if count == 1 => "1 app encontrado".to_string(),
             Language::PtBr => format!("{} apps encontrados", count),
+            Language::En if count == 1 => "1 app found".to_string(),
             Language::En => format!("{} apps found", count),
+            Language::Es if count == 1 => "1 app encontrada".to_string(),
             Language::Es => format!("{} apps encontradas", count),
+            Language::De if count == 1 => "1 App gefunden".to_string(),
             Language::De => format!("{} Apps gefunden", count),
             Language::Ru => format!("Найдено приложений: {}", count),
             Language::Zh => format!("找到 {} 个应用", count),
@@ -1471,12 +1490,12 @@ impl Strings {
 
     pub fn onedrive_warning_body(&self) -> &'static str {
         match self.lang {
-            Language::PtBr => "O cliente do OneDrive ser? desinstalado e a sincroniza??o ficar? bloqueada. Arquivos locais ser?o preservados.",
+            Language::PtBr => "O cliente do OneDrive será desinstalado e a sincronização ficará bloqueada. Arquivos locais serão preservados.",
             Language::En => "The OneDrive client will be uninstalled and syncing will be blocked. Local files will be kept.",
-            Language::Es => "Se desinstalar? el cliente de OneDrive y se bloquear? la sincronizaci?n. Se conservar?n los archivos locales.",
+            Language::Es => "Se desinstalará el cliente de OneDrive y se bloqueará la sincronización. Se conservarán los archivos locales.",
             Language::De => "Der OneDrive-Client wird deinstalliert und die Synchronisierung gesperrt. Lokale Dateien bleiben erhalten.",
-            Language::Ru => "?????? OneDrive ????? ??????, ????????????? ?????????????. ????????? ????? ??????????.",
-            Language::Zh => "??? OneDrive ?????????????????",
+            Language::Ru => "Клиент OneDrive будет удалён, а синхронизация заблокирована. Локальные файлы сохранятся.",
+            Language::Zh => "将卸载 OneDrive 客户端并阻止同步。本地文件会保留。",
         }
     }
 
@@ -1486,7 +1505,7 @@ impl Strings {
             Language::En => "Block Windows Update?",
             Language::Es => "¿Bloquear Windows Update?",
             Language::De => "Windows Update sperren?",
-            Language::Ru => "Заблокировать Windows Update?",
+            Language::Ru => "Заблокировать Центр обновления Windows?",
             Language::Zh => "禁用 Windows 更新？",
         }
     }
@@ -1831,15 +1850,22 @@ impl Strings {
                 Language::Zh => format!("已完成：{}", name),
             }
         } else {
-            format!("{}: {}", name, detail)
+            match self.lang {
+                Language::Zh => format!("{}：{}", name, detail),
+                _ => format!("{}: {}", name, detail),
+            }
         }
     }
 
     pub fn toast_preset_done(&self, count: usize) -> String {
         match self.lang {
+            Language::PtBr if count == 1 => "1 otimização aplicada".to_string(),
             Language::PtBr => format!("{} otimizações aplicadas", count),
+            Language::En if count == 1 => "1 optimization applied".to_string(),
             Language::En => format!("{} optimizations applied", count),
+            Language::Es if count == 1 => "1 ajuste aplicado".to_string(),
             Language::Es => format!("{} ajustes aplicados", count),
+            Language::De if count == 1 => "1 Optimierung angewendet".to_string(),
             Language::De => format!("{} Optimierungen angewendet", count),
             Language::Ru => format!("Применено опций: {}", count),
             Language::Zh => format!("已应用 {} 项优化", count),
@@ -1848,9 +1874,13 @@ impl Strings {
 
     pub fn toast_restored_all(&self, count: usize) -> String {
         match self.lang {
+            Language::PtBr if count == 1 => "1 item restaurado".to_string(),
             Language::PtBr => format!("{} itens restaurados", count),
+            Language::En if count == 1 => "1 item restored".to_string(),
             Language::En => format!("{} items restored", count),
+            Language::Es if count == 1 => "1 elemento restaurado".to_string(),
             Language::Es => format!("{} elementos restaurados", count),
+            Language::De if count == 1 => "1 Eintrag wiederhergestellt".to_string(),
             Language::De => format!("{} Einträge wiederhergestellt", count),
             Language::Ru => format!("Восстановлено пунктов: {}", count),
             Language::Zh => format!("已还原 {} 项", count),
@@ -1859,9 +1889,13 @@ impl Strings {
 
     pub fn toast_imported(&self, count: usize) -> String {
         match self.lang {
+            Language::PtBr if count == 1 => "Perfil importado com 1 ajuste".to_string(),
             Language::PtBr => format!("Perfil importado com {} ajustes", count),
+            Language::En if count == 1 => "Profile imported with 1 option".to_string(),
             Language::En => format!("Profile imported with {} options", count),
+            Language::Es if count == 1 => "Perfil importado con 1 ajuste".to_string(),
             Language::Es => format!("Perfil importado con {} ajustes", count),
+            Language::De if count == 1 => "Profil mit 1 Option importiert".to_string(),
             Language::De => format!("Profil mit {} Optionen importiert", count),
             Language::Ru => format!("Профиль импортирован, опций: {}", count),
             Language::Zh => format!("已导入配置，共 {} 项", count),
@@ -1892,9 +1926,13 @@ impl Strings {
 
     pub fn apps_count(&self, count: usize) -> String {
         match self.lang {
+            Language::PtBr if count == 1 => "1 app instalado".to_string(),
             Language::PtBr => format!("{} apps instalados", count),
+            Language::En if count == 1 => "1 installed app".to_string(),
             Language::En => format!("{} installed apps", count),
+            Language::Es if count == 1 => "1 aplicación instalada".to_string(),
             Language::Es => format!("{} aplicaciones instaladas", count),
+            Language::De if count == 1 => "1 installierte App".to_string(),
             Language::De => format!("{} installierte Apps", count),
             Language::Ru => format!("Установлено приложений: {}", count),
             Language::Zh => format!("已安装 {} 个应用", count),
@@ -1964,6 +2002,17 @@ impl Strings {
             Language::De => "In dieser Edition eingeschränkt",
             Language::Ru => "Ограничено в этом выпуске",
             Language::Zh => "此版本受限",
+        }
+    }
+
+    pub fn tag_hibernation_off(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Hibernação desativada",
+            Language::En => "Hibernation is off",
+            Language::Es => "Hibernación desactivada",
+            Language::De => "Ruhezustand ist ausgeschaltet",
+            Language::Ru => "Гибернация отключена",
+            Language::Zh => "休眠已关闭",
         }
     }
 
@@ -2083,9 +2132,13 @@ impl Strings {
 
     pub fn drivers_devices_checked(&self, count: usize) -> String {
         match self.lang {
+            Language::PtBr if count == 1 => "1 dispositivo verificado".to_string(),
             Language::PtBr => format!("{} dispositivos verificados", count),
+            Language::En if count == 1 => "1 device checked".to_string(),
             Language::En => format!("{} devices checked", count),
+            Language::Es if count == 1 => "1 dispositivo revisado".to_string(),
             Language::Es => format!("{} dispositivos revisados", count),
+            Language::De if count == 1 => "1 Gerät geprüft".to_string(),
             Language::De => format!("{} Geräte geprüft", count),
             Language::Ru => format!("Проверено устройств: {}", count),
             Language::Zh => format!("已检查 {} 个设备", count),
@@ -2130,7 +2183,7 @@ impl Strings {
             Language::PtBr => "Atualize os drivers marcados com cuidado um por vez",
             Language::En => "Update drivers marked with caution one at a time",
             Language::Es => "Actualiza uno por uno los controladores marcados con precaución",
-            Language::De => "Treiber mit Warnhinweis einzeln aktualisieren",
+            Language::De => "Aktualisieren Sie Treiber mit Warnhinweis einzeln",
             Language::Ru => "Обновляйте драйверы с предупреждением по одному",
             Language::Zh => "请逐个更新标有注意提示的驱动程序",
         }
@@ -2178,11 +2231,11 @@ impl Strings {
                 "耗时过长，已停止",
             ),
             Failure::SecureConnection => pick(
-                "Falha na conexão segura. Confira a data e a hora do PC",
-                "Secure connection failed. Check the PC date and time",
-                "Falló la conexión segura. Revisa la fecha y la hora del PC",
-                "Sichere Verbindung fehlgeschlagen. Datum und Uhrzeit des PCs prüfen",
-                "Ошибка защищённого соединения. Проверьте дату и время на ПК",
+                "Falha na conexão segura. Confira a data e a hora do PC.",
+                "Secure connection failed. Check the PC date and time.",
+                "Falló la conexión segura. Revisa la fecha y la hora del PC.",
+                "Sichere Verbindung fehlgeschlagen. Prüfen Sie Datum und Uhrzeit des PCs.",
+                "Ошибка защищённого соединения. Проверьте дату и время на ПК.",
                 "安全连接失败，请检查电脑的日期和时间",
             ),
             Failure::Server(code) => match l {
@@ -2265,19 +2318,19 @@ impl Strings {
                 "Windows 更新服务已禁用",
             ),
             Failure::UpdateGone => pick(
-                "O Windows Update não oferece mais essa atualização. Busque de novo",
-                "Windows Update no longer offers this update. Search again",
-                "Windows Update ya no ofrece esta actualización. Busca de nuevo",
-                "Windows Update bietet dieses Update nicht mehr an. Erneut suchen",
-                "Центр обновления Windows больше не предлагает это обновление. Повторите поиск",
+                "O Windows Update não oferece mais essa atualização. Busque de novo.",
+                "Windows Update no longer offers this update. Search again.",
+                "Windows Update ya no ofrece esta actualización. Busca de nuevo.",
+                "Windows Update bietet dieses Update nicht mehr an. Suchen Sie erneut.",
+                "Центр обновления Windows больше не предлагает это обновление. Повторите поиск.",
                 "Windows 更新不再提供此更新，请重新搜索",
             ),
             Failure::DeviceChanged => pick(
-                "O driver do dispositivo mudou desde a busca. Busque de novo",
-                "The device driver changed since the search. Search again",
-                "El controlador del dispositivo cambió desde la búsqueda. Busca de nuevo",
-                "Der Gerätetreiber hat sich seit der Suche geändert. Erneut suchen",
-                "Драйвер устройства изменился после поиска. Повторите поиск",
+                "O driver do dispositivo mudou desde a busca. Busque de novo.",
+                "The device driver changed since the search. Search again.",
+                "El controlador del dispositivo cambió desde la búsqueda. Busca de nuevo.",
+                "Der Gerätetreiber hat sich seit der Suche geändert. Suchen Sie erneut.",
+                "Драйвер устройства изменился после поиска. Повторите поиск.",
                 "搜索后设备驱动程序已更改，请重新搜索",
             ),
             Failure::DeviceGone => pick(
@@ -2329,11 +2382,11 @@ impl Strings {
                 }
             }
             Failure::Installer(1618) => pick(
-                "Outra instalação está em andamento. Tente de novo depois",
-                "Another installation is in progress. Try again later",
-                "Hay otra instalación en curso. Inténtalo más tarde",
-                "Eine andere Installation läuft bereits. Später erneut versuchen",
-                "Уже выполняется другая установка. Повторите попытку позже",
+                "Outra instalação está em andamento. Tente de novo depois.",
+                "Another installation is in progress. Try again later.",
+                "Hay otra instalación en curso. Inténtalo más tarde.",
+                "Eine andere Installation läuft bereits. Versuchen Sie es später erneut.",
+                "Уже выполняется другая установка. Повторите попытку позже.",
                 "另一个安装正在进行，请稍后重试",
             ),
             Failure::Installer(code) => match l {
@@ -2356,16 +2409,16 @@ impl Strings {
                 }
             }
             Failure::StillOutdated { installed, latest } => match l {
-                Language::PtBr => format!("A instalação terminou, mas a versão ainda é {installed}. A mais recente é {latest}"),
-                Language::En => format!("Setup finished but the version is still {installed}. The latest is {latest}"),
-                Language::Es => format!("La instalación terminó, pero la versión sigue siendo {installed}. La más reciente es {latest}"),
-                Language::De => format!("Die Installation ist fertig, aber die Version ist noch {installed}. Die neueste ist {latest}"),
-                Language::Ru => format!("Установка завершена, но версия всё ещё {installed}. Последняя версия {latest}"),
+                Language::PtBr => format!("A instalação terminou, mas a versão ainda é {installed}. A mais recente é {latest}."),
+                Language::En => format!("Setup finished, but the version is still {installed}. The latest is {latest}."),
+                Language::Es => format!("La instalación terminó, pero la versión sigue siendo {installed}. La más reciente es {latest}."),
+                Language::De => format!("Die Installation ist fertig, aber die Version ist noch {installed}. Die neueste ist {latest}."),
+                Language::Ru => format!("Установка завершена, но версия всё ещё {installed}. Последняя версия: {latest}."),
                 Language::Zh => format!("安装已完成，但版本仍为 {installed}，最新版本为 {latest}"),
             },
             Failure::StillMissing => pick(
                 "A instalação terminou, mas o componente continua incompleto",
-                "Setup finished but the component is still incomplete",
+                "Setup finished, but the component is still incomplete",
                 "La instalación terminó, pero el componente sigue incompleto",
                 "Die Installation ist fertig, aber die Komponente ist noch unvollständig",
                 "Установка завершена, но компонент всё ещё неполный",
@@ -2387,6 +2440,70 @@ impl Strings {
                 "Перезагрузите ПК, чтобы завершить обновление перед откатом",
                 "请先重启电脑完成更新，再回退驱动程序",
             ),
+            Failure::ExtensionPackage => pick(
+                "O pacote é só uma extensão do driver e não substitui o driver atual",
+                "The package is only a driver extension and does not replace the current driver",
+                "El paquete es solo una extensión del controlador y no reemplaza el controlador actual",
+                "Das Paket ist nur eine Treibererweiterung und ersetzt den aktuellen Treiber nicht",
+                "Пакет является только расширением драйвера и не заменяет текущий драйвер",
+                "该软件包只是驱动程序扩展，不能替换当前驱动程序",
+            ),
+            Failure::DriverBlocked => pick(
+                "Uma política do sistema bloqueia a instalação deste driver",
+                "A system policy blocks installing this driver",
+                "Una directiva del sistema bloquea la instalación de este controlador",
+                "Eine Systemrichtlinie blockiert die Installation dieses Treibers",
+                "Системная политика запрещает установку этого драйвера",
+                "系统策略阻止安装此驱动程序",
+            ),
+            Failure::DriverStoreFailed => pick(
+                "O Windows não conseguiu adicionar o pacote ao repositório de drivers",
+                "Windows could not add the package to the driver store",
+                "Windows no pudo agregar el paquete al almacén de controladores",
+                "Windows konnte das Paket nicht zum Treiberspeicher hinzufügen",
+                "Windows не удалось добавить пакет в хранилище драйверов",
+                "Windows 无法将软件包添加到驱动程序存储",
+            ),
+            Failure::Wow64 => pick(
+                "Drivers só podem ser instalados pela versão de 64 bits do app",
+                "Drivers can only be installed by the 64-bit version of the app",
+                "Los controladores solo se pueden instalar con la versión de 64 bits de la app",
+                "Treiber können nur mit der 64-Bit-Version der App installiert werden",
+                "Драйверы можно установить только 64-разрядной версией приложения",
+                "只能使用 64 位版本的应用安装驱动程序",
+            ),
+            Failure::Setup(code) => match l {
+                Language::PtBr => format!("A instalação do dispositivo falhou com o código {code:#010X}"),
+                Language::En => format!("Device setup failed with code {code:#010X}"),
+                Language::Es => format!("La instalación del dispositivo falló con el código {code:#010X}"),
+                Language::De => format!("Die Geräteinstallation ist mit Code {code:#010X} fehlgeschlagen"),
+                Language::Ru => format!("Установка устройства завершилась ошибкой {code:#010X}"),
+                Language::Zh => format!("设备安装失败，代码 {code:#010X}"),
+            },
+            Failure::DiskFull => pick(
+                "Não há espaço suficiente no disco",
+                "There is not enough space on the disk",
+                "No hay suficiente espacio en el disco",
+                "Auf dem Datenträger ist nicht genügend Speicherplatz frei",
+                "Недостаточно места на диске",
+                "磁盘空间不足",
+            ),
+            Failure::Corrupted => pick(
+                "O arquivo baixado não confere com o original. Tente de novo.",
+                "The downloaded file does not match the original. Try again.",
+                "El archivo descargado no coincide con el original. Inténtalo de nuevo.",
+                "Die heruntergeladene Datei stimmt nicht mit dem Original überein. Versuchen Sie es erneut.",
+                "Загруженный файл не совпадает с оригиналом. Повторите попытку.",
+                "下载的文件与原始文件不一致，请重试",
+            ),
+            Failure::RateLimited => pick(
+                "O GitHub limitou as consultas por enquanto. Tente de novo mais tarde.",
+                "GitHub is limiting requests for now. Try again later.",
+                "GitHub está limitando las consultas por ahora. Inténtalo más tarde.",
+                "GitHub begrenzt Anfragen gerade. Versuchen Sie es später erneut.",
+                "GitHub временно ограничил запросы. Повторите попытку позже.",
+                "GitHub 暂时限制了请求，请稍后重试",
+            ),
             Failure::Unknown(detail) if !clean_detail(detail).is_empty() => clean_detail(detail),
             Failure::Unknown(_) => pick(
                 "Erro desconhecido",
@@ -2397,6 +2514,180 @@ impl Strings {
                 "未知错误",
             ),
         }
+    }
+
+    pub fn startup_error(&self, error: &StartupError) -> String {
+        let l = self.lang;
+        let text = |pt: &str, en: &str, es: &str, de: &str, ru: &str, zh: &str| {
+            match l {
+                Language::PtBr => pt,
+                Language::En => en,
+                Language::Es => es,
+                Language::De => de,
+                Language::Ru => ru,
+                Language::Zh => zh,
+            }
+            .to_string()
+        };
+        match error {
+            StartupError::DisabledByWindows => text(
+                "Desativado no Windows. Altere pelo Gerenciador de Tarefas.",
+                "Disabled in Windows. Change it in Task Manager.",
+                "Desactivado en Windows. Cámbialo desde el Administrador de tareas.",
+                "In Windows deaktiviert. Ändern Sie es im Task-Manager.",
+                "Отключено в Windows. Измените это в диспетчере задач.",
+                "已在 Windows 中禁用，请在任务管理器中更改",
+            ),
+            StartupError::Missing => text(
+                "Este item de inicialização não existe mais",
+                "This startup item no longer exists",
+                "Este elemento de inicio ya no existe",
+                "Dieser Autostarteintrag existiert nicht mehr",
+                "Этот элемент автозагрузки больше не существует",
+                "此启动项已不存在",
+            ),
+            StartupError::BackupMissing => text(
+                "A cópia salva deste item não foi encontrada",
+                "The saved copy of this item was not found",
+                "No se encontró la copia guardada de este elemento",
+                "Die gespeicherte Kopie dieses Eintrags wurde nicht gefunden",
+                "Сохранённая копия этого элемента не найдена",
+                "未找到此项目的已保存副本",
+            ),
+            StartupError::BackupInvalid => text(
+                "A cópia salva deste item está danificada",
+                "The saved copy of this item is damaged",
+                "La copia guardada de este elemento está dañada",
+                "Die gespeicherte Kopie dieses Eintrags ist beschädigt",
+                "Сохранённая копия этого элемента повреждена",
+                "此项目的已保存副本已损坏",
+            ),
+            StartupError::EntryExists => text(
+                "O programa já criou outra versão deste item",
+                "The program already created another version of this item",
+                "El programa ya creó otra versión de este elemento",
+                "Das Programm hat bereits eine andere Version dieses Eintrags erstellt",
+                "Программа уже создала другую версию этого элемента",
+                "该程序已创建此项目的另一个版本",
+            ),
+            StartupError::Unsupported => text(
+                "Este item de inicialização não pode ser alterado por aqui",
+                "This startup item cannot be changed here",
+                "Este elemento de inicio no se puede cambiar aquí",
+                "Dieser Autostarteintrag kann hier nicht geändert werden",
+                "Этот элемент автозагрузки нельзя изменить здесь",
+                "无法在此更改此启动项",
+            ),
+            StartupError::AccessDenied => text(
+                "O Windows negou o acesso a este item",
+                "Windows denied access to this item",
+                "Windows denegó el acceso a este elemento",
+                "Windows hat den Zugriff auf diesen Eintrag verweigert",
+                "Windows запретила доступ к этому элементу",
+                "Windows 拒绝访问此项目",
+            ),
+            StartupError::Windows(detail) => {
+                let detail = clean_detail(detail);
+                if detail.is_empty() {
+                    text(
+                        "O Windows não conseguiu alterar este item",
+                        "Windows could not change this item",
+                        "Windows no pudo cambiar este elemento",
+                        "Windows konnte diesen Eintrag nicht ändern",
+                        "Windows не удалось изменить этот элемент",
+                        "Windows 无法更改此项目",
+                    )
+                } else {
+                    match l {
+                        Language::PtBr => format!("O Windows informou um erro: {detail}"),
+                        Language::En => format!("Windows reported an error: {detail}"),
+                        Language::Es => format!("Windows informó un error: {detail}"),
+                        Language::De => format!("Windows meldete einen Fehler: {detail}"),
+                        Language::Ru => format!("Windows сообщила об ошибке: {detail}"),
+                        Language::Zh => format!("Windows 报告错误：{detail}"),
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn uninstall_error(&self, name: &str, error: &UninstallError) -> String {
+        let l = self.lang;
+        match error {
+            UninstallError::Locked => match l {
+                Language::PtBr => format!("{name} não pode ser desinstalado por aqui"),
+                Language::En => format!("{name} cannot be uninstalled here"),
+                Language::Es => format!("{name} no se puede desinstalar aquí"),
+                Language::De => format!("{name} kann hier nicht deinstalliert werden"),
+                Language::Ru => format!("{name} нельзя удалить здесь"),
+                Language::Zh => format!("无法在此卸载 {name}"),
+            },
+            UninstallError::UninstallerMissing => match l {
+                Language::PtBr => format!("O desinstalador de {name} não foi encontrado"),
+                Language::En => format!("The uninstaller for {name} was not found"),
+                Language::Es => format!("No se encontró el desinstalador de {name}"),
+                Language::De => format!("Das Deinstallationsprogramm für {name} wurde nicht gefunden"),
+                Language::Ru => format!("Программа удаления {name} не найдена"),
+                Language::Zh => format!("未找到 {name} 的卸载程序"),
+            },
+            UninstallError::StartFailed(detail) => {
+                let detail = clean_detail(detail);
+                let base = match l {
+                    Language::PtBr => format!("Não foi possível abrir o desinstalador de {name}"),
+                    Language::En => format!("Could not start the uninstaller for {name}"),
+                    Language::Es => format!("No se pudo abrir el desinstalador de {name}"),
+                    Language::De => format!("Das Deinstallationsprogramm für {name} konnte nicht gestartet werden"),
+                    Language::Ru => format!("Не удалось запустить программу удаления {name}"),
+                    Language::Zh => format!("无法启动 {name} 的卸载程序"),
+                };
+                match (l, detail.is_empty()) {
+                    (_, true) => base,
+                    (Language::Zh, false) => format!("{base}：{detail}"),
+                    (_, false) => format!("{base}: {detail}"),
+                }
+            }
+            UninstallError::StoreRefused(Some(code)) => match l {
+                Language::PtBr => format!("O Windows não conseguiu remover {name}. Código {code}."),
+                Language::En => format!("Windows could not remove {name}. Code {code}."),
+                Language::Es => format!("Windows no pudo quitar {name}. Código {code}."),
+                Language::De => format!("Windows konnte {name} nicht entfernen. Code {code}."),
+                Language::Ru => format!("Windows не удалось удалить {name}. Код {code}."),
+                Language::Zh => format!("Windows 无法移除 {name}，代码 {code}"),
+            },
+            UninstallError::StoreRefused(None) => match l {
+                Language::PtBr => format!("O Windows não conseguiu remover {name}"),
+                Language::En => format!("Windows could not remove {name}"),
+                Language::Es => format!("Windows no pudo quitar {name}"),
+                Language::De => format!("Windows konnte {name} nicht entfernen"),
+                Language::Ru => format!("Windows не удалось удалить {name}"),
+                Language::Zh => format!("Windows 无法移除 {name}"),
+            },
+            UninstallError::StillInstalled => self.toast_app_kept(name),
+        }
+    }
+
+    pub fn appx_error(&self, error: &AppxError) -> String {
+        match (self.lang, error) {
+            (Language::PtBr, AppxError::InventoryFailed) => "Não foi possível verificar os apps instalados",
+            (Language::En, AppxError::InventoryFailed) => "Could not check the installed apps",
+            (Language::Es, AppxError::InventoryFailed) => "No se pudieron revisar las aplicaciones instaladas",
+            (Language::De, AppxError::InventoryFailed) => "Die installierten Apps konnten nicht geprüft werden",
+            (Language::Ru, AppxError::InventoryFailed) => "Не удалось проверить установленные приложения",
+            (Language::Zh, AppxError::InventoryFailed) => "无法检查已安装的应用",
+            (Language::PtBr, AppxError::ProvisionedCheckFailed) => "Não foi possível verificar os apps para novos perfis",
+            (Language::En, AppxError::ProvisionedCheckFailed) => "Could not check the apps for new profiles",
+            (Language::Es, AppxError::ProvisionedCheckFailed) => "No se pudieron revisar las aplicaciones para perfiles nuevos",
+            (Language::De, AppxError::ProvisionedCheckFailed) => "Die Apps für neue Profile konnten nicht geprüft werden",
+            (Language::Ru, AppxError::ProvisionedCheckFailed) => "Не удалось проверить приложения для новых профилей",
+            (Language::Zh, AppxError::ProvisionedCheckFailed) => "无法检查适用于新用户的应用",
+            (Language::PtBr, AppxError::RemovalFailed) => "O Windows não concluiu a remoção dos apps",
+            (Language::En, AppxError::RemovalFailed) => "Windows did not finish removing the apps",
+            (Language::Es, AppxError::RemovalFailed) => "Windows no terminó de quitar las aplicaciones",
+            (Language::De, AppxError::RemovalFailed) => "Windows hat das Entfernen der Apps nicht abgeschlossen",
+            (Language::Ru, AppxError::RemovalFailed) => "Windows не завершила удаление приложений",
+            (Language::Zh, AppxError::RemovalFailed) => "Windows 未完成应用移除",
+        }
+        .to_string()
     }
 
     pub fn restore_issue(&self, issue: &RestoreIssue) -> String {
@@ -2432,7 +2723,7 @@ impl Strings {
                 "Não há espaço livre suficiente para o ponto de restauração",
                 "There is not enough free space for the restore point",
                 "No hay espacio libre suficiente para el punto de restauración",
-                "Nicht genug freier Speicher für den Wiederherstellungspunkt",
+                "Nicht genug freier Speicherplatz für den Wiederherstellungspunkt",
                 "Недостаточно свободного места для точки восстановления",
                 "可用空间不足，无法创建还原点",
             ),
@@ -2456,6 +2747,217 @@ impl Strings {
         }
     }
 
+    pub fn action_issue(&self, issue: &ActionIssue) -> String {
+        let text = |pt: &str, en: &str, es: &str, de: &str, ru: &str, zh: &str| {
+            match self.lang {
+                Language::PtBr => pt,
+                Language::En => en,
+                Language::Es => es,
+                Language::De => de,
+                Language::Ru => ru,
+                Language::Zh => zh,
+            }
+            .to_string()
+        };
+        match issue {
+            ActionIssue::Timeout => text(
+                "O Windows demorou demais para concluir esta tarefa",
+                "Windows took too long to finish this task",
+                "Windows tardó demasiado en terminar esta tarea",
+                "Windows hat zu lange für diese Aufgabe gebraucht",
+                "Windows слишком долго выполняла эту задачу",
+                "Windows 完成此任务耗时过长",
+            ),
+            ActionIssue::RestorePoint(issue) => self.restore_issue(issue),
+            ActionIssue::ComponentCleanupFailed(code) => {
+                let code = format!("0x{:08X}", *code as u32);
+                match self.lang {
+                    Language::PtBr => format!("O DISM não conseguiu limpar o WinSxS e retornou o erro {code}"),
+                    Language::En => format!("DISM could not clean up WinSxS and returned error {code}"),
+                    Language::Es => format!("DISM no pudo limpiar WinSxS y devolvió el error {code}"),
+                    Language::De => format!("DISM konnte WinSxS nicht bereinigen und meldete Fehler {code}"),
+                    Language::Ru => format!("DISM не удалось очистить WinSxS, код ошибки {code}"),
+                    Language::Zh => format!("DISM 无法清理 WinSxS，返回错误 {code}"),
+                }
+            }
+            ActionIssue::DnsFlushFailed => text(
+                "O Windows não conseguiu limpar o cache de DNS",
+                "Windows could not clear the DNS cache",
+                "Windows no pudo vaciar la caché de DNS",
+                "Windows konnte den DNS-Cache nicht leeren",
+                "Windows не удалось очистить кеш DNS",
+                "Windows 无法清除 DNS 缓存",
+            ),
+            ActionIssue::NetworkResetFailed => text(
+                "O Windows não conseguiu redefinir a rede",
+                "Windows could not reset the network",
+                "Windows no pudo restablecer la red",
+                "Windows konnte das Netzwerk nicht zurücksetzen",
+                "Windows не удалось сбросить сеть",
+                "Windows 无法重置网络",
+            ),
+            ActionIssue::DnsChangeFailed => text(
+                "O Windows não conseguiu alterar o DNS",
+                "Windows could not change the DNS",
+                "Windows no pudo cambiar el DNS",
+                "Windows konnte die DNS-Server nicht ändern",
+                "Windows не удалось изменить DNS",
+                "Windows 无法更改 DNS",
+            ),
+            ActionIssue::NoActiveAdapter => text(
+                "Nenhum adaptador de rede conectado foi encontrado",
+                "No connected network adapter was found",
+                "No se encontró ningún adaptador de red conectado",
+                "Es wurde kein verbundener Netzwerkadapter gefunden",
+                "Не найден подключённый сетевой адаптер",
+                "未找到已连接的网络适配器",
+            ),
+            ActionIssue::BackupFailed => text(
+                "Não foi possível salvar o backup das configurações atuais",
+                "Could not save a backup of the current settings",
+                "No se pudo guardar una copia de seguridad de la configuración actual",
+                "Die Sicherung der aktuellen Einstellungen konnte nicht gespeichert werden",
+                "Не удалось сохранить резервную копию текущих настроек",
+                "无法保存当前设置的备份",
+            ),
+            ActionIssue::ToolStartFailed(tool) => match self.lang {
+                Language::PtBr => format!("Não foi possível executar o {tool}"),
+                Language::En => format!("Could not run {tool}"),
+                Language::Es => format!("No se pudo ejecutar {tool}"),
+                Language::De => format!("{tool} konnte nicht ausgeführt werden"),
+                Language::Ru => format!("Не удалось запустить {tool}"),
+                Language::Zh => format!("无法运行 {tool}"),
+            },
+            ActionIssue::RecycleBinFailed(code) => {
+                let code = format!("0x{:08X}", *code as u32);
+                match self.lang {
+                    Language::PtBr => format!("O Windows não conseguiu esvaziar a Lixeira e retornou o erro {code}"),
+                    Language::En => format!("Windows could not empty the Recycle Bin and returned error {code}"),
+                    Language::Es => format!("Windows no pudo vaciar la Papelera de reciclaje y devolvió el error {code}"),
+                    Language::De => format!("Windows konnte den Papierkorb nicht leeren und meldete Fehler {code}"),
+                    Language::Ru => format!("Windows не удалось очистить корзину, код ошибки {code}"),
+                    Language::Zh => format!("Windows 无法清空回收站，返回错误 {code}"),
+                }
+            }
+            ActionIssue::AppSelectionRequired => text(
+                "Escolha os apps que deseja remover",
+                "Choose the apps you want to remove",
+                "Elige las aplicaciones que quieres quitar",
+                "Wählen Sie die Apps aus, die Sie entfernen möchten",
+                "Выберите приложения, которые хотите удалить",
+                "请选择要移除的应用",
+            ),
+            ActionIssue::RestoreFrequencyKept(None) => text(
+                "O ponto de restauração foi criado, mas o intervalo entre pontos não voltou ao valor anterior",
+                "The restore point was created but the interval between restore points was not set back",
+                "El punto de restauración se creó, pero el intervalo entre puntos no volvió a su valor anterior",
+                "Der Wiederherstellungspunkt wurde erstellt, aber der Abstand zwischen Wiederherstellungspunkten wurde nicht zurückgesetzt",
+                "Точка восстановления создана, но интервал между точками не вернулся к прежнему значению",
+                "已创建还原点，但还原点之间的间隔未恢复为原值",
+            ),
+            ActionIssue::RestoreFrequencyKept(Some(issue)) => {
+                let interval = text(
+                    "O intervalo entre pontos de restauração não voltou ao valor anterior",
+                    "The interval between restore points was not set back",
+                    "El intervalo entre puntos de restauración no volvió a su valor anterior",
+                    "Der Abstand zwischen Wiederherstellungspunkten wurde nicht zurückgesetzt",
+                    "Интервал между точками восстановления не вернулся к прежнему значению",
+                    "还原点之间的间隔未恢复为原值",
+                );
+                let reason = self.restore_issue(issue);
+                match self.lang {
+                    Language::Zh => format!("{reason}。{interval}。"),
+                    _ => format!("{reason}. {interval}."),
+                }
+            }
+        }
+    }
+
+    pub fn tweak_issue(&self, issue: &TweakIssue) -> String {
+        let text = |pt: &str, en: &str, es: &str, de: &str, ru: &str, zh: &str| {
+            match self.lang {
+                Language::PtBr => pt,
+                Language::En => en,
+                Language::Es => es,
+                Language::De => de,
+                Language::Ru => ru,
+                Language::Zh => zh,
+            }
+            .to_string()
+        };
+        match issue {
+            TweakIssue::Raw(detail) => detail.clone(),
+            TweakIssue::Appx(error) => self.appx_error(error),
+            TweakIssue::CopilotRemains => text(
+                "O Microsoft Copilot continua instalado neste PC",
+                "Microsoft Copilot is still installed on this PC",
+                "Microsoft Copilot sigue instalado en este PC",
+                "Microsoft Copilot ist weiterhin auf diesem PC installiert",
+                "Microsoft Copilot всё ещё установлен на этом ПК",
+                "Microsoft Copilot 仍安装在此电脑上",
+            ),
+            TweakIssue::OneDrive(OneDriveIssue::SetupMissing) => text(
+                "O instalador do OneDrive não está neste PC",
+                "The OneDrive installer is not on this PC",
+                "El instalador de OneDrive no está en este PC",
+                "Das OneDrive-Installationsprogramm fehlt auf diesem PC",
+                "Установщик OneDrive отсутствует на этом ПК",
+                "此电脑上没有 OneDrive 安装程序",
+            ),
+            TweakIssue::OneDrive(OneDriveIssue::SetupUntrusted) => text(
+                "O instalador do OneDrive não tem uma assinatura digital válida",
+                "The OneDrive installer has no valid digital signature",
+                "El instalador de OneDrive no tiene una firma digital válida",
+                "Das OneDrive-Installationsprogramm hat keine gültige digitale Signatur",
+                "У установщика OneDrive нет действительной цифровой подписи",
+                "OneDrive 安装程序没有有效的数字签名",
+            ),
+            TweakIssue::OneDrive(OneDriveIssue::SetupNotStarted) => text(
+                "Não foi possível abrir o instalador do OneDrive",
+                "Could not start the OneDrive installer",
+                "No se pudo iniciar el instalador de OneDrive",
+                "Das OneDrive-Installationsprogramm konnte nicht gestartet werden",
+                "Не удалось запустить установщик OneDrive",
+                "无法启动 OneDrive 安装程序",
+            ),
+            TweakIssue::OneDrive(OneDriveIssue::SetupTimeout) => text(
+                "O instalador do OneDrive demorou demais para terminar",
+                "The OneDrive installer took too long to finish",
+                "El instalador de OneDrive tardó demasiado en terminar",
+                "Das OneDrive-Installationsprogramm hat zu lange gebraucht",
+                "Установщик OneDrive работал слишком долго",
+                "OneDrive 安装程序运行时间过长",
+            ),
+            TweakIssue::OneDrive(OneDriveIssue::SetupFailed(code)) => {
+                let code = format!("0x{:08X}", *code as u32);
+                match self.lang {
+                    Language::PtBr => format!("O instalador do OneDrive falhou com o erro {code}"),
+                    Language::En => format!("The OneDrive installer failed with error {code}"),
+                    Language::Es => format!("El instalador de OneDrive falló con el error {code}"),
+                    Language::De => format!("Das OneDrive-Installationsprogramm meldete Fehler {code}"),
+                    Language::Ru => format!("Установщик OneDrive завершился с ошибкой {code}"),
+                    Language::Zh => format!("OneDrive 安装程序失败，错误 {code}"),
+                }
+            }
+            TweakIssue::OneDrive(OneDriveIssue::StillInstalled) => text(
+                "O OneDrive continua instalado depois da remoção",
+                "OneDrive is still installed after removal",
+                "OneDrive sigue instalado después de quitarlo",
+                "OneDrive ist nach dem Entfernen weiterhin installiert",
+                "OneDrive всё ещё установлен после удаления",
+                "移除后 OneDrive 仍处于安装状态",
+            ),
+            TweakIssue::OneDrive(OneDriveIssue::ReinstallUnverified) => text(
+                "Não foi possível confirmar a reinstalação do OneDrive",
+                "Could not confirm that OneDrive was reinstalled",
+                "No se pudo confirmar que OneDrive se reinstaló",
+                "Die Neuinstallation von OneDrive konnte nicht bestätigt werden",
+                "Не удалось подтвердить переустановку OneDrive",
+                "无法确认 OneDrive 已重新安装",
+            ),
+        }
+    }
+
     pub fn driver_source(&self, source: DriverSource) -> &'static str {
         match (self.lang, source) {
             (Language::Zh, DriverSource::WindowsUpdate) => "Windows 更新",
@@ -2464,7 +2966,7 @@ impl Strings {
             (Language::PtBr, DriverSource::Catalog) => "Catálogo do Microsoft Update",
             (Language::En, DriverSource::Catalog) => "Microsoft Update Catalog",
             (Language::Es, DriverSource::Catalog) => "Catálogo de Microsoft Update",
-            (Language::De, DriverSource::Catalog) => "Katalog von Microsoft Update",
+            (Language::De, DriverSource::Catalog) => "Microsoft Update-Katalog",
             (Language::Ru, DriverSource::Catalog) => "Каталог Центра обновления Майкрософт",
             (Language::Zh, DriverSource::Catalog) => "Microsoft 更新目录",
         }
@@ -2608,19 +3110,19 @@ impl Strings {
             Language::En => "Windows Update is blocked",
             Language::Es => "Windows Update está bloqueado",
             Language::De => "Windows Update ist gesperrt",
-            Language::Ru => "Windows Update заблокирован",
+            Language::Ru => "Центр обновления Windows заблокирован",
             Language::Zh => "Windows 更新已禁用",
         }
     }
 
     pub fn drivers_wu_blocked_desc(&self) -> &'static str {
         match self.lang {
-            Language::PtBr => "O Catálogo do Microsoft Update continua sendo consultado.",
-            Language::En => "The Microsoft Update Catalog is still searched.",
-            Language::Es => "Se sigue consultando el Catálogo de Microsoft Update.",
-            Language::De => "Der Microsoft Update-Katalog wird weiterhin durchsucht.",
-            Language::Ru => "Каталог Центра обновления Майкрософт по-прежнему проверяется.",
-            Language::Zh => "仍会搜索 Microsoft 更新目录。",
+            Language::PtBr => "O Catálogo do Microsoft Update continua sendo consultado",
+            Language::En => "The Microsoft Update Catalog is still searched",
+            Language::Es => "Se sigue consultando el Catálogo de Microsoft Update",
+            Language::De => "Der Microsoft Update-Katalog wird weiterhin durchsucht",
+            Language::Ru => "Каталог Центра обновления Майкрософт по-прежнему проверяется",
+            Language::Zh => "仍会搜索 Microsoft 更新目录",
         }
     }
 
@@ -2985,7 +3487,7 @@ impl Strings {
             (Language::De, ComponentState::Ready) => "Aktuell".to_string(),
             (Language::Ru, ComponentState::Ready) => "Актуально".to_string(),
             (Language::Zh, ComponentState::Ready) => "最新".to_string(),
-            (Language::PtBr, ComponentState::Unverified) => "Versão recente não verificada".to_string(),
+            (Language::PtBr, ComponentState::Unverified) => "Versão mais recente não verificada".to_string(),
             (Language::En, ComponentState::Unverified) => "Latest version unchecked".to_string(),
             (Language::Es, ComponentState::Unverified) => "Última versión sin verificar".to_string(),
             (Language::De, ComponentState::Unverified) => "Aktuelle Version ungeprüft".to_string(),
@@ -3042,7 +3544,7 @@ impl Strings {
             Language::PtBr => "Drivers de vídeo, chipset, armazenamento e áudio de notebook afetam funções importantes. A tela pode piscar e o Windows pode pedir para reiniciar.",
             Language::En => "Graphics, chipset, storage and laptop audio drivers affect important functions. The screen may flicker and Windows may ask you to restart.",
             Language::Es => "Los controladores de vídeo, chipset, almacenamiento y audio del portátil afectan funciones importantes. La pantalla puede parpadear y Windows puede pedirte que reinicies.",
-            Language::De => "Treiber für Grafik, Chipsatz, Speicher und Notebook-Audio betreffen wichtige Funktionen. Der Bildschirm kann flackern und Windows kann einen Neustart verlangen.",
+            Language::De => "Treiber für Grafik, Chipsatz, Datenträger und Notebook-Audio betreffen wichtige Funktionen. Der Bildschirm kann flackern und Windows kann einen Neustart verlangen.",
             Language::Ru => "Драйверы видео, чипсета, накопителей и звука ноутбука влияют на важные функции. Экран может мигать, а Windows может запросить перезагрузку.",
             Language::Zh => "显卡、芯片组、存储和笔记本音频驱动影响重要功能。屏幕可能闪烁，Windows 也可能要求重启。",
         }
@@ -3095,17 +3597,17 @@ impl Strings {
     pub fn toast_drivers_done(&self, reboot: bool) -> &'static str {
         match (self.lang, reboot) {
             (Language::PtBr, false) => "Pronto",
-            (Language::PtBr, true) => "Pronto. Reinicie o PC para concluir",
+            (Language::PtBr, true) => "Pronto. Reinicie o PC para concluir.",
             (Language::En, false) => "Done",
-            (Language::En, true) => "Done. Restart the PC to finish",
+            (Language::En, true) => "Done. Restart the PC to finish.",
             (Language::Es, false) => "Listo",
-            (Language::Es, true) => "Listo. Reinicia el PC para terminar",
+            (Language::Es, true) => "Listo. Reinicia el PC para terminar.",
             (Language::De, false) => "Fertig",
-            (Language::De, true) => "Fertig. Starten Sie den PC neu, um abzuschließen",
+            (Language::De, true) => "Fertig. Starten Sie den PC neu, um abzuschließen.",
             (Language::Ru, false) => "Готово",
-            (Language::Ru, true) => "Готово. Перезагрузите ПК для завершения",
+            (Language::Ru, true) => "Готово. Перезагрузите ПК для завершения.",
             (Language::Zh, false) => "完成",
-            (Language::Zh, true) => "完成。请重启电脑以完成",
+            (Language::Zh, true) => "完成。请重启电脑以完成。",
         }
     }
 
@@ -3178,12 +3680,12 @@ impl Strings {
             (Language::De, TweakId::DisableClickToDo) => ["Eine KI-Funktion, die Aktionen für Text und Bilder auf dem Bildschirm vorschlägt, etwa Zusammenfassen, Text kopieren und Objekte entfernen", "Aktiviert die Windows-Richtlinie, die Click to Do für alle Konten abschaltet", "Diese schnellen KI-Aktionen für Bildschirminhalte stehen nicht mehr zur Verfügung"],
             (Language::Ru, TweakId::DisableClickToDo) => ["ИИ-функция, которая предлагает действия с текстом и изображениями на экране, например пересказ, копирование текста и удаление объектов", "Включает политику Windows, которая отключает Click to Do для всех учётных записей", "Быстрые ИИ-действия с содержимым экрана станут недоступны"],
             (Language::Zh, TweakId::DisableClickToDo) => ["一项 AI 功能，可针对屏幕上的文字和图片建议操作，例如摘要、复制文字和擦除对象", "启用为所有账户关闭 Click to Do 的 Windows 策略", "你将无法再对屏幕内容使用这些快捷 AI 操作"],
-            (Language::PtBr, TweakId::DisableEdgeCopilot) => ["A barra lateral do Microsoft Edge, onde ficam o botão do Copilot e outras ferramentas", "Ativa a política do Edge que esconde a barra lateral e o Copilot", "As outras ferramentas da barra lateral também somem. O Edge passa a indicar que é gerenciado."],
-            (Language::En, TweakId::DisableEdgeCopilot) => ["The Microsoft Edge sidebar, which holds the Copilot button and other tools", "Turns on the Edge policy that hides the sidebar and Copilot", "The other sidebar tools disappear too. Edge shows that it is managed."],
-            (Language::Es, TweakId::DisableEdgeCopilot) => ["La barra lateral de Microsoft Edge, donde están el botón de Copilot y otras herramientas", "Activa la directiva de Edge que oculta la barra lateral y Copilot", "Las demás herramientas de la barra lateral también desaparecen. Edge indica que está administrado."],
-            (Language::De, TweakId::DisableEdgeCopilot) => ["Die Seitenleiste von Microsoft Edge mit der Copilot-Schaltfläche und weiteren Tools", "Aktiviert die Edge-Richtlinie, die die Seitenleiste und Copilot ausblendet", "Die anderen Tools der Seitenleiste verschwinden ebenfalls. Edge wird als verwaltet angezeigt."],
-            (Language::Ru, TweakId::DisableEdgeCopilot) => ["Боковая панель Microsoft Edge с кнопкой Copilot и другими инструментами", "Включает политику Edge, которая скрывает боковую панель и Copilot", "Остальные инструменты боковой панели тоже пропадут. В Edge появляется пометка об управлении."],
-            (Language::Zh, TweakId::DisableEdgeCopilot) => ["Microsoft Edge 的边栏，Copilot 按钮和其他工具都在这里", "启用隐藏边栏和 Copilot 的 Edge 策略", "边栏中的其他工具也会消失。Edge 会显示浏览器受管理。"],
+            (Language::PtBr, TweakId::DisableEdgeCopilot) => ["A barra lateral do Microsoft Edge, onde ficam o botão do Copilot e outras ferramentas", "Ativa as políticas do Edge que escondem a barra lateral e o botão do Copilot", "As outras ferramentas da barra lateral também somem. O Edge passa a indicar que é gerenciado. Em contas pessoais o botão do Copilot pode continuar na barra de ferramentas."],
+            (Language::En, TweakId::DisableEdgeCopilot) => ["The Microsoft Edge sidebar, which holds the Copilot button and other tools", "Turns on the Edge policies that hide the sidebar and the Copilot button", "The other sidebar tools disappear too. Edge shows that it is managed. With a personal account Edge may still show the Copilot button in the toolbar."],
+            (Language::Es, TweakId::DisableEdgeCopilot) => ["La barra lateral de Microsoft Edge, donde están el botón de Copilot y otras herramientas", "Activa las directivas de Edge que ocultan la barra lateral y el botón de Copilot", "Las demás herramientas de la barra lateral también desaparecen. Edge indica que está administrado. Con una cuenta personal, Edge puede seguir mostrando el botón de Copilot en la barra de herramientas."],
+            (Language::De, TweakId::DisableEdgeCopilot) => ["Die Seitenleiste von Microsoft Edge mit der Copilot-Schaltfläche und weiteren Tools", "Aktiviert die Edge-Richtlinien, die die Seitenleiste und die Copilot-Schaltfläche ausblenden", "Die anderen Tools der Seitenleiste verschwinden ebenfalls. Edge wird als verwaltet angezeigt. Mit einem persönlichen Konto kann Edge die Copilot-Schaltfläche weiterhin in der Symbolleiste anzeigen."],
+            (Language::Ru, TweakId::DisableEdgeCopilot) => ["Боковая панель Microsoft Edge с кнопкой Copilot и другими инструментами", "Включает политики Edge, которые скрывают боковую панель и кнопку Copilot", "Остальные инструменты боковой панели тоже пропадут. В Edge появится пометка об управлении. С личной учётной записью Edge может по-прежнему показывать кнопку Copilot на панели инструментов."],
+            (Language::Zh, TweakId::DisableEdgeCopilot) => ["Microsoft Edge 的边栏，Copilot 按钮和其他工具都在这里", "启用隐藏边栏和 Copilot 按钮的 Edge 策略", "边栏中的其他工具也会消失。Edge 会显示浏览器受管理。使用个人账户时，Edge 工具栏可能仍会显示 Copilot 按钮。"],
             (Language::PtBr, TweakId::UpdatesSafePause) => ["A mesma pausa de atualizações das Configurações, só que bem mais longa", "Estende a pausa do Windows Update por até dez anos e desliga a instalação automática por política", "O PC deixa de receber correções de segurança, drivers e recursos novos até você desligar a opção"],
             (Language::En, TweakId::UpdatesSafePause) => ["The same update pause found in Settings, only much longer", "Extends the Windows Update pause up to ten years and turns off automatic installs through policy", "The PC stops getting security fixes, drivers and new features until you turn this off"],
             (Language::Es, TweakId::UpdatesSafePause) => ["La misma pausa de actualizaciones de Configuración, pero mucho más larga", "Extiende la pausa de Windows Update hasta diez años y desactiva la instalación automática mediante directiva", "El PC deja de recibir correcciones de seguridad, controladores y funciones nuevas hasta que desactives la opción"],
@@ -3274,9 +3776,9 @@ impl Strings {
             (Language::De, TweakId::ExplorerThisPc) => ["Die erste Ansicht, die beim Öffnen eines neuen Explorer-Fensters erscheint", "Öffnet den Explorer mit Dieser PC und Ihren Laufwerken statt mit den zuletzt verwendeten Dateien", "Zuletzt verwendete Dateien und Favoriten sind nicht mehr die erste Ansicht, bleiben aber im Navigationsbereich"],
             (Language::Ru, TweakId::ExplorerThisPc) => ["Первый экран, который появляется при открытии нового окна Проводника", "Открывает Проводник в разделе «Этот компьютер» с вашими дисками вместо последних файлов", "Последние и избранные файлы больше не показываются первыми, но остаются на боковой панели"],
             (Language::Zh, TweakId::ExplorerThisPc) => ["打开新的文件资源管理器窗口时首先看到的页面", "让文件资源管理器打开此电脑，显示你的驱动器，而不是最近使用的文件", "最近使用和收藏的文件不再首先显示，但仍保留在侧边栏中"],
-            (Language::PtBr, TweakId::TaskbarEndTask) => ["A opção Finalizar tarefa no menu do botão direito dos apps na barra de tarefas", "Liga a opção Finalizar tarefa de Para desenvolvedores nas Configurações", "Fechar à força perde o que não foi salvo no app"],
+            (Language::PtBr, TweakId::TaskbarEndTask) => ["A opção Finalizar tarefa no menu do botão direito dos apps na barra de tarefas", "Liga a opção Finalizar tarefa em Para desenvolvedores nas Configurações", "Fechar à força perde o que não foi salvo no app"],
             (Language::En, TweakId::TaskbarEndTask) => ["The End task option in the right-click menu of apps on the taskbar", "Turns on the End task option under For developers in Settings", "Force closing loses anything not saved in the app"],
-            (Language::Es, TweakId::TaskbarEndTask) => ["La opción Finalizar tarea en el menú contextual de las apps de la barra de tareas", "Activa la opción Finalizar tarea de Para programadores en Configuración", "Forzar el cierre pierde lo que no se haya guardado en la app"],
+            (Language::Es, TweakId::TaskbarEndTask) => ["La opción Finalizar tarea en el menú contextual de las apps de la barra de tareas", "Activa la opción Finalizar tarea de Para programadores en Configuración", "Al forzar el cierre se pierde lo que no se haya guardado en la app"],
             (Language::De, TweakId::TaskbarEndTask) => ["Die Option Task beenden im Kontextmenü von Apps in der Taskleiste", "Aktiviert die Option Task beenden unter Für Entwickler in den Einstellungen", "Beim erzwungenen Schließen geht alles Ungespeicherte in der App verloren"],
             (Language::Ru, TweakId::TaskbarEndTask) => ["Пункт «Завершить задачу» в контекстном меню приложений на панели задач", "Включает пункт «Завершить задачу» в разделе «Для разработчиков» в Параметрах", "При принудительном закрытии всё несохранённое в приложении пропадёт"],
             (Language::Zh, TweakId::TaskbarEndTask) => ["任务栏应用右键菜单中的结束任务选项", "打开设置中开发者选项下的结束任务", "强制关闭会丢失应用中未保存的内容"],
@@ -3295,7 +3797,7 @@ impl Strings {
             (Language::PtBr, TweakId::DeferFeatureUpdates) => ["As atualizações de versão do Windows, como a passagem do 24H2 para o 25H2", "Ativa a política do Windows Update que adia novas versões por 90 dias", "Recursos novos do Windows chegam três meses depois"],
             (Language::En, TweakId::DeferFeatureUpdates) => ["Windows version updates, such as moving from 24H2 to 25H2", "Turns on the Windows Update policy that delays new versions by 90 days", "New Windows features arrive three months later"],
             (Language::Es, TweakId::DeferFeatureUpdates) => ["Las actualizaciones de versión de Windows, como pasar de 24H2 a 25H2", "Activa la directiva de Windows Update que aplaza las versiones nuevas 90 días", "Las funciones nuevas de Windows llegan tres meses después"],
-            (Language::De, TweakId::DeferFeatureUpdates) => ["Versionsupdates von Windows, etwa der Wechsel von 24H2 auf 25H2", "Aktiviert die Windows Update-Richtlinie, die neue Versionen um 90 Tage zurückstellt", "Neue Windows-Funktionen kommen drei Monate später"],
+            (Language::De, TweakId::DeferFeatureUpdates) => ["Funktionsupdates von Windows, etwa der Wechsel von 24H2 auf 25H2", "Aktiviert die Windows Update-Richtlinie, die neue Versionen um 90 Tage zurückstellt", "Neue Windows-Funktionen kommen drei Monate später"],
             (Language::Ru, TweakId::DeferFeatureUpdates) => ["Обновления версии Windows, например переход с 24H2 на 25H2", "Включает политику Центра обновления Windows, которая откладывает новые версии на 90 дней", "Новые функции Windows приходят на три месяца позже"],
             (Language::Zh, TweakId::DeferFeatureUpdates) => ["Windows 的版本更新，例如从 24H2 升级到 25H2", "启用将新版本推迟 90 天的 Windows 更新策略", "Windows 新功能会晚三个月到来"],
             (Language::PtBr, TweakId::RemoveOneDrive) => ["O serviço de nuvem da Microsoft que sincroniza seus arquivos", "Desinstala o OneDrive, bloqueia a sincronização por política e tira o atalho do painel do Explorador", "A sincronização para e arquivos que estavam só na nuvem não ficam no PC. Eles continuam no site do OneDrive."],
@@ -3310,12 +3812,12 @@ impl Strings {
             (Language::De, TweakId::UltimatePerformancePlan) => ["Ein Windows-Energiesparplan für Workstations, ohne Verzögerungen durch Energiesparen", "Erstellt eine Kopie des Plans Ultimative Leistung und aktiviert sie. Beim Ausschalten wird wieder Ihr vorheriger Plan aktiv.", "Der PC verbraucht mehr Strom, wird wärmer und die Lüfter drehen mehr. Bei Laptops hält der Akku deutlich kürzer."],
             (Language::Ru, TweakId::UltimatePerformancePlan) => ["Схема электропитания Windows для рабочих станций без задержек энергосбережения", "Создаёт копию схемы «Максимальная производительность» и включает её. При отключении возвращается схема, которая была до этого.", "ПК потребляет больше энергии, сильнее греется, а вентиляторы шумят больше. На ноутбуках батарея садится намного быстрее."],
             (Language::Zh, TweakId::UltimatePerformancePlan) => ["专为工作站设计的 Windows 电源计划，没有节能带来的延迟", "创建卓越性能计划的副本并启用。关闭此选项会恢复之前使用的计划。", "电脑耗电更多、发热更高，风扇转得更多。笔记本电脑的续航会明显缩短。"],
-            (Language::PtBr, TweakId::EnableGameMode) => ["Recurso do Windows que dá prioridade ao jogo que está aberto", "Liga o Modo de Jogo, que evita instalações de drivers e avisos de reinício do Windows Update durante o jogo", "Nenhum. Programas pesados abertos junto com o jogo recebem menos prioridade."],
-            (Language::En, TweakId::EnableGameMode) => ["A Windows feature that gives priority to the game you are playing", "Turns on Game Mode, which stops Windows Update from installing drivers and showing restart prompts while you play", "None. Heavy programs running alongside the game get less priority."],
-            (Language::Es, TweakId::EnableGameMode) => ["Función de Windows que da prioridad al juego que está abierto", "Activa el Modo de juego, que evita que Windows Update instale controladores y muestre avisos de reinicio mientras juegas", "Ninguno. Los programas pesados abiertos junto al juego reciben menos prioridad."],
-            (Language::De, TweakId::EnableGameMode) => ["Eine Windows-Funktion, die dem laufenden Spiel Vorrang gibt", "Aktiviert den Spielmodus, der verhindert, dass Windows Update beim Spielen Treiber installiert und Neustarthinweise zeigt", "Keine. Aufwendige Programme, die neben dem Spiel laufen, erhalten weniger Vorrang."],
-            (Language::Ru, TweakId::EnableGameMode) => ["Функция Windows, которая отдаёт приоритет запущенной игре", "Включает Игровой режим, который не даёт Центру обновления Windows ставить драйверы и показывать запросы на перезагрузку во время игры", "Нет. Тяжёлые программы, запущенные вместе с игрой, получают меньший приоритет."],
-            (Language::Zh, TweakId::EnableGameMode) => ["优先照顾当前运行游戏的 Windows 功能", "打开游戏模式，在游戏期间阻止 Windows 更新安装驱动程序和显示重启通知", "没有。与游戏同时运行的大型程序优先级会降低。"],
+            (Language::PtBr, TweakId::EnableGameMode) => ["Recurso do Windows que dá prioridade ao jogo que está aberto", "Liga o Modo de Jogo, que evita instalações de drivers e avisos de reinício do Windows Update durante o jogo", "Programas pesados abertos junto com o jogo recebem menos prioridade"],
+            (Language::En, TweakId::EnableGameMode) => ["A Windows feature that gives priority to the game you are playing", "Turns on Game Mode, which stops Windows Update from installing drivers and showing restart prompts while you play", "Heavy programs running alongside the game get less priority"],
+            (Language::Es, TweakId::EnableGameMode) => ["Función de Windows que da prioridad al juego que está abierto", "Activa el Modo de juego, que evita que Windows Update instale controladores y muestre avisos de reinicio mientras juegas", "Los programas pesados abiertos junto al juego reciben menos prioridad"],
+            (Language::De, TweakId::EnableGameMode) => ["Eine Windows-Funktion, die dem laufenden Spiel Vorrang gibt", "Aktiviert den Spielmodus, der verhindert, dass Windows Update beim Spielen Treiber installiert und Neustarthinweise zeigt", "Aufwendige Programme, die neben dem Spiel laufen, erhalten weniger Vorrang"],
+            (Language::Ru, TweakId::EnableGameMode) => ["Функция Windows, которая отдаёт приоритет запущенной игре", "Включает Игровой режим, который не даёт Центру обновления Windows ставить драйверы и показывать запросы на перезагрузку во время игры", "Тяжёлые программы, запущенные вместе с игрой, получают меньший приоритет"],
+            (Language::Zh, TweakId::EnableGameMode) => ["优先照顾当前运行游戏的 Windows 功能", "打开游戏模式，在游戏期间阻止 Windows 更新安装驱动程序和显示重启通知", "与游戏同时运行的大型程序优先级会降低"],
             (Language::PtBr, TweakId::DisableHibernation) => ["A hibernação salva o conteúdo da memória no disco para desligar o PC sem fechar nada", "Desliga a hibernação e apaga o arquivo hiberfil.sys, liberando vários GB no disco C", "A inicialização rápida também para de funcionar e o PC não hiberna mais com a bateria crítica"],
             (Language::En, TweakId::DisableHibernation) => ["Hibernation saves memory contents to disk so the PC can power off without closing anything", "Turns off hibernation and deletes hiberfil.sys, freeing several GB on drive C", "Fast startup stops working too and the PC no longer hibernates when the battery is critical"],
             (Language::Es, TweakId::DisableHibernation) => ["La hibernación guarda el contenido de la memoria en el disco para apagar el PC sin cerrar nada", "Desactiva la hibernación y borra el archivo hiberfil.sys, lo que libera varios GB en la unidad C", "El inicio rápido también deja de funcionar y el PC ya no hiberna cuando la batería está en nivel crítico"],
@@ -3419,14 +3921,14 @@ impl Strings {
             (Language::De, ActionId::CleanUpdateCache) => ["Die Dateien, die Windows Update bereits heruntergeladen hat und zur Installation aufbewahrt", "Beendet Windows Update und BITS, löscht den Ordner SoftwareDistribution\\Download und startet die Dienste wieder, sofern sie aktiviert waren", "Heruntergeladene, noch nicht installierte Updates müssen erneut heruntergeladen werden"],
             (Language::Ru, ActionId::CleanUpdateCache) => ["Файлы, которые Центр обновления Windows уже скачал и хранит для установки", "Останавливает Центр обновления Windows и BITS, удаляет папку SoftwareDistribution\\Download и снова запускает службы, если они были включены", "Скачанные, но ещё не установленные обновления придётся скачать заново"],
             (Language::Zh, ActionId::CleanUpdateCache) => ["Windows 更新已下载并留待安装的文件", "停止 Windows 更新和 BITS，删除 SoftwareDistribution\\Download 文件夹，然后重新启动原本已启用的服务", "已下载但尚未安装的更新需要重新下载"],
-            (Language::PtBr, ActionId::EmptyRecycleBin) => ["Os arquivos apagados que ainda podem ser recuperados", "Apaga de vez tudo o que está na Lixeira de todas as unidades, sem pedir confirmação", "Não dá para recuperar os arquivos depois"],
-            (Language::En, ActionId::EmptyRecycleBin) => ["Deleted files that can still be recovered", "Permanently deletes everything in the Recycle Bin on every drive, without asking for confirmation", "The files cannot be recovered afterwards"],
-            (Language::Es, ActionId::EmptyRecycleBin) => ["Los archivos eliminados que todavía se pueden recuperar", "Borra para siempre todo lo que hay en la Papelera de reciclaje de todas las unidades, sin pedir confirmación", "Después no se pueden recuperar los archivos"],
-            (Language::De, ActionId::EmptyRecycleBin) => ["Gelöschte Dateien, die sich noch wiederherstellen lassen", "Löscht alles im Papierkorb aller Laufwerke endgültig, ohne Rückfrage", "Die Dateien lassen sich danach nicht wiederherstellen"],
-            (Language::Ru, ActionId::EmptyRecycleBin) => ["Удалённые файлы, которые ещё можно восстановить", "Безвозвратно удаляет всё из Корзины на всех дисках без подтверждения", "Восстановить файлы потом будет нельзя"],
-            (Language::Zh, ActionId::EmptyRecycleBin) => ["已删除但仍可恢复的文件", "不经确认，永久删除所有驱动器回收站中的全部内容", "之后无法再恢复这些文件"],
+            (Language::PtBr, ActionId::EmptyRecycleBin) => ["Os arquivos apagados que ainda podem ser recuperados", "Apaga de vez tudo o que está na Lixeira de todas as unidades", "Não dá para recuperar os arquivos depois"],
+            (Language::En, ActionId::EmptyRecycleBin) => ["Deleted files that can still be recovered", "Permanently deletes everything in the Recycle Bin on every drive", "The files cannot be recovered afterwards"],
+            (Language::Es, ActionId::EmptyRecycleBin) => ["Los archivos eliminados que todavía se pueden recuperar", "Borra para siempre todo lo que hay en la Papelera de reciclaje de todas las unidades", "Después no se pueden recuperar los archivos"],
+            (Language::De, ActionId::EmptyRecycleBin) => ["Gelöschte Dateien, die sich noch wiederherstellen lassen", "Löscht alles im Papierkorb aller Laufwerke endgültig", "Die Dateien lassen sich danach nicht wiederherstellen"],
+            (Language::Ru, ActionId::EmptyRecycleBin) => ["Удалённые файлы, которые ещё можно восстановить", "Безвозвратно удаляет всё из Корзины на всех дисках", "Восстановить файлы потом будет нельзя"],
+            (Language::Zh, ActionId::EmptyRecycleBin) => ["已删除但仍可恢复的文件", "永久删除所有驱动器回收站中的全部内容", "之后无法再恢复这些文件"],
             (Language::PtBr, ActionId::CleanupWinSxs) => ["O WinSxS guarda versões antigas de componentes do Windows que foram substituídas por atualizações", "Executa a limpeza de componentes do DISM, que apaga na hora as versões antigas que não são mais necessárias", "Pode levar vários minutos e deixar o PC lento enquanto roda"],
-            (Language::En, ActionId::CleanupWinSxs) => ["WinSxS keeps old versions of Windows components that updates have replaced", "Runs the DISM component cleanup, which deletes old versions that are no longer needed right away", "It can take several minutes and slow the PC down while it runs"],
+            (Language::En, ActionId::CleanupWinSxs) => ["WinSxS keeps old versions of Windows components that updates have replaced", "Runs the DISM component cleanup, which right away deletes old versions that are no longer needed", "It can take several minutes and slow the PC down while it runs"],
             (Language::Es, ActionId::CleanupWinSxs) => ["WinSxS guarda versiones antiguas de componentes de Windows que las actualizaciones reemplazaron", "Ejecuta la limpieza de componentes de DISM, que borra al momento las versiones antiguas que ya no hacen falta", "Puede tardar varios minutos y ralentizar el PC mientras se ejecuta"],
             (Language::De, ActionId::CleanupWinSxs) => ["WinSxS bewahrt alte Versionen von Windows-Komponenten auf, die durch Updates ersetzt wurden", "Führt die Komponentenbereinigung von DISM aus, die nicht mehr benötigte alte Versionen sofort löscht", "Das kann mehrere Minuten dauern und den PC währenddessen verlangsamen"],
             (Language::Ru, ActionId::CleanupWinSxs) => ["WinSxS хранит старые версии компонентов Windows, заменённые обновлениями", "Запускает очистку компонентов DISM, которая сразу удаляет ненужные старые версии", "Это может занять несколько минут и замедлить ПК во время работы"],
@@ -3443,12 +3945,12 @@ impl Strings {
             (Language::De, ActionId::RemoveBloatwareAppx) => ["Vorinstallierte Apps wie Clipchamp, Solitaire, Teams und To Do", "Deinstalliert die Apps, die Sie auswählen. Standardmäßig gilt das nur für Ihr Konto.", "Um eine App wieder zu nutzen, installieren Sie sie aus dem Microsoft Store. Große Windows-Updates können einige zurückbringen."],
             (Language::Ru, ActionId::RemoveBloatwareAppx) => ["Предустановленные приложения, например Clipchamp, Solitaire, Teams и To Do", "Удаляет выбранные приложения. По умолчанию только из вашей учётной записи.", "Чтобы снова пользоваться приложением, установите его из Microsoft Store. Крупные обновления Windows могут вернуть некоторые из них."],
             (Language::Zh, ActionId::RemoveBloatwareAppx) => ["预装的应用，例如 Clipchamp、Solitaire、Teams 和 To Do", "卸载你选择的应用。默认只从你的账户中移除。", "如需再次使用，请从 Microsoft Store 安装。Windows 大型更新可能会让其中一些应用重新出现。"],
-            (Language::PtBr, ActionId::FlushDns) => ["O cache DNS guarda os endereços dos sites que você já visitou", "Apaga o cache DNS do Windows para os endereços serem buscados de novo", "Nenhum. O primeiro acesso a cada site pode levar um instante a mais."],
-            (Language::En, ActionId::FlushDns) => ["The DNS cache keeps the addresses of sites you have visited", "Clears the Windows DNS cache so addresses are looked up again", "None. The first visit to each site may take a moment longer."],
-            (Language::Es, ActionId::FlushDns) => ["La caché DNS guarda las direcciones de los sitios que ya visitaste", "Borra la caché DNS de Windows para que las direcciones se busquen de nuevo", "Ninguno. La primera visita a cada sitio puede tardar un instante más."],
-            (Language::De, ActionId::FlushDns) => ["Der DNS-Cache speichert die Adressen von Websites, die Sie besucht haben", "Leert den DNS-Cache von Windows, damit Adressen neu abgefragt werden", "Keine. Der erste Aufruf jeder Website kann einen Moment länger dauern."],
-            (Language::Ru, ActionId::FlushDns) => ["Кэш DNS хранит адреса сайтов, которые вы уже посещали", "Очищает кэш DNS Windows, чтобы адреса запрашивались заново", "Нет. Первое открытие каждого сайта может занять чуть больше времени."],
-            (Language::Zh, ActionId::FlushDns) => ["DNS 缓存保存你访问过的网站地址", "清除 Windows 的 DNS 缓存，让地址重新解析", "没有。每个网站第一次打开可能稍慢。"],
+            (Language::PtBr, ActionId::FlushDns) => ["O cache DNS guarda os endereços dos sites que você já visitou", "Apaga o cache DNS do Windows para os endereços serem buscados de novo", "O primeiro acesso a cada site pode levar um instante a mais"],
+            (Language::En, ActionId::FlushDns) => ["The DNS cache keeps the addresses of sites you have visited", "Clears the Windows DNS cache so addresses are looked up again", "The first visit to each site may take a moment longer"],
+            (Language::Es, ActionId::FlushDns) => ["La caché DNS guarda las direcciones de los sitios que ya visitaste", "Borra la caché DNS de Windows para que las direcciones se busquen de nuevo", "La primera visita a cada sitio puede tardar un instante más"],
+            (Language::De, ActionId::FlushDns) => ["Der DNS-Cache speichert die Adressen von Websites, die Sie besucht haben", "Leert den DNS-Cache von Windows, damit Adressen neu abgefragt werden", "Der erste Aufruf jeder Website kann einen Moment länger dauern"],
+            (Language::Ru, ActionId::FlushDns) => ["Кэш DNS хранит адреса сайтов, которые вы уже посещали", "Очищает кэш DNS Windows, чтобы адреса запрашивались заново", "Первое открытие каждого сайта может занять чуть больше времени"],
+            (Language::Zh, ActionId::FlushDns) => ["DNS 缓存保存你访问过的网站地址", "清除 Windows 的 DNS 缓存，让地址重新解析", "每个网站第一次打开可能稍慢"],
             (Language::PtBr, ActionId::ResetNetworkStack) => ["O Winsock e o TCP/IP são a base das conexões de rede do Windows", "Restaura o Winsock e o TCP/IP ao padrão para corrigir conexões quebradas", "Precisa reiniciar o PC. O IP fixo é apagado e VPNs podem precisar ser reinstaladas."],
             (Language::En, ActionId::ResetNetworkStack) => ["Winsock and TCP/IP are the foundation of network connections in Windows", "Resets Winsock and TCP/IP to their defaults to fix broken connections", "The PC needs a restart. A static IP is erased and VPNs may need to be reinstalled."],
             (Language::Es, ActionId::ResetNetworkStack) => ["Winsock y TCP/IP son la base de las conexiones de red de Windows", "Restablece Winsock y TCP/IP a sus valores predeterminados para corregir conexiones rotas", "Hay que reiniciar el PC. La IP fija se borra y puede que tengas que reinstalar las VPN."],
@@ -3473,12 +3975,12 @@ impl Strings {
             (Language::De, ActionId::SetDnsQuad9) => ["Öffentlicher DNS von Quad9 unter 9.9.9.9, der bekannte schädliche Websites blockiert", dns_does, "Er kann versehentlich eine seriöse Website blockieren. Interne Namen im Firmennetz funktionieren eventuell nicht mehr."],
             (Language::Ru, ActionId::SetDnsQuad9) => ["Публичный DNS Quad9 по адресу 9.9.9.9, который блокирует известные вредоносные сайты", dns_does, "Может по ошибке заблокировать безопасный сайт. Внутренние имена корпоративной сети могут перестать работать."],
             (Language::Zh, ActionId::SetDnsQuad9) => ["Quad9 公共 DNS，地址为 9.9.9.9，会拦截已知的恶意网站", dns_does, "可能误拦正常网站。公司内网名称可能无法使用。"],
-            (Language::PtBr, ActionId::SetDnsDhcp) => ["O DNS entregue automaticamente pelo roteador ou pelo provedor", "Apaga o DNS manual de todos os adaptadores ativos e volta ao automático", "Nenhum. A velocidade e a privacidade passam a depender do DNS do provedor."],
-            (Language::En, ActionId::SetDnsDhcp) => ["The DNS your router or provider hands out automatically", "Clears the manual DNS on every active adapter and goes back to automatic", "None. Speed and privacy then depend on your provider's DNS."],
-            (Language::Es, ActionId::SetDnsDhcp) => ["El DNS que el router o el proveedor asignan automáticamente", "Borra el DNS manual de todos los adaptadores activos y vuelve al automático", "Ninguno. La velocidad y la privacidad pasan a depender del DNS del proveedor."],
-            (Language::De, ActionId::SetDnsDhcp) => ["Der DNS, den Router oder Anbieter automatisch zuweisen", "Entfernt den manuellen DNS von allen aktiven Adaptern und kehrt zu automatisch zurück", "Keine. Tempo und Datenschutz hängen dann vom DNS des Anbieters ab."],
-            (Language::Ru, ActionId::SetDnsDhcp) => ["DNS, который автоматически выдаёт роутер или провайдер", "Удаляет ручной DNS на всех активных адаптерах и возвращает автоматический", "Нет. Скорость и конфиденциальность будут зависеть от DNS провайдера."],
-            (Language::Zh, ActionId::SetDnsDhcp) => ["由路由器或运营商自动分配的 DNS", "清除所有活动适配器上手动设置的 DNS，恢复为自动", "没有。速度和隐私将取决于运营商的 DNS。"],
+            (Language::PtBr, ActionId::SetDnsDhcp) => ["O DNS entregue automaticamente pelo roteador ou pelo provedor", "Apaga o DNS manual de todos os adaptadores ativos e volta ao automático", "A velocidade e a privacidade passam a depender do DNS do provedor"],
+            (Language::En, ActionId::SetDnsDhcp) => ["The DNS your router or provider hands out automatically", "Clears the manual DNS on every active adapter and goes back to automatic", "Speed and privacy then depend on your provider's DNS"],
+            (Language::Es, ActionId::SetDnsDhcp) => ["El DNS que el router o el proveedor asignan automáticamente", "Borra el DNS manual de todos los adaptadores activos y vuelve al automático", "La velocidad y la privacidad pasan a depender del DNS del proveedor"],
+            (Language::De, ActionId::SetDnsDhcp) => ["Der DNS, den Router oder Anbieter automatisch zuweisen", "Entfernt den manuellen DNS von allen aktiven Adaptern und kehrt zu automatisch zurück", "Tempo und Datenschutz hängen dann vom DNS des Anbieters ab"],
+            (Language::Ru, ActionId::SetDnsDhcp) => ["DNS, который автоматически выдаёт роутер или провайдер", "Удаляет ручной DNS на всех активных адаптерах и возвращает автоматический", "Скорость и конфиденциальность будут зависеть от DNS провайдера"],
+            (Language::Zh, ActionId::SetDnsDhcp) => ["由路由器或运营商自动分配的 DNS", "清除所有活动适配器上手动设置的 DNS，恢复为自动", "速度和隐私将取决于运营商的 DNS"],
             (Language::PtBr, ActionId::RestoreDnsOriginal) => ["O DNS que estava configurado antes da primeira troca feita por este app", "Restaura os servidores DNS salvos de cada adaptador, em IPv4 e IPv6", "Nenhum"],
             (Language::En, ActionId::RestoreDnsOriginal) => ["The DNS that was set before this app first changed it", "Restores the saved DNS servers of each adapter, for IPv4 and IPv6", "None"],
             (Language::Es, ActionId::RestoreDnsOriginal) => ["El DNS que estaba configurado antes del primer cambio hecho por esta app", "Restaura los servidores DNS guardados de cada adaptador, en IPv4 e IPv6", "Ninguno"],
@@ -3487,7 +3989,7 @@ impl Strings {
             (Language::Zh, ActionId::RestoreDnsOriginal) => ["此应用首次更改前设置的 DNS", "恢复每个适配器已保存的 IPv4 和 IPv6 DNS 服务器", "没有"],
             (Language::PtBr, ActionId::RestartExplorer) => ["O Explorador de Arquivos controla a área de trabalho, a barra de tarefas e as pastas", "Fecha e abre de novo o Explorador para aplicar mudanças visuais sem reiniciar o PC", "As janelas de pastas abertas são fechadas e a barra de tarefas some por alguns segundos"],
             (Language::En, ActionId::RestartExplorer) => ["File Explorer runs the desktop, the taskbar and folder windows", "Closes and reopens File Explorer to apply visual changes without restarting the PC", "Open folder windows close and the taskbar disappears for a few seconds"],
-            (Language::Es, ActionId::RestartExplorer) => ["El Explorador de Windows controla el escritorio, la barra de tareas y las carpetas", "Cierra y vuelve a abrir el Explorador para aplicar cambios visuales sin reiniciar el PC", "Las ventanas de carpetas abiertas se cierran y la barra de tareas desaparece unos segundos"],
+            (Language::Es, ActionId::RestartExplorer) => ["El Explorador de archivos controla el escritorio, la barra de tareas y las carpetas", "Cierra y vuelve a abrir el Explorador para aplicar cambios visuales sin reiniciar el PC", "Las ventanas de carpetas abiertas se cierran y la barra de tareas desaparece unos segundos"],
             (Language::De, ActionId::RestartExplorer) => ["Der Explorer steuert Desktop, Taskleiste und Ordnerfenster", "Schließt den Explorer und öffnet ihn neu, um optische Änderungen ohne PC-Neustart zu übernehmen", "Geöffnete Ordnerfenster werden geschlossen und die Taskleiste verschwindet für ein paar Sekunden"],
             (Language::Ru, ActionId::RestartExplorer) => ["Проводник отвечает за рабочий стол, панель задач и окна папок", "Закрывает и снова открывает Проводник, чтобы применить изменения оформления без перезагрузки ПК", "Открытые окна папок закроются, а панель задач пропадёт на несколько секунд"],
             (Language::Zh, ActionId::RestartExplorer) => ["文件资源管理器负责桌面、任务栏和文件夹窗口", "关闭并重新打开文件资源管理器，无需重启电脑即可应用界面更改", "已打开的文件夹窗口会关闭，任务栏会消失几秒"],
@@ -3504,7 +4006,7 @@ impl Strings {
             Language::Zh => "除了占用磁盘空间外没有其他影响",
         };
         self.info_sections(match (self.lang, id) {
-            (Language::PtBr, ComponentId::VcModern) => ["Bibliotecas da Microsoft que programas e jogos feitos em Visual C++ precisam para abrir", "Instala ou atualiza o Visual C++ 2015 a 2026 de 32 e 64 bits com o instalador oficial da Microsoft", disk_only],
+            (Language::PtBr, ComponentId::VcModern) => ["Bibliotecas da Microsoft de que programas e jogos feitos em Visual C++ precisam para abrir", "Instala ou atualiza o Visual C++ 2015 a 2026 de 32 e 64 bits com o instalador oficial da Microsoft", disk_only],
             (Language::En, ComponentId::VcModern) => ["Microsoft libraries that programs and games built with Visual C++ need to run", "Installs or updates Visual C++ 2015 to 2026 for 32 and 64 bit with the official Microsoft installer", disk_only],
             (Language::Es, ComponentId::VcModern) => ["Bibliotecas de Microsoft que los programas y juegos hechos en Visual C++ necesitan para abrirse", "Instala o actualiza Visual C++ 2015 a 2026 de 32 y 64 bits con el instalador oficial de Microsoft", disk_only],
             (Language::De, ComponentId::VcModern) => ["Microsoft-Bibliotheken, die mit Visual C++ erstellte Programme und Spiele zum Starten brauchen", "Installiert oder aktualisiert Visual C++ 2015 bis 2026 für 32 und 64 Bit mit dem offiziellen Microsoft-Installer", disk_only],
@@ -3522,7 +4024,7 @@ impl Strings {
             (Language::De, ComponentId::DirectX) => ["Alte Dateien von DirectX 9, 10 und 11 wie d3dx9 und XInput 1.3, die Windows nicht mitbringt", "Installiert die DirectX End-User Runtime von Microsoft vom Juni 2010. DirectX 12 bleibt unverändert.", disk_only],
             (Language::Ru, ComponentId::DirectX) => ["Старые файлы DirectX 9, 10 и 11, например d3dx9 и XInput 1.3, которых нет в Windows", "Устанавливает DirectX End-User Runtime от Microsoft за июнь 2010 года. DirectX 12 не меняется.", disk_only],
             (Language::Zh, ComponentId::DirectX) => ["Windows 未自带的 DirectX 9、10 和 11 旧文件，例如 d3dx9 和 XInput 1.3", "安装 Microsoft 2010 年 6 月版 DirectX End-User Runtime。DirectX 12 不受影响。", disk_only],
-            (Language::PtBr, ComponentId::DotNet) => ["A base que programas para Windows feitos em .NET precisam para abrir", "Atualiza as versões do .NET Desktop Runtime que você já tem. Se nenhuma tiver suporte, instala a versão LTS mais recente de 64 bits.", disk_only],
+            (Language::PtBr, ComponentId::DotNet) => ["A base de que programas para Windows feitos em .NET precisam para abrir", "Atualiza as versões do .NET Desktop Runtime que você já tem. Se nenhuma tiver suporte, instala a versão LTS mais recente de 64 bits.", disk_only],
             (Language::En, ComponentId::DotNet) => ["The runtime that Windows programs built with .NET need to run", "Updates the .NET Desktop Runtime versions you already have. If none is supported, installs the latest 64 bit LTS version.", disk_only],
             (Language::Es, ComponentId::DotNet) => ["La base que los programas para Windows hechos en .NET necesitan para abrirse", "Actualiza las versiones de .NET Desktop Runtime que ya tienes. Si ninguna tiene soporte, instala la versión LTS más reciente de 64 bits.", disk_only],
             (Language::De, ComponentId::DotNet) => ["Die Laufzeit, die mit .NET erstellte Windows-Programme zum Starten brauchen", "Aktualisiert die vorhandenen Versionen der .NET Desktop Runtime. Ist keine unterstützte vorhanden, wird die neueste LTS-Version für 64 Bit installiert.", disk_only],
@@ -3586,7 +4088,7 @@ impl Strings {
         self.info_sections(match self.lang {
             Language::PtBr => ["Um arquivo com o estado das otimizações deste app, para usar em outro PC", "Exportar salva o que está ligado e desligado. Importar mostra o que vai mudar e só aplica depois da sua confirmação.", "Limpezas, DNS, drivers e apps removidos não vão no arquivo"],
             Language::En => ["A file with the state of this app's tweaks, to use on another PC", "Export saves what is on and off. Import shows what will change and only applies it after you confirm.", "Cleanups, DNS, drivers and removed apps are not included in the file"],
-            Language::Es => ["Un archivo con el estado de las optimizaciones de esta app, para usarlo en otro PC", "Exportar guarda lo que está activado y desactivado. Importar muestra lo que va a cambiar y solo lo aplica cuando confirmas.", "Las limpiezas, el DNS, los controladores y las apps quitadas no se incluyen en el archivo"],
+            Language::Es => ["Un archivo con el estado de los ajustes de esta app, para usarlo en otro PC", "Exportar guarda lo que está activado y desactivado. Importar muestra lo que va a cambiar y solo lo aplica cuando confirmas.", "Las limpiezas, el DNS, los controladores y las apps quitadas no se incluyen en el archivo"],
             Language::De => ["Eine Datei mit dem Zustand der Optimierungen dieser App, zur Nutzung auf einem anderen PC", "Exportieren speichert, was ein- und ausgeschaltet ist. Importieren zeigt die Änderungen und übernimmt sie erst nach Ihrer Bestätigung.", "Bereinigungen, DNS, Treiber und entfernte Apps sind nicht in der Datei enthalten"],
             Language::Ru => ["Файл с состоянием оптимизаций этого приложения для переноса на другой ПК", "Экспорт сохраняет, что включено и выключено. Импорт показывает изменения и применяет их только после вашего подтверждения.", "Очистка, DNS, драйверы и удалённые приложения в файл не входят"],
             Language::Zh => ["记录此应用各项优化状态的文件，可在其他电脑上使用", "导出会保存哪些已打开、哪些已关闭。导入会先显示将要更改的内容，确认后才应用。", "清理、DNS、驱动程序和已移除的应用不包含在文件中"],
@@ -3597,11 +4099,97 @@ impl Strings {
         self.info_sections(match self.lang {
             Language::PtBr => ["Cópias do estado original que o app salva antes da primeira mudança de cada opção", "Restaurar tudo desfaz de uma vez todas as mudanças que têm backup, inclusive o DNS", "Todas as otimizações são desfeitas juntas. O Copilot removido não é reinstalado."],
             Language::En => ["Copies of the original state the app saves before it first changes each option", "Restore all undoes every change that has a backup at once, including DNS", "All tweaks are undone together. A removed Copilot is not reinstalled."],
-            Language::Es => ["Copias del estado original que la app guarda antes del primer cambio de cada opción", "Restaurar todo deshace de una vez todos los cambios que tienen copia, incluido el DNS", "Todas las optimizaciones se deshacen juntas. Copilot no se reinstala si lo quitaste."],
+            Language::Es => ["Copias del estado original que la app guarda antes del primer cambio de cada opción", "Restaurar todo deshace de una vez todos los cambios que tienen copia, incluido el DNS", "Todos los ajustes se deshacen juntos. Copilot no se reinstala si lo quitaste."],
             Language::De => ["Kopien des ursprünglichen Zustands, die die App vor der ersten Änderung jeder Option speichert", "Alles zurücksetzen macht alle gesicherten Änderungen auf einmal rückgängig, auch den DNS", "Alle Optimierungen werden gemeinsam rückgängig gemacht. Ein entfernter Copilot wird nicht neu installiert."],
             Language::Ru => ["Копии исходного состояния, которые приложение сохраняет перед первым изменением каждого параметра", "Кнопка «Вернуть всё» отменяет сразу все изменения, для которых есть резервная копия, включая DNS", "Все оптимизации отменяются вместе. Удалённый Copilot не переустанавливается."],
             Language::Zh => ["应用在首次更改每个选项前保存的原始状态副本", "“全部还原”会一次撤销所有有备份的更改，包括 DNS", "所有优化会一起撤销。已移除的 Copilot 不会重新安装。"],
         })
+    }
+
+    pub fn theme_info(&self) -> [(&'static str, &'static str); 3] {
+        self.info_sections(match self.lang {
+            Language::PtBr => ["As cores do app, claras ou escuras", "Sistema segue o tema do Windows. Escuro e Claro deixam as cores fixas.", "Nenhum. O tema do Windows não muda."],
+            Language::En => ["The app's colors, light or dark", "System follows the Windows theme. Dark and Light keep the colors fixed.", "None. The Windows theme does not change."],
+            Language::Es => ["Los colores de la app, claros u oscuros", "Sistema sigue el tema de Windows. Oscuro y Claro dejan los colores fijos.", "Ninguno. El tema de Windows no cambia."],
+            Language::De => ["Die Farben der App, hell oder dunkel", "System folgt dem Windows-Design. Dunkel und Hell behalten die Farben fest bei.", "Keine. Das Windows-Design bleibt unverändert."],
+            Language::Ru => ["Цвета приложения, светлые или тёмные", "Системная повторяет тему Windows. Тёмная и Светлая оставляют цвета неизменными.", "Нет. Тема Windows не меняется."],
+            Language::Zh => ["应用的配色，浅色或深色", "跟随系统会沿用 Windows 主题。深色和浅色会固定配色。", "无。Windows 主题不会改变。"],
+        })
+    }
+
+    pub fn language_info(&self) -> [(&'static str, &'static str); 3] {
+        self.info_sections(match self.lang {
+            Language::PtBr => ["O idioma dos textos do app", "Troca na hora todos os textos, avisos e explicações para o idioma escolhido", "O idioma do Windows não muda. Em chinês, o app carrega uma fonte extra e usa mais memória."],
+            Language::En => ["The language of the app's text", "Switches all text, messages and explanations to the chosen language right away", "The Windows language does not change. In Chinese, the app loads an extra font and uses more memory."],
+            Language::Es => ["El idioma de los textos de la app", "Cambia al momento todos los textos, avisos y explicaciones al idioma elegido", "El idioma de Windows no cambia. En chino, la app carga una fuente extra y usa más memoria."],
+            Language::De => ["Die Sprache der Texte in der App", "Stellt alle Texte, Hinweise und Erklärungen sofort auf die gewählte Sprache um", "Die Windows-Sprache bleibt gleich. Auf Chinesisch lädt die App eine zusätzliche Schriftart und braucht mehr Arbeitsspeicher."],
+            Language::Ru => ["Язык текста в приложении", "Сразу переводит все тексты, уведомления и пояснения на выбранный язык", "Язык Windows не меняется. Для китайского приложение загружает дополнительный шрифт и использует больше памяти."],
+            Language::Zh => ["应用中文字所用的语言", "立即将所有文字、提示和说明切换为所选语言", "不会更改 Windows 的语言。使用中文时，应用会加载额外字体并占用更多内存。"],
+        })
+    }
+
+    pub fn restore_all_confirm_title(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Restaurar tudo?",
+            Language::En => "Restore everything?",
+            Language::Es => "¿Restaurar todo?",
+            Language::De => "Alles zurücksetzen?",
+            Language::Ru => "Вернуть всё?",
+            Language::Zh => "全部还原？",
+        }
+    }
+
+    pub fn restore_all_confirm_body(&self, count: usize) -> String {
+        match self.lang {
+            Language::PtBr => format!("Todas as mudanças com backup voltam ao estado original de uma vez, inclusive o DNS. O Copilot removido não é reinstalado.\n\nItens com backup: {}", count),
+            Language::En => format!("Every change that has a backup goes back to its original state at once, including DNS. A removed Copilot is not reinstalled.\n\nItems with a backup: {}", count),
+            Language::Es => format!("Todos los cambios con copia vuelven a su estado original de una vez, incluido el DNS. Copilot no se reinstala si lo quitaste.\n\nElementos con copia: {}", count),
+            Language::De => format!("Alle gesicherten Änderungen werden auf einmal auf den ursprünglichen Zustand zurückgesetzt, auch der DNS. Ein entfernter Copilot wird nicht neu installiert.\n\nGesicherte Einträge: {}", count),
+            Language::Ru => format!("Все изменения, для которых есть резервная копия, сразу вернутся к исходному состоянию, включая DNS. Удалённый Copilot не переустанавливается.\n\nПунктов с резервной копией: {}", count),
+            Language::Zh => format!("所有有备份的更改会一次恢复到原始状态，包括 DNS。已移除的 Copilot 不会重新安装。\n\n有备份的项目：{}", count),
+        }
+    }
+
+    pub fn action_confirm_text(&self, action: ActionId) -> (&'static str, &'static str) {
+        match (self.lang, action) {
+            (Language::PtBr, ActionId::EmptyRecycleBin) => ("Esvaziar a Lixeira?", "Tudo o que está na Lixeira de todas as unidades é apagado de vez. Não dá para recuperar os arquivos depois."),
+            (Language::En, ActionId::EmptyRecycleBin) => ("Empty the Recycle Bin?", "Everything in the Recycle Bin on every drive is permanently deleted. The files cannot be recovered afterwards."),
+            (Language::Es, ActionId::EmptyRecycleBin) => ("¿Vaciar la Papelera de reciclaje?", "Todo lo que hay en la Papelera de reciclaje de todas las unidades se borra para siempre. Después no se pueden recuperar los archivos."),
+            (Language::De, ActionId::EmptyRecycleBin) => ("Papierkorb leeren?", "Alles im Papierkorb aller Laufwerke wird endgültig gelöscht. Die Dateien lassen sich danach nicht wiederherstellen."),
+            (Language::Ru, ActionId::EmptyRecycleBin) => ("Очистить Корзину?", "Всё содержимое Корзины на всех дисках будет удалено безвозвратно. Восстановить файлы потом будет нельзя."),
+            (Language::Zh, ActionId::EmptyRecycleBin) => ("清空回收站？", "所有驱动器回收站中的内容都会被永久删除。之后无法再恢复这些文件。"),
+            (Language::PtBr, ActionId::ResetNetworkStack) => ("Reparar a conexão de rede?", "O Winsock e o TCP/IP voltam ao padrão. O IP fixo é apagado, VPNs podem precisar ser reinstaladas e o PC precisa reiniciar."),
+            (Language::En, ActionId::ResetNetworkStack) => ("Repair the network connection?", "Winsock and TCP/IP go back to their defaults. A static IP is erased, VPNs may need to be reinstalled and the PC needs a restart."),
+            (Language::Es, ActionId::ResetNetworkStack) => ("¿Reparar la conexión de red?", "Winsock y TCP/IP vuelven a sus valores predeterminados. La IP fija se borra, puede que tengas que reinstalar las VPN y hay que reiniciar el PC."),
+            (Language::De, ActionId::ResetNetworkStack) => ("Netzwerkverbindung reparieren?", "Winsock und TCP/IP werden auf die Standardwerte zurückgesetzt. Eine feste IP wird gelöscht, VPNs müssen eventuell neu installiert werden und der PC muss neu starten."),
+            (Language::Ru, ActionId::ResetNetworkStack) => ("Исправить сетевое подключение?", "Winsock и TCP/IP вернутся к стандартным настройкам. Статический IP удалится, VPN может потребоваться переустановить, а ПК нужно будет перезагрузить."),
+            (Language::Zh, ActionId::ResetNetworkStack) => ("修复网络连接？", "Winsock 和 TCP/IP 将恢复为默认值。固定 IP 会被清除，VPN 可能需要重新安装，并且需要重启电脑。"),
+            _ => (self.action_title(action), self.action_desc(action)),
+        }
+    }
+
+    pub fn profile_error(&self, error: crate::config::ProfileError) -> &'static str {
+        use crate::config::ProfileError;
+        match (self.lang, error) {
+            (Language::PtBr, ProfileError::Read) => "Não foi possível abrir o arquivo",
+            (Language::PtBr, ProfileError::Write) => "Não foi possível salvar o arquivo",
+            (Language::PtBr, ProfileError::Invalid) => "O arquivo não é um perfil válido do Overload",
+            (Language::En, ProfileError::Read) => "Could not open the file",
+            (Language::En, ProfileError::Write) => "Could not save the file",
+            (Language::En, ProfileError::Invalid) => "This file is not a valid Overload profile",
+            (Language::Es, ProfileError::Read) => "No se pudo abrir el archivo",
+            (Language::Es, ProfileError::Write) => "No se pudo guardar el archivo",
+            (Language::Es, ProfileError::Invalid) => "El archivo no es un perfil válido de Overload",
+            (Language::De, ProfileError::Read) => "Die Datei konnte nicht geöffnet werden",
+            (Language::De, ProfileError::Write) => "Die Datei konnte nicht gespeichert werden",
+            (Language::De, ProfileError::Invalid) => "Die Datei ist kein gültiges Overload-Profil",
+            (Language::Ru, ProfileError::Read) => "Не удалось открыть файл",
+            (Language::Ru, ProfileError::Write) => "Не удалось сохранить файл",
+            (Language::Ru, ProfileError::Invalid) => "Файл не является профилем Overload",
+            (Language::Zh, ProfileError::Read) => "无法打开文件",
+            (Language::Zh, ProfileError::Write) => "无法保存文件",
+            (Language::Zh, ProfileError::Invalid) => "该文件不是有效的 Overload 配置",
+        }
     }
 }
 
