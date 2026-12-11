@@ -1,6 +1,7 @@
 pub mod ai;
 pub mod apps;
 pub mod debloat;
+pub mod defender;
 pub mod drivers;
 pub mod maintenance;
 pub mod network;
@@ -28,6 +29,7 @@ pub enum Category {
     Network,
     Apps,
     Drivers,
+    Defender,
 }
 
 impl Category {
@@ -37,6 +39,7 @@ impl Category {
             Category::AiCopilot,
             Category::WindowsUpdate,
             Category::Privacy,
+            Category::Defender,
             Category::DebloatUi,
             Category::Performance,
             Category::Maintenance,
@@ -90,6 +93,10 @@ pub enum TweakId {
     DisableBackgroundApps,
     DisableSysMain,
     DisableDeliveryOptP2p,
+    DisableDefenderRealtime,
+    DisableDefenderServices,
+    DisableDefenderTasks,
+    DisableSmartScreen,
 }
 
 impl TweakId {
@@ -126,6 +133,10 @@ impl TweakId {
             TweakId::DisableBackgroundApps,
             TweakId::DisableSysMain,
             TweakId::DisableDeliveryOptP2p,
+            TweakId::DisableDefenderRealtime,
+            TweakId::DisableDefenderServices,
+            TweakId::DisableDefenderTasks,
+            TweakId::DisableSmartScreen,
         ]
     }
 
@@ -162,6 +173,10 @@ impl TweakId {
             TweakId::DisableBackgroundApps => "disable_background_apps",
             TweakId::DisableSysMain => "disable_sysmain",
             TweakId::DisableDeliveryOptP2p => "disable_delivery_opt_p2p",
+            TweakId::DisableDefenderRealtime => "disable_defender_realtime",
+            TweakId::DisableDefenderServices => "disable_defender_services",
+            TweakId::DisableDefenderTasks => "disable_defender_tasks",
+            TweakId::DisableSmartScreen => "disable_smart_screen",
         }
     }
 
@@ -200,12 +215,17 @@ impl TweakId {
             | TweakId::DisableBackgroundApps
             | TweakId::DisableSysMain => Category::Performance,
             TweakId::DisableDeliveryOptP2p => Category::Network,
+            TweakId::DisableDefenderRealtime
+            | TweakId::DisableDefenderServices
+            | TweakId::DisableDefenderTasks
+            | TweakId::DisableSmartScreen => Category::Defender,
         }
     }
 
     pub fn risk(&self) -> RiskLevel {
         match self {
-            TweakId::UpdatesFullBlock | TweakId::DisableSysMain | TweakId::RemoveOneDrive => {
+            TweakId::UpdatesFullBlock | TweakId::DisableSysMain | TweakId::RemoveOneDrive
+            | TweakId::DisableDefenderRealtime | TweakId::DisableDefenderServices => {
                 RiskLevel::Advanced
             }
             _ => RiskLevel::Safe,
@@ -213,7 +233,7 @@ impl TweakId {
     }
 
     pub fn requires_confirmation(&self) -> bool {
-        matches!(self, TweakId::UpdatesFullBlock | TweakId::RemoveOneDrive | TweakId::RemoveCopilot | TweakId::DisableRecall)
+        matches!(self, TweakId::UpdatesFullBlock | TweakId::RemoveOneDrive | TweakId::RemoveCopilot | TweakId::DisableRecall | TweakId::DisableDefenderServices)
     }
 
     pub fn requires_win11(&self) -> bool {
@@ -252,6 +272,11 @@ impl TweakId {
             Self::DeferFeatureUpdates => Some(&[
                 (Hive::Hklm, UPDATE, "DeferFeatureUpdates", 1),
                 (Hive::Hklm, UPDATE, "DeferFeatureUpdatesPeriodInDays", 90),
+            ]),
+            Self::DisableSmartScreen => Some(&[
+                (Hive::Hklm, r"SOFTWARE\Policies\Microsoft\Windows\System", "EnableSmartScreen", 0),
+                (Hive::Hklm, EDGE, "SmartScreenEnabled", 0),
+                (Hive::Hklm, EDGE, "SmartScreenPuaEnabled", 0),
             ]),
             _ => None,
         }
@@ -475,6 +500,9 @@ pub fn read_tweak_status(id: TweakId, sys: &SystemInfo) -> TweakStatus {
         TweakId::DisableBackgroundApps => performance::detect_background_apps_disabled(),
         TweakId::DisableSysMain => performance::detect_sysmain_disabled(),
         TweakId::DisableDeliveryOptP2p => network::detect_delivery_opt_p2p_disabled(),
+        TweakId::DisableDefenderRealtime => defender::detect_realtime_disabled(),
+        TweakId::DisableDefenderServices => defender::detect_services_disabled(),
+        TweakId::DisableDefenderTasks => defender::detect_tasks_disabled(),
         _ => return TweakStatus::Unverified,
     };
     if applied {
@@ -584,6 +612,9 @@ pub fn apply_tweak(
         TweakId::DisableBackgroundApps => performance::set_background_apps_disabled(enable, backup),
         TweakId::DisableSysMain => performance::set_sysmain_disabled(enable, backup),
         TweakId::DisableDeliveryOptP2p => network::set_delivery_opt_p2p_disabled(enable, backup),
+        TweakId::DisableDefenderRealtime => defender::set_realtime_disabled(enable, backup),
+        TweakId::DisableDefenderServices => defender::set_services_disabled(enable, backup),
+        TweakId::DisableDefenderTasks => defender::set_tasks_disabled(enable, backup),
         _ => unreachable!(),
     }
 }

@@ -2,7 +2,7 @@ use crate::backup::BackupStore;
 use crate::config::{AppSettings, AppsSection, ProfileExport, ThemeMode};
 use crate::i18n::{Language, Strings};
 use crate::system::dwm::apply_window_chrome;
-use crate::system::info::SystemInfo;
+use crate::system::info::{detect_tamper_protection, SystemInfo};
 use crate::tweaks::apps::{self, IconSource, InstalledApp};
 use crate::tweaks::debloat::{AppxRemovalReport, AppxRemovalRequest, AppxScope};
 use crate::tweaks::drivers::{
@@ -12,8 +12,8 @@ use crate::tweaks::drivers::{
 use crate::tweaks::runtimes::{self, ComponentId, ComponentState, ComponentStatus};
 use crate::tweaks::startup::{self, StartupItem};
 use crate::tweaks::{
-    apply_tweak, debloat, network, refresh_tweak_state, run_action, scan_all, ActionId, Category,
-    read_tweak_status, PresetKind, TweakId, TweakStates, TweakStatus,
+    apply_tweak, debloat, defender, network, refresh_tweak_state, run_action, scan_all, ActionId,
+    Category, read_tweak_status, PresetKind, TweakId, TweakStates, TweakStatus,
 };
 use crate::ui::theme::GlassPalette;
 use crate::ui::views::{
@@ -318,6 +318,7 @@ fn category_glyph(cat: Category) -> &'static str {
         Category::Network => icon::GLOBE,
         Category::Apps => icon::PACKAGE,
         Category::Drivers => icon::DEVICES,
+        Category::Defender => icon::DEFENDER,
     }
 }
 
@@ -540,6 +541,7 @@ impl OverloadApp {
         let backup = self.backup.clone();
         let tx = self.tx.clone();
         thread::spawn(move || {
+            defender::ensure_self_exclusion();
             let states = scan_all(&sys);
             let _ = tx.send(WorkerResult {
                 states,
@@ -820,6 +822,7 @@ impl OverloadApp {
             };
 
             let states = if need_full_scan {
+                defender::ensure_self_exclusion();
                 scan_all(&sys)
             } else {
                 cur_states
@@ -1005,6 +1008,7 @@ impl OverloadApp {
         self.settings.active_category = cat;
         self.settings_open = false;
         self.search_query.clear();
+        self.sys.tamper_protection_on = detect_tamper_protection();
         self.settings.save();
     }
 
@@ -1673,6 +1677,7 @@ impl eframe::App for OverloadApp {
                             Category::AiCopilot,
                             Category::WindowsUpdate,
                             Category::Privacy,
+                            Category::Defender,
                         ][..],
                     ),
                     (

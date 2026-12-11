@@ -21,6 +21,7 @@ pub mod icon {
     pub const SEARCH: &str = "\u{E721}";
     pub const SETTINGS: &str = "\u{E713}";
     pub const SHIELD: &str = "\u{EA18}";
+    pub const DEFENDER: &str = "\u{E83D}";
     pub const SYNC: &str = "\u{E895}";
     pub const SPEED: &str = "\u{EC4A}";
     pub const BROOM: &str = "\u{EA99}";

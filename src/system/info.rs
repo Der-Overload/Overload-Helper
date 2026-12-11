@@ -11,6 +11,7 @@ pub struct SystemInfo {
     pub used_ram_percent: u32,
     pub is_admin: bool,
     pub system_dark_mode: bool,
+    pub tamper_protection_on: bool,
 }
 
 impl Default for SystemInfo {
@@ -42,6 +43,7 @@ impl SystemInfo {
         let (total_ram_gb, used_ram_percent) = detect_memory();
         let is_admin = detect_is_admin();
         let system_dark_mode = detect_personalization();
+        let tamper_protection_on = detect_tamper_protection();
 
         Self {
             is_windows_11,
@@ -51,6 +53,7 @@ impl SystemInfo {
             used_ram_percent,
             is_admin,
             system_dark_mode,
+            tamper_protection_on,
         }
     }
 
@@ -59,6 +62,7 @@ impl SystemInfo {
         self.total_ram_gb = total_ram_gb;
         self.used_ram_percent = used_ram_percent;
         self.system_dark_mode = detect_personalization();
+        self.tamper_protection_on = detect_tamper_protection();
     }
 
     pub fn enterprise_policy_edition(&self) -> bool {
@@ -77,6 +81,15 @@ fn detect_personalization() -> bool {
         .and_then(|k| k.get_value::<u32, _>("AppsUseLightTheme").ok())
         .map(|v| v == 0)
         .unwrap_or(true)
+}
+
+pub fn detect_tamper_protection() -> bool {
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    hklm.open_subkey("SOFTWARE\\Microsoft\\Windows Defender\\Features")
+        .ok()
+        .and_then(|k| k.get_value::<u32, _>("TamperProtection").ok())
+        .map(|v| v == 1 || v == 5)
+        .unwrap_or(false)
 }
 
 #[cfg(target_os = "windows")]

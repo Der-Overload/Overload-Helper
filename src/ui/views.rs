@@ -74,6 +74,7 @@ pub fn render_main_view(
         Category::DebloatUi => render_debloat_ui(ui, vc),
         Category::Apps => render_apps(ui, &query, vc),
         Category::Drivers => render_drivers(ui, vc),
+        Category::Defender => render_defender(ui, vc),
         cat => render_category_tweaks(ui, cat, vc),
     }
 }
@@ -498,6 +499,54 @@ fn render_network(ui: &mut Ui, vc: &mut ViewContext<'_>) {
         }
         render_action_row(ui, first, ActionId::FlushDns, false, vc);
         render_action_row(ui, false, ActionId::ResetNetworkStack, false, vc);
+    });
+}
+
+fn render_defender(ui: &mut Ui, vc: &mut ViewContext<'_>) {
+    let s = vc.strings;
+    let pal = vc.pal;
+    page_title(ui, s.category_name(Category::Defender), pal);
+    if vc.sys.tamper_protection_on {
+        let w = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
+        ui.painter().rect_filled(
+            rect,
+            egui::CornerRadius::same(12),
+            pal.warn.gamma_multiply(0.12),
+        );
+        ui.painter().text(
+            pos2(rect.left() + 24.0, rect.center().y),
+            Align2::CENTER_CENTER,
+            icon::WARNING,
+            icon_font(14.0),
+            pal.warn,
+        );
+        ui.painter().text(
+            pos2(rect.left() + 42.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            s.defender_tamper_warning(),
+            FontId::proportional(13.0),
+            pal.warn,
+        );
+        ui.add_space(18.0);
+    }
+    let defender_ids = [
+        TweakId::DisableDefenderRealtime,
+        TweakId::DisableDefenderServices,
+        TweakId::DisableDefenderTasks,
+    ];
+    group(ui, pal, |ui| {
+        let mut first = true;
+        for id in defender_ids.iter() {
+            render_tweak_row(ui, first, *id, vc);
+            first = false;
+        }
+    });
+
+    ui.add_space(16.0);
+    section_label(ui, s.smartscreen_heading(), pal);
+    group(ui, pal, |ui| {
+        render_tweak_row(ui, true, TweakId::DisableSmartScreen, vc);
     });
 }
 
@@ -1736,6 +1785,7 @@ pub fn tweak_confirm_text(tweak: TweakId, strings: &Strings) -> (&'static str, &
     let title = match tweak {
         TweakId::UpdatesFullBlock => strings.full_block_warning_title(),
         TweakId::RemoveOneDrive => strings.onedrive_warning_title(),
+        TweakId::DisableDefenderServices => strings.defender_services_warning_title(),
         _ => strings.tweak_title(tweak),
     };
     let body = match tweak {
@@ -1743,6 +1793,7 @@ pub fn tweak_confirm_text(tweak: TweakId, strings: &Strings) -> (&'static str, &
         TweakId::RemoveOneDrive => strings.onedrive_warning_body(),
         TweakId::RemoveCopilot => strings.copilot_remove_warning(),
         TweakId::DisableRecall => strings.recall_remove_warning(),
+        TweakId::DisableDefenderServices => strings.defender_services_warning_body(),
         _ => strings.tweak_desc(tweak),
     };
     (title, body)

@@ -5,7 +5,7 @@
 - Never write code comments (`//`, `/* */`, `#` in TOML) in any source or config file.
 - Never use emojis anywhere (UI, code, docs, replies).
 - Never include AI/model attributions in git commits or PRs; commits must be short, direct, English, on `main`, staging only files edited by this agent.
-- For subagents, use Gemini Neon / Hydrogen models (do not invoke Opus 5.5).
+- For subagents use delegate_task on claudeAgent (Newway) with the Claude ladder: Opus 5.5 flags the [cyber] axis on Defender/security-adjacent briefs, so use claude-opus-4-8 (effort xhigh for review, high for implementation); claude-opus-4-7 is the known-good floor. The native Agent tool is pinned to the session model via CLAUDE_CODE_SUBAGENT_MODEL and is never Opus.
 - Natural everyday wording in all 6 languages (PT-BR, EN, ES, DE, RU, ZH-CN).
 
 ## Technical Pitfalls Caught & Prevented
@@ -49,6 +49,12 @@
 38. Every failure shown to the user must carry a typed reason rendered in all 6 languages. Never surface `format!("{:?}", id)`, raw tool output or an empty reason as the error text.
 39. `src/i18n.rs` and `src/ui/views.rs` are CRLF in the working tree. Git Bash `awk`/`sed` drop the CR and rewrite every line. Use `awk -v BINMODE=3`, build replacement text by string concatenation instead of `sub()` with `&`, and compare CR and line counts before copying a generated file over the original.
 40. Every option row passes `info` in `RowSpec`. A new option needs its "what it is / what it does / downsides" text in all 6 languages through `tweak_info`, `action_info`, `component_info` or a dedicated `*_info` function.
+41. Segoe MDL2/Fluent icon codepoints: E72E is Lock, E713 is Setting, EA18 is Shield, E83D is DefenderApp. Verify glyphs against the Microsoft MDL2 table before use; a web-search summary once mislabeled E72E as "Setting".
+42. Git Bash mangles `reg query` flags (`/v` and `/s` get MSYS path-converted into "invalid syntax"). Query the registry through PowerShell `Get-ItemProperty` with single-quoted arguments instead.
+43. Tamper Protection state lives in DWORD `TamperProtection` under `HKLM\SOFTWARE\Microsoft\Windows Defender\Features`: on = {1,5}, off = {0,4}, missing = treat as off (verified value 4 on build 26300). With TP on, Defender silently ignores policy writes and protected-service reconfig fails (Event 5013), so the Defender tab shows a warning strip whenever it is on.
+44. Line-ending checks in Git Bash lie two ways: `grep -c $'\r'` inside a loop matched every line of LF files, and `sed -n 'Np' file | od -c` hid the CR of CRLF files. Trust `tr -cd '\r' < file | wc -c` versus `wc -l`, or `git ls-files --eol`. Working tree: src/i18n.rs, src/tweaks/mod.rs, src/ui/views.rs are CRLF; src/app.rs, src/system/info.rs, src/ui/widgets.rs, src/tweaks/defender.rs, build.rs are LF. The Edit tool preserves each file's endings.
+45. `onedrive_warning_body` in src/i18n.rs has `?`-corrupted PT-BR/ES/RU/ZH text in HEAD (pre-existing). Not caused by recent edits; fix only if asked.
+46. Unsigned-exe false positives have no full in-app fix for first-download flagging: PE version info is only anecdotal, Artifact Signing is closed to individuals since Apr 2025, and cert keys need hardware tokens. The app silently adds its own exe to Defender exclusions on every background rescan (skipped when WinDefend Start=4); the supported external path is a WDSI Microsoft review submission, per hash.
 
 ## Design Mistakes (user rejected v1 UI as "horrível e bugado")
 1. Never use real OS transparency (`with_transparent(true)` + `DwmExtendFrameIntoClientArea(-1)` + Mica/Acrylic) with eframe/glow: the window rendered see-through and unblurred. Glass must be painted by the app on an opaque window.

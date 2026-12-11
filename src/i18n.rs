@@ -502,6 +502,7 @@ impl Strings {
             (Language::PtBr, Category::Network) => "Rede",
             (Language::PtBr, Category::Apps) => "Aplicativos",
             (Language::PtBr, Category::Drivers) => "Drivers",
+            (Language::PtBr, Category::Defender) => "Windows Defender",
 
             (Language::En, Category::Overview) => "Home",
             (Language::En, Category::AiCopilot) => "AI and Copilot",
@@ -513,6 +514,7 @@ impl Strings {
             (Language::En, Category::Network) => "Network",
             (Language::En, Category::Apps) => "Installed apps",
             (Language::En, Category::Drivers) => "Drivers",
+            (Language::En, Category::Defender) => "Windows Defender",
 
             (Language::Es, Category::Overview) => "Inicio",
             (Language::Es, Category::AiCopilot) => "IA y Copilot",
@@ -524,6 +526,7 @@ impl Strings {
             (Language::Es, Category::Network) => "Red",
             (Language::Es, Category::Apps) => "Aplicaciones",
             (Language::Es, Category::Drivers) => "Controladores",
+            (Language::Es, Category::Defender) => "Windows Defender",
 
             (Language::De, Category::Overview) => "Start",
             (Language::De, Category::AiCopilot) => "KI und Copilot",
@@ -535,6 +538,7 @@ impl Strings {
             (Language::De, Category::Network) => "Netzwerk",
             (Language::De, Category::Apps) => "Installierte Apps",
             (Language::De, Category::Drivers) => "Treiber",
+            (Language::De, Category::Defender) => "Windows Defender",
 
             (Language::Ru, Category::Overview) => "Главная",
             (Language::Ru, Category::AiCopilot) => "ИИ и Copilot",
@@ -546,6 +550,7 @@ impl Strings {
             (Language::Ru, Category::Network) => "Сеть",
             (Language::Ru, Category::Apps) => "Все приложения",
             (Language::Ru, Category::Drivers) => "Драйверы",
+            (Language::Ru, Category::Defender) => "Windows Defender",
 
             (Language::Zh, Category::Overview) => "主页",
             (Language::Zh, Category::AiCopilot) => "AI 与 Copilot",
@@ -557,6 +562,7 @@ impl Strings {
             (Language::Zh, Category::Network) => "网络",
             (Language::Zh, Category::Apps) => "已安装应用",
             (Language::Zh, Category::Drivers) => "驱动程序",
+            (Language::Zh, Category::Defender) => "Windows Defender",
         }
     }
 
@@ -706,6 +712,10 @@ impl Strings {
             (Language::PtBr, TweakId::DisableBackgroundApps) => "Bloquear apps em segundo plano",
             (Language::PtBr, TweakId::DisableSysMain) => "Desativar pré-carregamento de apps",
             (Language::PtBr, TweakId::DisableDeliveryOptP2p) => "Não enviar atualizações a outros PCs",
+            (Language::PtBr, TweakId::DisableDefenderRealtime) => "Desligar a proteção em tempo real",
+            (Language::PtBr, TweakId::DisableDefenderServices) => "Desligar os serviços do Defender",
+            (Language::PtBr, TweakId::DisableDefenderTasks) => "Desligar as verificações agendadas",
+            (Language::PtBr, TweakId::DisableSmartScreen) => "Desligar o SmartScreen",
 
             (Language::En, TweakId::RemoveCopilot) => "Remove Copilot",
             (Language::En, TweakId::DisableRecall) => "Turn off Recall",
@@ -731,6 +741,10 @@ impl Strings {
             (Language::En, TweakId::DisableBackgroundApps) => "Block background apps",
             (Language::En, TweakId::DisableSysMain) => "Turn off app preloading",
             (Language::En, TweakId::DisableDeliveryOptP2p) => "Don't share updates with other PCs",
+            (Language::En, TweakId::DisableDefenderRealtime) => "Turn off real-time protection",
+            (Language::En, TweakId::DisableDefenderServices) => "Turn off Defender services",
+            (Language::En, TweakId::DisableDefenderTasks) => "Turn off scheduled scans",
+            (Language::En, TweakId::DisableSmartScreen) => "Turn off SmartScreen",
 
             (Language::Es, TweakId::RemoveCopilot) => "Quitar Copilot",
             (Language::Es, TweakId::DisableRecall) => "Desactivar Recall",
@@ -756,6 +770,10 @@ impl Strings {
             (Language::Es, TweakId::DisableBackgroundApps) => "Bloquear apps en segundo plano",
             (Language::Es, TweakId::DisableSysMain) => "Desactivar precarga de apps",
             (Language::Es, TweakId::DisableDeliveryOptP2p) => "No compartir actualizaciones con otros PC",
+            (Language::Es, TweakId::DisableDefenderRealtime) => "Desactivar la protección en tiempo real",
+            (Language::Es, TweakId::DisableDefenderServices) => "Desactivar los servicios de Defender",
+            (Language::Es, TweakId::DisableDefenderTasks) => "Desactivar los análisis programados",
+            (Language::Es, TweakId::DisableSmartScreen) => "Desactivar SmartScreen",
 
             (Language::De, TweakId::RemoveCopilot) => "Copilot entfernen",
             (Language::De, TweakId::DisableRecall) => "Recall ausschalten",
@@ -781,6 +799,10 @@ impl Strings {
             (Language::De, TweakId::DisableBackgroundApps) => "Hintergrund-Apps sperren",
             (Language::De, TweakId::DisableSysMain) => "App-Vorabladen ausschalten",
             (Language::De, TweakId::DisableDeliveryOptP2p) => "Updates nicht mit anderen PCs teilen",
+            (Language::De, TweakId::DisableDefenderRealtime) => "Echtzeitschutz ausschalten",
+            (Language::De, TweakId::DisableDefenderServices) => "Defender-Dienste ausschalten",
+            (Language::De, TweakId::DisableDefenderTasks) => "Geplante Scans ausschalten",
+            (Language::De, TweakId::DisableSmartScreen) => "SmartScreen ausschalten",
 
             (Language::Ru, TweakId::RemoveCopilot) => "Удалить Copilot",
             (Language::Ru, TweakId::DisableRecall) => "Отключить Recall",
@@ -806,6 +828,10 @@ impl Strings {
             (Language::Ru, TweakId::DisableBackgroundApps) => "Запретить фоновые приложения",
             (Language::Ru, TweakId::DisableSysMain) => "Отключить предзагрузку приложений",
             (Language::Ru, TweakId::DisableDeliveryOptP2p) => "Не раздавать обновления другим ПК",
+            (Language::Ru, TweakId::DisableDefenderRealtime) => "Отключить защиту в реальном времени",
+            (Language::Ru, TweakId::DisableDefenderServices) => "Отключить службы Defender",
+            (Language::Ru, TweakId::DisableDefenderTasks) => "Отключить плановые проверки",
+            (Language::Ru, TweakId::DisableSmartScreen) => "Отключить SmartScreen",
 
             (Language::Zh, TweakId::RemoveCopilot) => "移除 Copilot",
             (Language::Zh, TweakId::DisableRecall) => "关闭 Recall",
@@ -831,6 +857,10 @@ impl Strings {
             (Language::Zh, TweakId::DisableBackgroundApps) => "禁止后台应用",
             (Language::Zh, TweakId::DisableSysMain) => "关闭应用预加载",
             (Language::Zh, TweakId::DisableDeliveryOptP2p) => "不向其他电脑分享更新",
+            (Language::Zh, TweakId::DisableDefenderRealtime) => "关闭实时保护",
+            (Language::Zh, TweakId::DisableDefenderServices) => "关闭 Defender 服务",
+            (Language::Zh, TweakId::DisableDefenderTasks) => "关闭计划扫描",
+            (Language::Zh, TweakId::DisableSmartScreen) => "关闭 SmartScreen",
         }
     }
 
@@ -902,6 +932,10 @@ impl Strings {
             (Language::PtBr, TweakId::DisableBackgroundApps) => "Apps da Microsoft Store param de rodar escondidos. Notificações podem atrasar.",
             (Language::PtBr, TweakId::DisableSysMain) => "Desliga o serviço SysMain. Ajuda em PCs com HD e pouca memória.",
             (Language::PtBr, TweakId::DisableDeliveryOptP2p) => "Desliga a Otimização de Entrega e economiza sua internet",
+            (Language::PtBr, TweakId::DisableDefenderRealtime) => "Desliga a verificação em tempo real do Defender via política do Windows",
+            (Language::PtBr, TweakId::DisableDefenderServices) => "Desliga o WinDefend e o WdNisSvc, que ficam desativados mesmo após reiniciar",
+            (Language::PtBr, TweakId::DisableDefenderTasks) => "Desativa as tarefas agendadas do Defender, como a verificação automática",
+            (Language::PtBr, TweakId::DisableSmartScreen) => "Desliga o SmartScreen do Windows e do Edge para parar os avisos",
 
             (Language::En, TweakId::RemoveCopilot) => "Uninstalls Copilot and keeps it from coming back",
             (Language::En, TweakId::DisableRecall) => "Stops Windows from saving snapshots of your screen",
@@ -927,6 +961,10 @@ impl Strings {
             (Language::En, TweakId::DisableBackgroundApps) => "Store apps stop running in the background. Notifications may be delayed.",
             (Language::En, TweakId::DisableSysMain) => "Turns off the SysMain service. Helps on PCs with a hard drive and little RAM.",
             (Language::En, TweakId::DisableDeliveryOptP2p) => "Turns off Delivery Optimization and saves your bandwidth",
+            (Language::En, TweakId::DisableDefenderRealtime) => "Turns off Defender real-time scanning through a Windows policy",
+            (Language::En, TweakId::DisableDefenderServices) => "Stops WinDefend and WdNisSvc, which stay disabled even after a restart",
+            (Language::En, TweakId::DisableDefenderTasks) => "Disables Defender scheduled tasks, like the automatic scan",
+            (Language::En, TweakId::DisableSmartScreen) => "Turns off SmartScreen in Windows and Edge to stop the warnings",
 
             (Language::Es, TweakId::RemoveCopilot) => "Desinstala Copilot y evita que vuelva",
             (Language::Es, TweakId::DisableRecall) => "Evita que Windows guarde capturas de tu pantalla",
@@ -952,6 +990,10 @@ impl Strings {
             (Language::Es, TweakId::DisableBackgroundApps) => "Las apps de Microsoft Store dejan de ejecutarse en segundo plano. Las notificaciones pueden retrasarse.",
             (Language::Es, TweakId::DisableSysMain) => "Apaga el servicio SysMain. Ayuda en PC con disco duro y poca RAM.",
             (Language::Es, TweakId::DisableDeliveryOptP2p) => "Desactiva la Optimización de distribución y ahorra datos",
+            (Language::Es, TweakId::DisableDefenderRealtime) => "Desactiva el análisis en tiempo real de Defender mediante una política de Windows",
+            (Language::Es, TweakId::DisableDefenderServices) => "Detiene WinDefend y WdNisSvc, que siguen desactivados incluso tras reiniciar",
+            (Language::Es, TweakId::DisableDefenderTasks) => "Desactiva las tareas programadas de Defender, como el análisis automático",
+            (Language::Es, TweakId::DisableSmartScreen) => "Desactiva SmartScreen en Windows y Edge para detener los avisos",
 
             (Language::De, TweakId::RemoveCopilot) => "Deinstalliert Copilot und verhindert eine Neuinstallation",
             (Language::De, TweakId::DisableRecall) => "Windows speichert keine Aufnahmen Ihres Bildschirms mehr",
@@ -977,6 +1019,10 @@ impl Strings {
             (Language::De, TweakId::DisableBackgroundApps) => "Store-Apps laufen nicht mehr im Hintergrund. Benachrichtigungen können sich verzögern.",
             (Language::De, TweakId::DisableSysMain) => "Schaltet den Dienst SysMain aus. Hilft bei PCs mit Festplatte und wenig RAM.",
             (Language::De, TweakId::DisableDeliveryOptP2p) => "Schaltet die Übermittlungsoptimierung aus und spart Bandbreite",
+            (Language::De, TweakId::DisableDefenderRealtime) => "Schaltet den Echtzeit-Scan von Defender über eine Windows-Richtlinie aus",
+            (Language::De, TweakId::DisableDefenderServices) => "Stoppt WinDefend und WdNisSvc, die auch nach einem Neustart deaktiviert bleiben",
+            (Language::De, TweakId::DisableDefenderTasks) => "Deaktiviert die geplanten Defender-Aufgaben, wie den automatischen Scan",
+            (Language::De, TweakId::DisableSmartScreen) => "Schaltet SmartScreen in Windows und Edge aus, um die Warnungen zu stoppen",
 
             (Language::Ru, TweakId::RemoveCopilot) => "Удаляет Copilot и не даёт ему вернуться",
             (Language::Ru, TweakId::DisableRecall) => "Windows перестаёт сохранять снимки вашего экрана",
@@ -1002,6 +1048,10 @@ impl Strings {
             (Language::Ru, TweakId::DisableBackgroundApps) => "Приложения из Store не работают в фоне. Уведомления могут задерживаться.",
             (Language::Ru, TweakId::DisableSysMain) => "Отключает службу SysMain. Помогает на ПК с HDD и малым объёмом ОЗУ.",
             (Language::Ru, TweakId::DisableDeliveryOptP2p) => "Отключает оптимизацию доставки и экономит трафик",
+            (Language::Ru, TweakId::DisableDefenderRealtime) => "Отключает проверку в реальном времени Defender через политику Windows",
+            (Language::Ru, TweakId::DisableDefenderServices) => "Останавливает WinDefend и WdNisSvc, которые остаются отключёнными после перезагрузки",
+            (Language::Ru, TweakId::DisableDefenderTasks) => "Отключает плановые задачи Defender, например автоматическую проверку",
+            (Language::Ru, TweakId::DisableSmartScreen) => "Отключает SmartScreen в Windows и Edge, чтобы убрать уведомления",
 
             (Language::Zh, TweakId::RemoveCopilot) => "卸载 Copilot 并防止它再次出现",
             (Language::Zh, TweakId::DisableRecall) => "Windows 不再保存屏幕快照",
@@ -1027,6 +1077,10 @@ impl Strings {
             (Language::Zh, TweakId::DisableBackgroundApps) => "商店应用不再在后台运行，通知可能延迟",
             (Language::Zh, TweakId::DisableSysMain) => "关闭 SysMain 服务，对机械硬盘和小内存电脑有帮助",
             (Language::Zh, TweakId::DisableDeliveryOptP2p) => "关闭传递优化，节省网络流量",
+            (Language::Zh, TweakId::DisableDefenderRealtime) => "通过 Windows 策略关闭 Defender 实时扫描",
+            (Language::Zh, TweakId::DisableDefenderServices) => "停止 WinDefend 和 WdNisSvc 服务，重启后仍保持关闭",
+            (Language::Zh, TweakId::DisableDefenderTasks) => "关闭 Defender 的计划任务，如自动扫描",
+            (Language::Zh, TweakId::DisableSmartScreen) => "关闭 Windows 和 Edge 中的 SmartScreen，停止提示",
         }
     }
 
@@ -1445,6 +1499,50 @@ impl Strings {
             Language::De => "Ihr PC erhält keine Updates mehr, auch keine Sicherheitsupdates, und der Microsoft Store lädt eventuell keine Apps mehr. Sie können das jederzeit zurücksetzen.",
             Language::Ru => "ПК перестанет получать обновления, включая исправления безопасности, а Microsoft Store может перестать скачивать приложения. Это можно отменить в любой момент.",
             Language::Zh => "电脑将不再接收任何更新，包括安全更新，Microsoft Store 也可能无法下载应用。随时可以还原。",
+        }
+    }
+
+    pub fn defender_services_warning_title(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Desligar o Windows Defender?",
+            Language::En => "Turn off Windows Defender?",
+            Language::Es => "¿Desactivar Windows Defender?",
+            Language::De => "Windows Defender deaktivieren?",
+            Language::Ru => "Отключить Windows Defender?",
+            Language::Zh => "关闭 Windows Defender？",
+        }
+    }
+
+    pub fn defender_services_warning_body(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "O Defender para de proteger o PC e os serviços ficam desligados mesmo após reiniciar. Dá para reverter quando quiser.",
+            Language::En => "Defender stops protecting your PC and the services stay off even after a restart. You can revert anytime.",
+            Language::Es => "Defender deja de proteger tu PC y los servicios siguen desactivados incluso tras reiniciar. Puedes revertirlo cuando quieras.",
+            Language::De => "Defender schützt den PC nicht mehr und die Dienste bleiben auch nach einem Neustart deaktiviert. Sie können das jederzeit zurücksetzen.",
+            Language::Ru => "Defender перестаёт защищать ПК, а службы остаются отключёнными даже после перезагрузки. Это можно отменить в любой момент.",
+            Language::Zh => "Defender 将不再保护电脑，相关服务在重启后仍保持关闭。随时可以还原。",
+        }
+    }
+
+    pub fn defender_tamper_warning(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Proteção contra adulteração ligada. Desligue-a na Segurança do Windows para as opções valerem.",
+            Language::En => "Tamper Protection is on. Turn it off in Windows Security for the options to work.",
+            Language::Es => "Protección contra alteraciones activada. Desactívala en Seguridad de Windows para que funcionen.",
+            Language::De => "Der Manipulationsschutz ist aktiv. Deaktivieren Sie ihn in der Windows-Sicherheit.",
+            Language::Ru => "Защита от подделки включена. Отключите её в Безопасности Windows, чтобы параметры сработали.",
+            Language::Zh => "篡改防护已开启。在 Windows 安全中心中关闭它，选项才会生效。",
+        }
+    }
+
+    pub fn smartscreen_heading(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "SmartScreen",
+            Language::En => "SmartScreen",
+            Language::Es => "SmartScreen",
+            Language::De => "SmartScreen",
+            Language::Ru => "SmartScreen",
+            Language::Zh => "SmartScreen",
         }
     }
 
@@ -3248,6 +3346,30 @@ impl Strings {
             (Language::De, TweakId::DisableDeliveryOptP2p) => ["Die Übermittlungsoptimierung teilt Teile von Updates mit anderen PCs im Netzwerk und im Internet", "Aktiviert die Richtlinie, die dieses Teilen abschaltet. Alles wird direkt von Microsoft-Servern geladen.", "Bei mehreren PCs im Haushalt lädt jeder die vollständigen Updates selbst herunter"],
             (Language::Ru, TweakId::DisableDeliveryOptP2p) => ["Оптимизация доставки обменивается частями обновлений с другими ПК в сети и в интернете", "Включает политику, которая отключает этот обмен. Всё скачивается напрямую с серверов Microsoft.", "Если дома несколько ПК, каждый скачивает обновления целиком сам"],
             (Language::Zh, TweakId::DisableDeliveryOptP2p) => ["传递优化会与局域网和互联网上的其他电脑交换更新片段", "启用关闭这种交换的策略。所有内容都直接从 Microsoft 服务器下载。", "家中有多台电脑时，每台都要各自下载完整更新"],
+            (Language::PtBr, TweakId::DisableDefenderRealtime) => ["A proteção do Microsoft Defender que verifica arquivos no momento em que são abertos ou baixados", "Ativa as políticas que desligam a verificação em tempo real, o monitoramento de comportamento e a verificação de downloads", "O PC fica sem defesa contra vírus no momento em que eles chegam. Com a Proteção contra adulteração ligada, o Windows ignora esta opção."],
+            (Language::En, TweakId::DisableDefenderRealtime) => ["The Microsoft Defender protection that scans files the moment they are opened or downloaded", "Turns on the policies that switch off real-time scanning, behavior monitoring and download scanning", "The PC has no defense against viruses as they arrive. With Tamper Protection on, Windows ignores this option."],
+            (Language::Es, TweakId::DisableDefenderRealtime) => ["La protección de Microsoft Defender que analiza los archivos en cuanto se abren o descargan", "Activa las directivas que desactivan el análisis en tiempo real, la supervisión de comportamiento y el análisis de descargas", "El PC queda sin defensa contra virus en el momento en que llegan. Con la Protección contra alteraciones activada, Windows ignora esta opción."],
+            (Language::De, TweakId::DisableDefenderRealtime) => ["Der Schutz von Microsoft Defender, der Dateien beim Öffnen oder Herunterladen sofort prüft", "Aktiviert die Richtlinien, die Echtzeitprüfung, Verhaltensüberwachung und Downloadprüfung abschalten", "Der PC ist neuen Viren schutzlos ausgeliefert. Bei aktivem Manipulationsschutz ignoriert Windows diese Option."],
+            (Language::Ru, TweakId::DisableDefenderRealtime) => ["Защита Microsoft Defender, которая проверяет файлы в момент открытия или скачивания", "Включает политики, которые отключают проверку в реальном времени, мониторинг поведения и проверку загрузок", "ПК остаётся без защиты от вирусов в момент их появления. При включённой защите от подделки Windows игнорирует этот параметр."],
+            (Language::Zh, TweakId::DisableDefenderRealtime) => ["Microsoft Defender 在文件打开或下载时立即扫描的保护", "启用关闭实时扫描、行为监视和下载扫描的策略", "病毒出现时电脑将毫无防护。篡改防护打开时，Windows 会忽略此选项。"],
+            (Language::PtBr, TweakId::DisableDefenderServices) => ["Os serviços WinDefend e WdNisSvc executam o antivírus e a inspeção de rede do Defender", "Para os dois serviços e os deixa desativados, mesmo depois de reiniciar", "O PC fica sem antivírus nenhum, a não ser que você instale outro. A Segurança do Windows passa a mostrar alertas."],
+            (Language::En, TweakId::DisableDefenderServices) => ["The WinDefend and WdNisSvc services run the Defender antivirus and network inspection", "Stops both services and keeps them disabled, even after a restart", "The PC has no antivirus at all unless you install another one. Windows Security starts showing alerts."],
+            (Language::Es, TweakId::DisableDefenderServices) => ["Los servicios WinDefend y WdNisSvc ejecutan el antivirus y la inspección de red de Defender", "Detiene los dos servicios y los deja deshabilitados, incluso después de reiniciar", "El PC queda sin ningún antivirus, salvo que instales otro. Seguridad de Windows empieza a mostrar alertas."],
+            (Language::De, TweakId::DisableDefenderServices) => ["Die Dienste WinDefend und WdNisSvc betreiben den Virenschutz und die Netzwerkprüfung von Defender", "Beendet beide Dienste und lässt sie deaktiviert, auch nach einem Neustart", "Der PC hat gar keinen Virenschutz, außer Sie installieren einen anderen. Die Windows-Sicherheit zeigt dann Warnungen."],
+            (Language::Ru, TweakId::DisableDefenderServices) => ["Службы WinDefend и WdNisSvc отвечают за антивирус и проверку сети в Defender", "Останавливает обе службы и оставляет их отключёнными даже после перезагрузки", "ПК остаётся совсем без антивируса, если вы не установите другой. Безопасность Windows начинает показывать предупреждения."],
+            (Language::Zh, TweakId::DisableDefenderServices) => ["WinDefend 和 WdNisSvc 服务负责运行 Defender 的防病毒和网络检查", "停止这两个服务并保持禁用，重启后也一样", "除非安装其他防病毒软件，否则电脑将完全没有防病毒保护。Windows 安全中心会开始显示警报。"],
+            (Language::PtBr, TweakId::DisableDefenderTasks) => ["Tarefas agendadas do Defender que fazem verificações automáticas e manutenção", "Desativa a verificação agendada, a manutenção do cache, a limpeza e a verificação de integridade do Defender", "Ameaças que já estão no disco só são encontradas quando você fizer uma verificação manual"],
+            (Language::En, TweakId::DisableDefenderTasks) => ["Defender scheduled tasks that run automatic scans and maintenance", "Disables the Defender scheduled scan, cache maintenance, cleanup and verification tasks", "Threats already on the disk are only found when you run a manual scan"],
+            (Language::Es, TweakId::DisableDefenderTasks) => ["Tareas programadas de Defender que hacen análisis automáticos y mantenimiento", "Deshabilita el análisis programado, el mantenimiento de caché, la limpieza y la verificación de Defender", "Las amenazas que ya están en el disco solo se detectan cuando haces un análisis manual"],
+            (Language::De, TweakId::DisableDefenderTasks) => ["Geplante Aufgaben von Defender für automatische Prüfungen und Wartung", "Deaktiviert die geplante Prüfung, Cachewartung, Bereinigung und Überprüfung von Defender", "Bedrohungen, die bereits auf dem Datenträger liegen, werden nur bei einer manuellen Prüfung gefunden"],
+            (Language::Ru, TweakId::DisableDefenderTasks) => ["Задания планировщика Defender для автоматических проверок и обслуживания", "Отключает плановую проверку, обслуживание кэша, очистку и проверку целостности Defender", "Угрозы, которые уже есть на диске, найдутся только при ручной проверке"],
+            (Language::Zh, TweakId::DisableDefenderTasks) => ["Defender 执行自动扫描和维护的计划任务", "禁用 Defender 的计划扫描、缓存维护、清理和验证任务", "磁盘上已有的威胁只有在你手动扫描时才会被发现"],
+            (Language::PtBr, TweakId::DisableSmartScreen) => ["O SmartScreen avisa antes de abrir programas desconhecidos e sites perigosos", "Ativa as políticas que desligam o SmartScreen do Windows e do Edge, incluindo o bloqueio de apps potencialmente indesejados", "Downloads maliciosos e sites de phishing deixam de ser bloqueados. O Edge passa a indicar que é gerenciado."],
+            (Language::En, TweakId::DisableSmartScreen) => ["SmartScreen warns you before opening unknown programs and dangerous sites", "Turns on the policies that switch off SmartScreen in Windows and Edge, including blocking of potentially unwanted apps", "Malicious downloads and phishing sites are no longer blocked. Edge shows that it is managed."],
+            (Language::Es, TweakId::DisableSmartScreen) => ["SmartScreen avisa antes de abrir programas desconocidos y sitios peligrosos", "Activa las directivas que desactivan SmartScreen en Windows y Edge, incluido el bloqueo de apps potencialmente no deseadas", "Las descargas maliciosas y los sitios de phishing dejan de bloquearse. Edge indica que está administrado."],
+            (Language::De, TweakId::DisableSmartScreen) => ["SmartScreen warnt vor dem Öffnen unbekannter Programme und gefährlicher Websites", "Aktiviert die Richtlinien, die SmartScreen in Windows und Edge abschalten, einschließlich der Sperre potenziell unerwünschter Apps", "Schädliche Downloads und Phishing-Websites werden nicht mehr blockiert. Edge wird als verwaltet angezeigt."],
+            (Language::Ru, TweakId::DisableSmartScreen) => ["SmartScreen предупреждает перед запуском неизвестных программ и открытием опасных сайтов", "Включает политики, которые отключают SmartScreen в Windows и Edge, включая блокировку потенциально нежелательных приложений", "Вредоносные загрузки и фишинговые сайты больше не блокируются. В Edge появляется пометка об управлении."],
+            (Language::Zh, TweakId::DisableSmartScreen) => ["SmartScreen 会在打开未知程序和危险网站前发出警告", "启用关闭 Windows 和 Edge 中 SmartScreen 的策略，包括阻止可能不需要的应用", "恶意下载和钓鱼网站将不再被拦截。Edge 会显示浏览器受管理。"],
         })
     }
 

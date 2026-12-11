@@ -5,6 +5,11 @@ fn main() {
         res.set("ProductName", "Overload Optimizer");
         res.set("FileDescription", "Overload Optimizer");
         res.set("LegalCopyright", "Overload");
+        res.set("CompanyName", "Overload");
+        res.set("FileVersion", "1.0.0.0");
+        res.set("ProductVersion", "1.0.0.0");
+        res.set("InternalName", "overload-optimizer");
+        res.set("OriginalFilename", "overload-optimizer.exe");
         res.set_manifest(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
