@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
-use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE};
-use winreg::RegKey;
+use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_READ, KEY_WRITE, REG_DWORD};
+use winreg::{RegKey, RegValue};
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
@@ -223,7 +223,14 @@ fn run_command_split(
                 return Err(RunError::Wait(program, e.to_string()));
             }
         }
-        std::thread::sleep(std::time::Duration::from_millis(250));
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        let remaining = timeout.saturating_sub(started.elapsed());
+        let wait_ms = remaining.as_millis().min(if cancel.is_some() { 60 } else { 1000 }) as u32;
+        let signaled = unsafe { WaitForSingleObject(child.as_raw_handle(), wait_ms) };
+        if signaled != windows_sys::Win32::Foundation::WAIT_TIMEOUT {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     };
     let mut streams = readers.into_iter().map(|reader| {
         reader
@@ -298,6 +305,25 @@ pub fn read_dword(hive: Hive, path: &str, name: &str) -> Option<u32> {
     let root = root_key(hive);
     let key = root.open_subkey_with_flags(path, KEY_READ).ok()?;
     key.get_value::<u32, _>(name).ok()
+}
+
+fn decode_dword(result: std::io::Result<RegValue>) -> std::io::Result<RegValueSnapshot> {
+    use std::io::ErrorKind;
+    let value = match result {
+        Ok(value) => value,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(RegValueSnapshot::Missing),
+        Err(err) => return Err(err),
+    };
+    if value.vtype != REG_DWORD {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    let bytes = value.bytes.as_slice().try_into().map_err(|_| ErrorKind::InvalidData)?;
+    Ok(RegValueSnapshot::Dword(u32::from_le_bytes(bytes)))
+}
+
+pub(crate) fn checked_dword_snapshot(hive: Hive, path: &str, name: &str) -> std::io::Result<RegValueSnapshot> {
+    decode_dword(root_key(hive).open_subkey_with_flags(path, KEY_QUERY_VALUE)
+        .and_then(|key| key.get_raw_value(name)))
 }
 
 pub fn read_string(hive: Hive, path: &str, name: &str) -> Option<String> {
@@ -543,7 +569,7 @@ fn task_leaf(task_path: &str) -> String {
     }
 }
 
-pub fn restart_explorer() {
+pub fn restart_explorer() -> Result<(), String> {
     const NO_SHELL_EXIT: i32 = 3;
     let script = "$ProgressPreference='SilentlyContinue'; $session = (Get-Process -Id $PID).SessionId; $old = @(Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session }); $ids = @($old | ForEach-Object { $_.Id }); $old | Stop-Process -Force -ErrorAction SilentlyContinue; $old | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue; $deadline = (Get-Date).AddSeconds(10); do { Start-Sleep -Milliseconds 250; $new = @(Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session -and $ids -notcontains $_.Id }) } until ($new.Count -gt 0 -or (Get-Date) -gt $deadline); if ($new.Count -eq 0) { exit 3 }";
     let outcome = run_process(
@@ -560,8 +586,37 @@ pub fn restart_explorer() {
         std::time::Duration::from_secs(30),
         None,
     );
-    if matches!(outcome, Ok((NO_SHELL_EXIT, _))) {
-        let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
-        let _ = spawn_detached(&format!("{}\\explorer.exe", root), &[]);
+    match outcome {
+        Ok((0, _)) => Ok(()),
+        Ok((NO_SHELL_EXIT, _)) => {
+            let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+            spawn_detached(&format!("{}\\explorer.exe", root), &[])
+        }
+        _ => Err("Explorer restart was not confirmed".to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::ErrorKind;
+    use winreg::enums::{REG_DWORD_BIG_ENDIAN, REG_SZ};
+
+    #[test]
+    fn only_not_found_counts_as_a_missing_dword() {
+        let missing = decode_dword(Err(ErrorKind::NotFound.into()));
+        assert_eq!(missing.unwrap(), RegValueSnapshot::Missing);
+        let denied = decode_dword(Err(ErrorKind::PermissionDenied.into()));
+        assert_eq!(denied.unwrap_err().kind(), ErrorKind::PermissionDenied);
+        let data = RegValue { vtype: REG_DWORD, bytes: vec![0x78, 0x56, 0x34, 0x12] };
+        assert_eq!(decode_dword(Ok(data)).unwrap(), RegValueSnapshot::Dword(0x12345678));
+    }
+
+    #[test]
+    fn dword_snapshot_rejects_other_types_and_malformed_sizes() {
+        for (vtype, len) in [(REG_SZ, 4), (REG_DWORD_BIG_ENDIAN, 4), (REG_DWORD, 3), (REG_DWORD, 5)] {
+            let value = RegValue { vtype, bytes: vec![0; len] };
+            assert_eq!(decode_dword(Ok(value)).unwrap_err().kind(), ErrorKind::InvalidData);
+        }
     }
 }

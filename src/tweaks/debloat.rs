@@ -819,7 +819,11 @@ Write-Output ('{}' + (ConvertTo-Json -InputObject $result -Depth 5 -Compress))"#
         targets_ps, get_pkg_cmd, current_pkg_cmd, APPX_JSON_MARKER, include_prov_ps, APPX_JSON_MARKER
     );
 
-    let out = run_powershell(&script)?;
+    let out = crate::system::exec::run_hidden_timeout(
+        "powershell.exe",
+        &["-NoProfile", "-NonInteractive", "-Command", &script],
+        std::time::Duration::from_secs(45),
+    ).map_err(|err| err.to_string())?;
     let Some(json) = extract_marked_json(&out.stdout) else {
         return Err(if out.stderr.is_empty() {
             "Appx inventory query failed".to_string()

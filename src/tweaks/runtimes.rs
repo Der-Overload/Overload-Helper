@@ -347,7 +347,12 @@ fn dotnet_installed(x64: bool) -> Vec<[u32; 4]> {
     };
     entries
         .flatten()
-        .filter(|entry| entry.path().is_dir())
+        .filter(|entry| {
+            entry
+                .path()
+                .join("Microsoft.WindowsDesktop.App.deps.json")
+                .is_file()
+        })
         .filter_map(|entry| entry.file_name().to_str().and_then(parse_version))
         .collect()
 }
@@ -396,11 +401,18 @@ fn dotnet_channels() -> Result<Vec<DotnetChannel>, Failure> {
             releases_url: field("releases.json"),
         });
     }
+    if out.is_empty() {
+        return Err(Failure::UnexpectedPage);
+    }
     Ok(out)
 }
 
-fn in_channel(version: &[u32; 4], channel: &[u32; 2]) -> bool {
-    version[0] == channel[0] && version[1] == channel[1]
+fn dotnet_version(installed: &[[u32; 4]], channel: &DotnetChannel) -> Option<[u32; 4]> {
+    installed
+        .iter()
+        .copied()
+        .filter(|v| [v[0], v[1]] == channel.channel)
+        .max()
 }
 
 fn detect_vc_modern() -> ComponentStatus {
@@ -477,12 +489,7 @@ fn detect_dotnet() -> ComponentStatus {
     let mut newest_supported = None;
     for channel in &channels {
         for architecture in &installed {
-            let Some(version) = architecture
-                .iter()
-                .copied()
-                .filter(|v| in_channel(v, &channel.channel))
-                .max()
-            else {
+            let Some(version) = dotnet_version(architecture, channel) else {
                 continue;
             };
             if version < channel.latest {
@@ -608,8 +615,12 @@ fn run_installer(program: &Path, args: &[&str]) -> Result<bool, Failure> {
         INSTALL_TIMEOUT,
         None,
     )?;
+    installer_result(code)
+}
+
+fn installer_result(code: i32) -> Result<bool, Failure> {
     match code {
-        0 | 1638 => Ok(false),
+        0 => Ok(false),
         3010 | 1641 => Ok(true),
         _ => Err(Failure::Installer(code)),
     }
@@ -690,6 +701,14 @@ fn dotnet_installer_url(channel: &DotnetChannel, x64: bool) -> Result<String, Fa
     let text = http::get_text(&channel.releases_url)?;
     let json: serde_json::Value =
         serde_json::from_str(&text).map_err(|_| Failure::UnexpectedPage)?;
+    dotnet_release_url(&json, &channel.latest_text, x64)
+}
+
+fn dotnet_release_url(
+    json: &serde_json::Value,
+    version: &str,
+    x64: bool,
+) -> Result<String, Failure> {
     let releases = json
         .get("releases")
         .and_then(|r| r.as_array())
@@ -700,10 +719,9 @@ fn dotnet_installer_url(channel: &DotnetChannel, x64: bool) -> Result<String, Fa
             r.get("windowsdesktop")
                 .and_then(|w| w.get("version"))
                 .and_then(|v| v.as_str())
-                == Some(channel.latest_text.as_str())
+                == Some(version)
         })
-        .or_else(|| releases.first())
-        .ok_or(Failure::UnexpectedPage)?;
+        .ok_or(Failure::PackageUnavailable)?;
     let rid = if x64 { "win-x64" } else { "win-x86" };
     release
         .get("windowsdesktop")
@@ -727,28 +745,26 @@ fn dotnet_installer_url(channel: &DotnetChannel, x64: bool) -> Result<String, Fa
 
 fn install_dotnet(report: &mut dyn FnMut(TaskState)) -> Result<bool, Failure> {
     let channels = dotnet_channels()?;
-    let mut plan: Vec<(DotnetChannel, bool)> = Vec::new();
+    let mut plan = Vec::new();
+    let mut any_supported = false;
     for x64 in [true, false] {
         let installed = dotnet_installed(x64);
         for channel in &channels {
-            let best = installed
-                .iter()
-                .filter(|v| in_channel(v, &channel.channel))
-                .max();
-            if matches!(best, Some(v) if *v < channel.latest) {
-                plan.push((channel.clone(), x64));
+            if let Some(version) = dotnet_version(&installed, channel) {
+                any_supported = true;
+                if version < channel.latest {
+                    plan.push((channel, x64));
+                }
             }
         }
     }
-    let any_supported = [true, false].iter().any(|x64| {
-        dotnet_installed(*x64)
-            .iter()
-            .any(|v| channels.iter().any(|c| in_channel(v, &c.channel)))
-    });
     if !any_supported {
-        if let Some(lts) = channels.iter().filter(|c| c.lts).max_by_key(|c| c.channel) {
-            plan.push((lts.clone(), true));
-        }
+        let lts = channels
+            .iter()
+            .filter(|c| c.lts)
+            .max_by_key(|c| c.channel)
+            .ok_or(Failure::PackageUnavailable)?;
+        plan.push((lts, true));
     }
     if plan.is_empty() {
         return Ok(false);
@@ -756,13 +772,40 @@ fn install_dotnet(report: &mut dyn FnMut(TaskState)) -> Result<bool, Failure> {
     let work = work_directory()?;
     let dir = work.path();
     let mut reboot = false;
-    for (index, (channel, x64)) in plan.iter().enumerate() {
-        let url = dotnet_installer_url(channel, *x64)?;
+    for (index, &(channel, x64)) in plan.iter().enumerate() {
+        let url = dotnet_installer_url(channel, x64)?;
         let file = dir.join(format!("windowsdesktop-runtime-{}.exe", index));
         fetch(&url, &file, report)?;
         report(TaskState::Installing);
         verify(&file)?;
         reboot |= run_installer(&file, &["/install", "/quiet", "/norestart"])?;
+    }
+    verify_dotnet_targets(
+        &plan,
+        &dotnet_installed(true),
+        &dotnet_installed(false),
+        reboot,
+    )
+}
+
+fn verify_dotnet_targets(
+    plan: &[(&DotnetChannel, bool)],
+    x64: &[[u32; 4]],
+    x86: &[[u32; 4]],
+    reboot: bool,
+) -> Result<bool, Failure> {
+    for &(channel, native) in plan {
+        match dotnet_version(if native { x64 } else { x86 }, channel) {
+            Some(version) if version >= channel.latest => {}
+            _ if reboot => return Err(Failure::RebootPending),
+            Some(version) => {
+                return Err(Failure::StillOutdated {
+                    installed: version_text(version),
+                    latest: channel.latest_text.clone(),
+                });
+            }
+            None => return Err(Failure::StillMissing),
+        }
     }
     Ok(reboot)
 }
@@ -852,17 +895,20 @@ pub fn install(id: ComponentId, report: &mut dyn FnMut(TaskState)) -> Result<boo
         ComponentId::OpenAl => install_openal(report)?,
         ComponentId::PhysX => install_physx(report)?,
     };
-    let after = detect_one(id);
-    if !reboot && after.needs_action() {
-        return Err(match after.state {
-            ComponentState::Outdated => Failure::StillOutdated {
-                installed: after.installed,
-                latest: after.latest,
-            },
-            _ => Failure::StillMissing,
-        });
+    confirm_install(detect_one(id), reboot)
+}
+
+fn confirm_install(after: ComponentStatus, reboot: bool) -> Result<bool, Failure> {
+    match after.state {
+        ComponentState::Ready => Ok(reboot),
+        _ if reboot => Err(Failure::RebootPending),
+        ComponentState::Unverified => Err(Failure::Unchecked(1)),
+        ComponentState::Outdated => Err(Failure::StillOutdated {
+            installed: after.installed,
+            latest: after.latest,
+        }),
+        ComponentState::Missing | ComponentState::Partial { .. } => Err(Failure::StillMissing),
     }
-    Ok(reboot)
 }
 
 pub fn detect_one(id: ComponentId) -> ComponentStatus {
@@ -880,6 +926,118 @@ pub fn detect_one(id: ComponentId) -> ComponentStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installer_version_conflict_is_not_success() {
+        assert_eq!(installer_result(0), Ok(false));
+        assert_eq!(installer_result(1641), Ok(true));
+        assert_eq!(installer_result(3010), Ok(true));
+        assert_eq!(installer_result(1638), Err(Failure::Installer(1638)));
+        assert_eq!(installer_result(1603), Err(Failure::Installer(1603)));
+    }
+
+    #[test]
+    fn only_ready_components_confirm_installation() {
+        let status = |state| ComponentStatus {
+            id: ComponentId::DotNet,
+            state,
+            installed: "10.0.1".into(),
+            latest: "10.0.2".into(),
+        };
+        assert!(!status(ComponentState::Unverified).needs_action());
+        assert_eq!(
+            confirm_install(status(ComponentState::Unverified), false),
+            Err(Failure::Unchecked(1))
+        );
+        assert_eq!(
+            confirm_install(status(ComponentState::Outdated), false),
+            Err(Failure::StillOutdated {
+                installed: "10.0.1".into(),
+                latest: "10.0.2".into(),
+            })
+        );
+        for state in [
+            ComponentState::Unverified,
+            ComponentState::Missing,
+            ComponentState::Partial {
+                installed: 1,
+                total: 2,
+            },
+            ComponentState::Outdated,
+        ] {
+            assert_eq!(
+                confirm_install(status(state), true),
+                Err(Failure::RebootPending)
+            );
+        }
+        for reboot in [false, true] {
+            assert_eq!(
+                confirm_install(status(ComponentState::Ready), reboot),
+                Ok(reboot)
+            );
+        }
+    }
+
+    #[test]
+    fn dotnet_requires_every_planned_channel_and_architecture() {
+        let channel = DotnetChannel {
+            channel: [10, 0],
+            latest: [10, 0, 2, 0],
+            latest_text: "10.0.2".into(),
+            lts: true,
+            releases_url: String::new(),
+        };
+        let plan = [(&channel, true), (&channel, false)];
+        let current = [channel.latest];
+        let other = [[11, 0, 3, 0], [10, 1, 2, 0]];
+        assert_eq!(
+            verify_dotnet_targets(&plan, &current, &other, false),
+            Err(Failure::StillMissing)
+        );
+        assert_eq!(
+            verify_dotnet_targets(&plan, &[], &current, true),
+            Err(Failure::RebootPending)
+        );
+        let older = [[10, 0, 1, 0]];
+        assert_eq!(
+            verify_dotnet_targets(&plan, &older, &current, false),
+            Err(Failure::StillOutdated {
+                installed: "10.0.1".into(),
+                latest: "10.0.2".into(),
+            })
+        );
+        let newer = [[10, 0, 1, 0], [10, 0, 3, 0]];
+        assert_eq!(
+            verify_dotnet_targets(&plan, &current, &newer, false),
+            Ok(false)
+        );
+        assert_eq!(
+            verify_dotnet_targets(&plan[..1], &current, &[], true),
+            Ok(true)
+        );
+    }
+
+    #[test]
+    fn dotnet_never_substitutes_another_release_or_architecture() {
+        let url = "https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/10.0.2/windowsdesktop-runtime-10.0.2-win-x64.exe";
+        let metadata = serde_json::json!({
+            "releases": [{
+                "windowsdesktop": {
+                    "version": "10.0.2",
+                    "files": [{"rid": "win-x64", "name": "windowsdesktop-runtime-win-x64.exe", "url": url}]
+                }
+            }]
+        });
+        assert_eq!(dotnet_release_url(&metadata, "10.0.2", true), Ok(url.into()));
+        assert_eq!(
+            dotnet_release_url(&metadata, "10.0.3", true),
+            Err(Failure::PackageUnavailable)
+        );
+        assert_eq!(
+            dotnet_release_url(&metadata, "10.0.2", false),
+            Err(Failure::PackageUnavailable)
+        );
+    }
 
     #[test]
     #[ignore]
@@ -903,7 +1061,8 @@ mod tests {
     #[test]
     fn reads_system_file_versions() {
         let (native, _) = system_dirs();
-        assert!(file_version(&native.join("kernel32.dll")).is_some_and(|v| v[0] == 10));
+        let version = file_version(&native.join("kernel32.dll"));
+        assert_eq!(version.map(|v| v[0]), Some(10), "Unexpected system version: {version:?}");
         assert_eq!(file_version(&native.join("overload-missing.dll")), None);
     }
 

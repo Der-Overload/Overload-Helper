@@ -511,95 +511,321 @@ impl Strings {
             (Language::PtBr, Category::AiCopilot) => "IA e Copilot",
             (Language::PtBr, Category::WindowsUpdate) => "Windows Update",
             (Language::PtBr, Category::Privacy) => "Privacidade",
-            (Language::PtBr, Category::DebloatUi) => "Apps e visual",
+            (Language::PtBr, Category::DebloatUi) => "Interface",
             (Language::PtBr, Category::Performance) => "Desempenho",
             (Language::PtBr, Category::Maintenance) => "Limpeza",
             (Language::PtBr, Category::Network) => "Rede",
             (Language::PtBr, Category::Apps) => "Aplicativos",
             (Language::PtBr, Category::Drivers) => "Drivers",
-            (Language::PtBr, Category::Defender) => "Windows Defender",
+            (Language::PtBr, Category::Defender) => "Segurança",
+            (Language::PtBr, Category::History) => "Histórico",
 
             (Language::En, Category::Overview) => "Home",
             (Language::En, Category::AiCopilot) => "AI and Copilot",
             (Language::En, Category::WindowsUpdate) => "Windows Update",
             (Language::En, Category::Privacy) => "Privacy",
-            (Language::En, Category::DebloatUi) => "Apps and interface",
+            (Language::En, Category::DebloatUi) => "Interface",
             (Language::En, Category::Performance) => "Performance",
             (Language::En, Category::Maintenance) => "Cleanup",
             (Language::En, Category::Network) => "Network",
             (Language::En, Category::Apps) => "Installed apps",
             (Language::En, Category::Drivers) => "Drivers",
-            (Language::En, Category::Defender) => "Windows Defender",
+            (Language::En, Category::Defender) => "Security",
+            (Language::En, Category::History) => "History",
 
             (Language::Es, Category::Overview) => "Inicio",
             (Language::Es, Category::AiCopilot) => "IA y Copilot",
             (Language::Es, Category::WindowsUpdate) => "Windows Update",
             (Language::Es, Category::Privacy) => "Privacidad",
-            (Language::Es, Category::DebloatUi) => "Apps y apariencia",
+            (Language::Es, Category::DebloatUi) => "Interfaz",
             (Language::Es, Category::Performance) => "Rendimiento",
             (Language::Es, Category::Maintenance) => "Limpieza",
             (Language::Es, Category::Network) => "Red",
             (Language::Es, Category::Apps) => "Aplicaciones",
             (Language::Es, Category::Drivers) => "Controladores",
-            (Language::Es, Category::Defender) => "Windows Defender",
+            (Language::Es, Category::Defender) => "Seguridad",
+            (Language::Es, Category::History) => "Historial",
 
             (Language::De, Category::Overview) => "Start",
             (Language::De, Category::AiCopilot) => "KI und Copilot",
             (Language::De, Category::WindowsUpdate) => "Windows Update",
             (Language::De, Category::Privacy) => "Datenschutz",
-            (Language::De, Category::DebloatUi) => "Apps und Oberfläche",
+            (Language::De, Category::DebloatUi) => "Oberfläche",
             (Language::De, Category::Performance) => "Leistung",
             (Language::De, Category::Maintenance) => "Bereinigung",
             (Language::De, Category::Network) => "Netzwerk",
             (Language::De, Category::Apps) => "Installierte Apps",
             (Language::De, Category::Drivers) => "Treiber",
-            (Language::De, Category::Defender) => "Windows Defender",
+            (Language::De, Category::Defender) => "Sicherheit",
+            (Language::De, Category::History) => "Verlauf",
 
             (Language::Ru, Category::Overview) => "Главная",
             (Language::Ru, Category::AiCopilot) => "ИИ и Copilot",
             (Language::Ru, Category::WindowsUpdate) => "Обновления",
             (Language::Ru, Category::Privacy) => "Приватность",
-            (Language::Ru, Category::DebloatUi) => "Приложения и вид",
+            (Language::Ru, Category::DebloatUi) => "Интерфейс",
             (Language::Ru, Category::Performance) => "Производительность",
             (Language::Ru, Category::Maintenance) => "Очистка",
             (Language::Ru, Category::Network) => "Сеть",
             (Language::Ru, Category::Apps) => "Приложения",
             (Language::Ru, Category::Drivers) => "Драйверы",
-            (Language::Ru, Category::Defender) => "Windows Defender",
+            (Language::Ru, Category::Defender) => "Безопасность",
+            (Language::Ru, Category::History) => "История",
 
             (Language::Zh, Category::Overview) => "主页",
             (Language::Zh, Category::AiCopilot) => "AI 与 Copilot",
             (Language::Zh, Category::WindowsUpdate) => "Windows 更新",
             (Language::Zh, Category::Privacy) => "隐私",
-            (Language::Zh, Category::DebloatUi) => "应用与界面",
+            (Language::Zh, Category::DebloatUi) => "界面",
             (Language::Zh, Category::Performance) => "性能",
             (Language::Zh, Category::Maintenance) => "清理",
             (Language::Zh, Category::Network) => "网络",
             (Language::Zh, Category::Apps) => "已安装应用",
             (Language::Zh, Category::Drivers) => "驱动程序",
-            (Language::Zh, Category::Defender) => "Windows Defender",
+            (Language::Zh, Category::Defender) => "安全",
+            (Language::Zh, Category::History) => "历史记录",
         }
     }
 
-    pub fn hero_title(&self) -> &'static str {
+    pub fn quick_actions(&self) -> &'static str {
         match self.lang {
-            Language::PtBr => "Deixe seu Windows mais leve",
-            Language::En => "Make Windows lighter",
-            Language::Es => "Haz tu Windows más ligero",
-            Language::De => "Machen Sie Windows schlanker",
-            Language::Ru => "Сделайте Windows легче",
-            Language::Zh => "让 Windows 更轻快",
+            Language::PtBr => "Ações rápidas",
+            Language::En => "Quick actions",
+            Language::Es => "Acciones rápidas",
+            Language::De => "Schnellaktionen",
+            Language::Ru => "Быстрые действия",
+            Language::Zh => "快捷操作",
         }
     }
 
-    pub fn hero_subtitle(&self) -> &'static str {
+    pub fn overview(&self) -> &'static str {
         match self.lang {
-            Language::PtBr => "Use um perfil pronto ou ajuste cada opção",
-            Language::En => "Use a preset or adjust each option",
-            Language::Es => "Usa un perfil o ajusta cada opción",
-            Language::De => "Nutzen Sie ein Profil oder passen Sie jede Option an",
-            Language::Ru => "Выберите профиль или настройте каждую опцию",
-            Language::Zh => "选择预设，或逐项调整",
+            Language::PtBr => "Visão geral",
+            Language::En => "Overview",
+            Language::Es => "Resumen",
+            Language::De => "Übersicht",
+            Language::Ru => "Обзор",
+            Language::Zh => "概览",
+        }
+    }
+
+    pub fn security_heading(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Segurança do Windows",
+            Language::En => "Windows Security",
+            Language::Es => "Seguridad de Windows",
+            Language::De => "Windows-Sicherheit",
+            Language::Ru => "Безопасность Windows",
+            Language::Zh => "Windows 安全中心",
+        }
+    }
+
+    pub fn security_open(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Abrir Segurança do Windows",
+            Language::En => "Open Windows Security",
+            Language::Es => "Abrir Seguridad de Windows",
+            Language::De => "Windows-Sicherheit öffnen",
+            Language::Ru => "Открыть «Безопасность Windows»",
+            Language::Zh => "打开 Windows 安全中心",
+        }
+    }
+
+    pub fn security_unavailable(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Não foi possível abrir a Segurança do Windows.",
+            Language::En => "Could not open Windows Security.",
+            Language::Es => "No se pudo abrir Seguridad de Windows.",
+            Language::De => "Windows-Sicherheit konnte nicht geöffnet werden.",
+            Language::Ru => "Не удалось открыть приложение безопасности.",
+            Language::Zh => "无法打开 Windows 安全中心。",
+        }
+    }
+
+    pub fn security_note(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Consulte o estado do Microsoft Defender. Altere as proteções na Segurança do Windows.",
+            Language::En => "Review Microsoft Defender status. Manage protection in Windows Security.",
+            Language::Es => "Consulta el estado de Microsoft Defender. Cambia la protección en Seguridad de Windows.",
+            Language::De => "Hier sehen Sie den Status von Microsoft Defender. Ändern Sie den Schutz in Windows-Sicherheit.",
+            Language::Ru => "Здесь показано состояние Microsoft Defender. Настройки доступны в разделе «Безопасность Windows».",
+            Language::Zh => "查看 Microsoft Defender 状态。请在 Windows 安全中心管理防护。",
+        }
+    }
+
+    pub fn security_realtime(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Proteção em tempo real",
+            Language::En => "Real-time protection",
+            Language::Es => "Protección en tiempo real",
+            Language::De => "Echtzeitschutz",
+            Language::Ru => "Защита в реальном времени",
+            Language::Zh => "实时保护",
+        }
+    }
+
+    pub fn security_tamper(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Proteção contra adulteração",
+            Language::En => "Tamper protection",
+            Language::Es => "Protección contra alteraciones",
+            Language::De => "Manipulationsschutz",
+            Language::Ru => "Защита от подделки",
+            Language::Zh => "篡改防护",
+        }
+    }
+
+    pub fn enabled(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Ativado",
+            Language::En => "On",
+            Language::Es => "Activado",
+            Language::De => "Ein",
+            Language::Ru => "Включено",
+            Language::Zh => "已开启",
+        }
+    }
+
+    pub fn disabled(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Desativado",
+            Language::En => "Off",
+            Language::Es => "Desactivado",
+            Language::De => "Aus",
+            Language::Ru => "Выключено",
+            Language::Zh => "已关闭",
+        }
+    }
+
+    pub fn unknown(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Indisponível",
+            Language::En => "Unavailable",
+            Language::Es => "No disponible",
+            Language::De => "Nicht verfügbar",
+            Language::Ru => "Недоступно",
+            Language::Zh => "不可用",
+        }
+    }
+
+    pub fn settings_failed(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Não foi possível salvar suas preferências.",
+            Language::En => "Could not save your preferences.",
+            Language::Es => "No se pudieron guardar tus preferencias.",
+            Language::De => "Einstellungen konnten nicht gespeichert werden.",
+            Language::Ru => "Не удалось сохранить настройки.",
+            Language::Zh => "无法保存偏好设置。",
+        }
+    }
+
+    pub fn backup_failed(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Não foi possível ler o backup. O arquivo original foi preservado.",
+            Language::En => "Unable to read the backup. The original file was preserved.",
+            Language::Es => "No se pudo leer la copia. Se conservó el archivo original.",
+            Language::De => "Die Sicherung konnte nicht gelesen werden. Die Originaldatei bleibt erhalten.",
+            Language::Ru => "Резервную копию не удалось прочитать. Исходный файл сохранён.",
+            Language::Zh => "无法读取备份。原始文件已保留。",
+        }
+    }
+
+    pub fn backup_legacy(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Backups de opções antigas serão preservados sem alterar o Windows.",
+            Language::En => "Backups of older options will be kept without changing Windows.",
+            Language::Es => "Las copias de opciones antiguas se conservarán sin cambiar Windows.",
+            Language::De => "Sicherungen älterer Optionen bleiben ohne Änderungen an Windows erhalten.",
+            Language::Ru => "Копии старых параметров будут сохранены без изменений в Windows.",
+            Language::Zh => "旧选项的备份会保留，不会更改 Windows。",
+        }
+    }
+
+    pub fn history_clear(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Limpar histórico",
+            Language::En => "Clear history",
+            Language::Es => "Borrar historial",
+            Language::De => "Verlauf löschen",
+            Language::Ru => "Очистить историю",
+            Language::Zh => "清空历史记录",
+        }
+    }
+
+    pub fn history_clear_body(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Apagar os registros deste PC? Seus backups e ajustes serão mantidos.",
+            Language::En => "Delete the activity records on this PC? Backups and settings will be kept.",
+            Language::Es => "¿Borrar los registros de este PC? Tus copias y ajustes se conservarán.",
+            Language::De => "Verlauf auf diesem PC löschen? Sicherungen und Einstellungen bleiben erhalten.",
+            Language::Ru => "Удалить записи на этом ПК? Резервные копии и настройки сохранятся.",
+            Language::Zh => "要删除此电脑上的记录吗？备份和设置会保留。",
+        }
+    }
+
+    pub fn history_note(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Últimas 100 ações neste PC",
+            Language::En => "Last 100 actions on this PC",
+            Language::Es => "Últimas 100 acciones en este PC",
+            Language::De => "Letzte 100 Aktionen auf diesem PC",
+            Language::Ru => "Последние 100 действий на этом ПК",
+            Language::Zh => "此电脑上的最近 100 条操作",
+        }
+    }
+
+    pub fn history_empty(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Suas ações vão aparecer aqui.",
+            Language::En => "Your actions will appear here.",
+            Language::Es => "Tus acciones aparecerán aquí.",
+            Language::De => "Ihre Aktionen werden hier angezeigt.",
+            Language::Ru => "Здесь будут показаны ваши действия.",
+            Language::Zh => "你的操作将显示在这里。",
+        }
+    }
+
+    pub fn history_failed(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "O histórico local está indisponível. Alguns eventos podem estar ausentes.",
+            Language::En => "Local history is unavailable. Some events may be missing.",
+            Language::Es => "El historial local no está disponible. Pueden faltar eventos.",
+            Language::De => "Der lokale Verlauf ist nicht verfügbar. Es können Einträge fehlen.",
+            Language::Ru => "Локальная история недоступна. Некоторые записи могут отсутствовать.",
+            Language::Zh => "本地历史记录不可用。部分记录可能缺失。",
+        }
+    }
+
+    pub fn unconfirmed(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Sem confirmação",
+            Language::En => "Unconfirmed",
+            Language::Es => "Sin confirmar",
+            Language::De => "Nicht bestätigt",
+            Language::Ru => "Не подтверждено",
+            Language::Zh => "未确认",
+        }
+    }
+
+    pub fn cancelled(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Cancelado",
+            Language::En => "Cancelled",
+            Language::Es => "Cancelado",
+            Language::De => "Abgebrochen",
+            Language::Ru => "Отменено",
+            Language::Zh => "已取消",
+        }
+    }
+
+    pub fn filter_apps(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Filtrar nesta lista",
+            Language::En => "Filter this list",
+            Language::Es => "Filtrar esta lista",
+            Language::De => "Diese Liste filtern",
+            Language::Ru => "Фильтр списка",
+            Language::Zh => "筛选此列表",
         }
     }
 
@@ -633,29 +859,29 @@ impl Strings {
 
     pub fn preset_desc(&self, preset: PresetKind) -> &'static str {
         match (self.lang, preset) {
-            (Language::PtBr, PresetKind::EssentialSafe) => "Tira o Copilot e os anúncios. Seguro em qualquer PC.",
-            (Language::PtBr, PresetKind::LowEndPc) => "Desliga o que pesa em segundo plano. Ideal para PC fraco.",
-            (Language::PtBr, PresetKind::Gamer) => "Ativa o Modo de Jogo e o plano Desempenho Máximo",
+            (Language::PtBr, PresetKind::EssentialSafe) => "Reduz anúncios e remove o Copilot.",
+            (Language::PtBr, PresetKind::LowEndPc) => "Limita apps em segundo plano e desativa a hibernação.",
+            (Language::PtBr, PresetKind::Gamer) => "Ativa o Modo de Jogo e prioriza o desempenho.",
 
-            (Language::En, PresetKind::EssentialSafe) => "Removes Copilot and ads. Safe on any PC.",
-            (Language::En, PresetKind::LowEndPc) => "Turns off heavy background tasks. Ideal for older PCs.",
-            (Language::En, PresetKind::Gamer) => "Turns on Game Mode and the Ultimate Performance plan",
+            (Language::En, PresetKind::EssentialSafe) => "Reduces ads and removes Copilot.",
+            (Language::En, PresetKind::LowEndPc) => "Limits background apps and turns off hibernation.",
+            (Language::En, PresetKind::Gamer) => "Enables Game Mode and prioritizes performance.",
 
-            (Language::Es, PresetKind::EssentialSafe) => "Quita Copilot y los anuncios. Seguro en cualquier PC.",
-            (Language::Es, PresetKind::LowEndPc) => "Apaga lo que pesa en segundo plano. Ideal para PC lentos.",
-            (Language::Es, PresetKind::Gamer) => "Activa el Modo de juego y el plan Máximo rendimiento",
+            (Language::Es, PresetKind::EssentialSafe) => "Reduce anuncios y elimina Copilot.",
+            (Language::Es, PresetKind::LowEndPc) => "Limita apps en segundo plano y desactiva la hibernación.",
+            (Language::Es, PresetKind::Gamer) => "Activa el modo Juego y prioriza el rendimiento.",
 
-            (Language::De, PresetKind::EssentialSafe) => "Entfernt Copilot und Werbung. Sicher auf jedem PC.",
-            (Language::De, PresetKind::LowEndPc) => "Schaltet aufwendige Hintergrundprozesse ab. Ideal für ältere PCs.",
-            (Language::De, PresetKind::Gamer) => "Aktiviert den Spielmodus und den Energiesparplan Ultimative Leistung",
+            (Language::De, PresetKind::EssentialSafe) => "Weniger Werbung und kein Copilot.",
+            (Language::De, PresetKind::LowEndPc) => "Begrenzt Hintergrund-Apps und deaktiviert den Ruhezustand.",
+            (Language::De, PresetKind::Gamer) => "Aktiviert den Spielmodus und priorisiert Leistung.",
 
-            (Language::Ru, PresetKind::EssentialSafe) => "Убирает Copilot и рекламу. Безопасно для любого ПК.",
-            (Language::Ru, PresetKind::LowEndPc) => "Отключает тяжёлые фоновые процессы. Для слабых ПК.",
-            (Language::Ru, PresetKind::Gamer) => "Включает Игровой режим и схему «Максимальная производительность»",
+            (Language::Ru, PresetKind::EssentialSafe) => "Меньше рекламы и без Copilot.",
+            (Language::Ru, PresetKind::LowEndPc) => "Ограничивает фоновые приложения и отключает гибернацию.",
+            (Language::Ru, PresetKind::Gamer) => "Включает игровой режим и повышает приоритет быстродействия.",
 
-            (Language::Zh, PresetKind::EssentialSafe) => "移除 Copilot 和广告，放心使用",
-            (Language::Zh, PresetKind::LowEndPc) => "关闭后台耗资源的项目，适合配置较低的电脑",
-            (Language::Zh, PresetKind::Gamer) => "开启游戏模式和卓越性能电源计划",
+            (Language::Zh, PresetKind::EssentialSafe) => "减少广告并移除 Copilot。",
+            (Language::Zh, PresetKind::LowEndPc) => "限制后台应用并关闭休眠。",
+            (Language::Zh, PresetKind::Gamer) => "开启游戏模式，优先保证性能。",
         }
     }
 
@@ -727,10 +953,6 @@ impl Strings {
             (Language::PtBr, TweakId::DisableBackgroundApps) => "Bloquear apps em segundo plano",
             (Language::PtBr, TweakId::DisableSysMain) => "Desativar pré-carregamento de apps",
             (Language::PtBr, TweakId::DisableDeliveryOptP2p) => "Não enviar atualizações a outros PCs",
-            (Language::PtBr, TweakId::DisableDefenderRealtime) => "Desligar a proteção em tempo real",
-            (Language::PtBr, TweakId::DisableDefenderServices) => "Desligar os serviços do Defender",
-            (Language::PtBr, TweakId::DisableDefenderTasks) => "Desligar as verificações agendadas",
-            (Language::PtBr, TweakId::DisableSmartScreen) => "Desligar o SmartScreen",
 
             (Language::En, TweakId::RemoveCopilot) => "Remove Copilot",
             (Language::En, TweakId::DisableRecall) => "Turn off Recall",
@@ -756,10 +978,6 @@ impl Strings {
             (Language::En, TweakId::DisableBackgroundApps) => "Block background apps",
             (Language::En, TweakId::DisableSysMain) => "Turn off app preloading",
             (Language::En, TweakId::DisableDeliveryOptP2p) => "Don't share updates with other PCs",
-            (Language::En, TweakId::DisableDefenderRealtime) => "Turn off real-time protection",
-            (Language::En, TweakId::DisableDefenderServices) => "Turn off Defender services",
-            (Language::En, TweakId::DisableDefenderTasks) => "Turn off scheduled scans",
-            (Language::En, TweakId::DisableSmartScreen) => "Turn off SmartScreen",
 
             (Language::Es, TweakId::RemoveCopilot) => "Quitar Copilot",
             (Language::Es, TweakId::DisableRecall) => "Desactivar Recall",
@@ -785,10 +1003,6 @@ impl Strings {
             (Language::Es, TweakId::DisableBackgroundApps) => "Bloquear apps en segundo plano",
             (Language::Es, TweakId::DisableSysMain) => "Desactivar precarga de apps",
             (Language::Es, TweakId::DisableDeliveryOptP2p) => "No compartir actualizaciones con otros PC",
-            (Language::Es, TweakId::DisableDefenderRealtime) => "Desactivar la protección en tiempo real",
-            (Language::Es, TweakId::DisableDefenderServices) => "Desactivar los servicios de Defender",
-            (Language::Es, TweakId::DisableDefenderTasks) => "Desactivar los análisis programados",
-            (Language::Es, TweakId::DisableSmartScreen) => "Desactivar SmartScreen",
 
             (Language::De, TweakId::RemoveCopilot) => "Copilot entfernen",
             (Language::De, TweakId::DisableRecall) => "Recall ausschalten",
@@ -814,10 +1028,6 @@ impl Strings {
             (Language::De, TweakId::DisableBackgroundApps) => "Hintergrund-Apps sperren",
             (Language::De, TweakId::DisableSysMain) => "App-Vorabladen ausschalten",
             (Language::De, TweakId::DisableDeliveryOptP2p) => "Updates nicht mit anderen PCs teilen",
-            (Language::De, TweakId::DisableDefenderRealtime) => "Echtzeitschutz ausschalten",
-            (Language::De, TweakId::DisableDefenderServices) => "Defender-Dienste ausschalten",
-            (Language::De, TweakId::DisableDefenderTasks) => "Geplante Scans ausschalten",
-            (Language::De, TweakId::DisableSmartScreen) => "SmartScreen ausschalten",
 
             (Language::Ru, TweakId::RemoveCopilot) => "Удалить Copilot",
             (Language::Ru, TweakId::DisableRecall) => "Отключить Recall",
@@ -843,10 +1053,6 @@ impl Strings {
             (Language::Ru, TweakId::DisableBackgroundApps) => "Запретить фоновые приложения",
             (Language::Ru, TweakId::DisableSysMain) => "Отключить предзагрузку приложений",
             (Language::Ru, TweakId::DisableDeliveryOptP2p) => "Не раздавать обновления другим ПК",
-            (Language::Ru, TweakId::DisableDefenderRealtime) => "Отключить защиту в реальном времени",
-            (Language::Ru, TweakId::DisableDefenderServices) => "Отключить службы Defender",
-            (Language::Ru, TweakId::DisableDefenderTasks) => "Отключить плановые проверки",
-            (Language::Ru, TweakId::DisableSmartScreen) => "Отключить SmartScreen",
 
             (Language::Zh, TweakId::RemoveCopilot) => "移除 Copilot",
             (Language::Zh, TweakId::DisableRecall) => "关闭 Recall",
@@ -872,10 +1078,6 @@ impl Strings {
             (Language::Zh, TweakId::DisableBackgroundApps) => "禁止后台应用",
             (Language::Zh, TweakId::DisableSysMain) => "关闭应用预加载",
             (Language::Zh, TweakId::DisableDeliveryOptP2p) => "不向其他电脑分享更新",
-            (Language::Zh, TweakId::DisableDefenderRealtime) => "关闭实时保护",
-            (Language::Zh, TweakId::DisableDefenderServices) => "关闭 Defender 服务",
-            (Language::Zh, TweakId::DisableDefenderTasks) => "关闭计划扫描",
-            (Language::Zh, TweakId::DisableSmartScreen) => "关闭 SmartScreen",
         }
     }
 
@@ -947,10 +1149,6 @@ impl Strings {
             (Language::PtBr, TweakId::DisableBackgroundApps) => "Apps da Microsoft Store param de rodar escondidos. Notificações podem atrasar.",
             (Language::PtBr, TweakId::DisableSysMain) => "Desliga o serviço SysMain. Ajuda em PCs com HD e pouca memória.",
             (Language::PtBr, TweakId::DisableDeliveryOptP2p) => "Desliga a Otimização de Entrega e economiza sua internet",
-            (Language::PtBr, TweakId::DisableDefenderRealtime) => "Desliga a verificação em tempo real do Defender via política do Windows",
-            (Language::PtBr, TweakId::DisableDefenderServices) => "Desliga o WinDefend e o WdNisSvc, que ficam desativados mesmo após reiniciar",
-            (Language::PtBr, TweakId::DisableDefenderTasks) => "Desativa as tarefas agendadas do Defender, como a verificação automática",
-            (Language::PtBr, TweakId::DisableSmartScreen) => "Desliga o SmartScreen do Windows e do Edge para parar os avisos",
 
             (Language::En, TweakId::RemoveCopilot) => "Uninstalls Copilot and keeps it from coming back",
             (Language::En, TweakId::DisableRecall) => "Stops Windows from saving snapshots of your screen",
@@ -976,10 +1174,6 @@ impl Strings {
             (Language::En, TweakId::DisableBackgroundApps) => "Store apps stop running in the background. Notifications may be delayed.",
             (Language::En, TweakId::DisableSysMain) => "Turns off the SysMain service. Helps on PCs with a hard drive and little RAM.",
             (Language::En, TweakId::DisableDeliveryOptP2p) => "Turns off Delivery Optimization and saves your bandwidth",
-            (Language::En, TweakId::DisableDefenderRealtime) => "Turns off Defender real-time scanning through a Windows policy",
-            (Language::En, TweakId::DisableDefenderServices) => "Stops WinDefend and WdNisSvc, which stay disabled even after a restart",
-            (Language::En, TweakId::DisableDefenderTasks) => "Disables Defender scheduled tasks, like the automatic scan",
-            (Language::En, TweakId::DisableSmartScreen) => "Turns off SmartScreen in Windows and Edge to stop the warnings",
 
             (Language::Es, TweakId::RemoveCopilot) => "Desinstala Copilot y evita que vuelva",
             (Language::Es, TweakId::DisableRecall) => "Evita que Windows guarde capturas de tu pantalla",
@@ -1005,10 +1199,6 @@ impl Strings {
             (Language::Es, TweakId::DisableBackgroundApps) => "Las apps de Microsoft Store dejan de ejecutarse en segundo plano. Las notificaciones pueden retrasarse.",
             (Language::Es, TweakId::DisableSysMain) => "Apaga el servicio SysMain. Ayuda en PC con disco duro y poca RAM.",
             (Language::Es, TweakId::DisableDeliveryOptP2p) => "Desactiva la Optimización de distribución y ahorra datos",
-            (Language::Es, TweakId::DisableDefenderRealtime) => "Desactiva el análisis en tiempo real de Defender mediante una política de Windows",
-            (Language::Es, TweakId::DisableDefenderServices) => "Detiene WinDefend y WdNisSvc, que siguen desactivados incluso tras reiniciar",
-            (Language::Es, TweakId::DisableDefenderTasks) => "Desactiva las tareas programadas de Defender, como el análisis automático",
-            (Language::Es, TweakId::DisableSmartScreen) => "Desactiva SmartScreen en Windows y Edge para detener los avisos",
 
             (Language::De, TweakId::RemoveCopilot) => "Deinstalliert Copilot und verhindert eine Neuinstallation",
             (Language::De, TweakId::DisableRecall) => "Windows speichert keine Aufnahmen Ihres Bildschirms mehr",
@@ -1034,10 +1224,6 @@ impl Strings {
             (Language::De, TweakId::DisableBackgroundApps) => "Store-Apps laufen nicht mehr im Hintergrund. Benachrichtigungen können sich verzögern.",
             (Language::De, TweakId::DisableSysMain) => "Schaltet den Dienst SysMain aus. Hilft bei PCs mit Festplatte und wenig RAM.",
             (Language::De, TweakId::DisableDeliveryOptP2p) => "Schaltet die Übermittlungsoptimierung aus und spart Bandbreite",
-            (Language::De, TweakId::DisableDefenderRealtime) => "Schaltet den Echtzeit-Scan von Defender über eine Windows-Richtlinie aus",
-            (Language::De, TweakId::DisableDefenderServices) => "Stoppt WinDefend und WdNisSvc, die auch nach einem Neustart deaktiviert bleiben",
-            (Language::De, TweakId::DisableDefenderTasks) => "Deaktiviert die geplanten Defender-Aufgaben, wie den automatischen Scan",
-            (Language::De, TweakId::DisableSmartScreen) => "Schaltet SmartScreen in Windows und Edge aus, um die Warnungen zu stoppen",
 
             (Language::Ru, TweakId::RemoveCopilot) => "Удаляет Copilot и не даёт ему вернуться",
             (Language::Ru, TweakId::DisableRecall) => "Windows перестаёт сохранять снимки вашего экрана",
@@ -1063,10 +1249,6 @@ impl Strings {
             (Language::Ru, TweakId::DisableBackgroundApps) => "Приложения из Store не работают в фоне. Уведомления могут задерживаться.",
             (Language::Ru, TweakId::DisableSysMain) => "Отключает службу SysMain. Помогает на ПК с HDD и малым объёмом ОЗУ.",
             (Language::Ru, TweakId::DisableDeliveryOptP2p) => "Отключает оптимизацию доставки и экономит трафик",
-            (Language::Ru, TweakId::DisableDefenderRealtime) => "Отключает проверку в реальном времени Defender через политику Windows",
-            (Language::Ru, TweakId::DisableDefenderServices) => "Останавливает WinDefend и WdNisSvc, которые остаются отключёнными после перезагрузки",
-            (Language::Ru, TweakId::DisableDefenderTasks) => "Отключает плановые задачи Defender, например автоматическую проверку",
-            (Language::Ru, TweakId::DisableSmartScreen) => "Отключает SmartScreen в Windows и Edge, чтобы убрать уведомления",
 
             (Language::Zh, TweakId::RemoveCopilot) => "卸载 Copilot 并防止它再次出现",
             (Language::Zh, TweakId::DisableRecall) => "Windows 不再保存屏幕快照",
@@ -1092,10 +1274,6 @@ impl Strings {
             (Language::Zh, TweakId::DisableBackgroundApps) => "商店应用不再在后台运行，通知可能延迟",
             (Language::Zh, TweakId::DisableSysMain) => "关闭 SysMain 服务，对机械硬盘和小内存电脑有帮助",
             (Language::Zh, TweakId::DisableDeliveryOptP2p) => "关闭传递优化，节省网络流量",
-            (Language::Zh, TweakId::DisableDefenderRealtime) => "通过 Windows 策略关闭 Defender 实时扫描",
-            (Language::Zh, TweakId::DisableDefenderServices) => "停止 WinDefend 和 WdNisSvc 服务，重启后仍保持关闭",
-            (Language::Zh, TweakId::DisableDefenderTasks) => "关闭 Defender 的计划任务，如自动扫描",
-            (Language::Zh, TweakId::DisableSmartScreen) => "关闭 Windows 和 Edge 中的 SmartScreen，停止提示",
         }
     }
 
@@ -1203,7 +1381,6 @@ impl Strings {
             (Language::PtBr, ActionId::RemoveBloatwareAppx) => "Tira apps pré-instalados. Microsoft Store e apps do sistema ficam.",
             (Language::PtBr, ActionId::FlushDns) => "Ajuda quando um site não abre",
             (Language::PtBr, ActionId::ResetNetworkStack) => "Redefine Winsock e TCP/IP. Exige reiniciar e apaga IP fixo.",
-            (Language::PtBr, _) => "",
 
             (Language::En, ActionId::CleanTempFiles) => "Deletes temporary files that aren't in use",
             (Language::En, ActionId::CleanUpdateCache) => "Deletes update files that were already downloaded",
@@ -1213,7 +1390,6 @@ impl Strings {
             (Language::En, ActionId::RemoveBloatwareAppx) => "Removes preinstalled apps. Microsoft Store and system apps stay.",
             (Language::En, ActionId::FlushDns) => "Helps when a website won't load",
             (Language::En, ActionId::ResetNetworkStack) => "Resets Winsock and TCP/IP. Needs a restart and clears a fixed IP.",
-            (Language::En, _) => "",
 
             (Language::Es, ActionId::CleanTempFiles) => "Borra archivos temporales que no están en uso",
             (Language::Es, ActionId::CleanUpdateCache) => "Borra archivos de actualización ya descargados",
@@ -1223,7 +1399,6 @@ impl Strings {
             (Language::Es, ActionId::RemoveBloatwareAppx) => "Quita apps preinstaladas. Microsoft Store y las apps del sistema se quedan.",
             (Language::Es, ActionId::FlushDns) => "Ayuda cuando una web no carga",
             (Language::Es, ActionId::ResetNetworkStack) => "Restablece Winsock y TCP/IP. Hay que reiniciar y se borra la IP fija.",
-            (Language::Es, _) => "",
 
             (Language::De, ActionId::CleanTempFiles) => "Löscht temporäre Dateien, die nicht verwendet werden",
             (Language::De, ActionId::CleanUpdateCache) => "Löscht bereits heruntergeladene Updatedateien",
@@ -1233,7 +1408,6 @@ impl Strings {
             (Language::De, ActionId::RemoveBloatwareAppx) => "Entfernt vorinstallierte Apps. Microsoft Store und System-Apps bleiben.",
             (Language::De, ActionId::FlushDns) => "Hilft, wenn eine Website nicht lädt",
             (Language::De, ActionId::ResetNetworkStack) => "Setzt Winsock und TCP/IP zurück. Erfordert einen Neustart und löscht eine feste IP.",
-            (Language::De, _) => "",
 
             (Language::Ru, ActionId::CleanTempFiles) => "Удаляет неиспользуемые временные файлы",
             (Language::Ru, ActionId::CleanUpdateCache) => "Удаляет уже скачанные файлы обновлений",
@@ -1243,7 +1417,6 @@ impl Strings {
             (Language::Ru, ActionId::RemoveBloatwareAppx) => "Удаляет предустановленные приложения. Microsoft Store и системные остаются.",
             (Language::Ru, ActionId::FlushDns) => "Помогает, если сайт не открывается",
             (Language::Ru, ActionId::ResetNetworkStack) => "Сбрасывает Winsock и TCP/IP. Нужна перезагрузка, статический IP сбросится.",
-            (Language::Ru, _) => "",
 
             (Language::Zh, ActionId::CleanTempFiles) => "删除未在使用的临时文件",
             (Language::Zh, ActionId::CleanUpdateCache) => "删除已下载的更新文件",
@@ -1253,7 +1426,8 @@ impl Strings {
             (Language::Zh, ActionId::RemoveBloatwareAppx) => "移除预装应用，保留 Microsoft Store 和系统应用",
             (Language::Zh, ActionId::FlushDns) => "网页打不开时可以试试",
             (Language::Zh, ActionId::ResetNetworkStack) => "重置 Winsock 和 TCP/IP，需要重启，固定 IP 会被清除",
-            (Language::Zh, _) => "",
+            (_, ActionId::SetDnsCloudflare | ActionId::SetDnsGoogle | ActionId::SetDnsQuad9 |
+                ActionId::SetDnsDhcp | ActionId::RestoreDnsOriginal | ActionId::RestartExplorer) => self.action_info(action)[1].1,
         }
     }
 
@@ -1518,50 +1692,6 @@ impl Strings {
             Language::De => "Ihr PC erhält keine Updates mehr, auch keine Sicherheitsupdates, und der Microsoft Store lädt eventuell keine Apps mehr. Sie können das jederzeit zurücksetzen.",
             Language::Ru => "ПК перестанет получать обновления, включая исправления безопасности, а Microsoft Store может перестать скачивать приложения. Это можно отменить в любой момент.",
             Language::Zh => "电脑将不再接收任何更新，包括安全更新，Microsoft Store 也可能无法下载应用。随时可以还原。",
-        }
-    }
-
-    pub fn defender_services_warning_title(&self) -> &'static str {
-        match self.lang {
-            Language::PtBr => "Desligar o Windows Defender?",
-            Language::En => "Turn off Windows Defender?",
-            Language::Es => "¿Desactivar Windows Defender?",
-            Language::De => "Windows Defender deaktivieren?",
-            Language::Ru => "Отключить Windows Defender?",
-            Language::Zh => "关闭 Windows Defender？",
-        }
-    }
-
-    pub fn defender_services_warning_body(&self) -> &'static str {
-        match self.lang {
-            Language::PtBr => "O Defender para de proteger o PC e os serviços ficam desligados mesmo após reiniciar. Dá para reverter quando quiser.",
-            Language::En => "Defender stops protecting your PC and the services stay off even after a restart. You can revert anytime.",
-            Language::Es => "Defender deja de proteger tu PC y los servicios siguen desactivados incluso tras reiniciar. Puedes revertirlo cuando quieras.",
-            Language::De => "Defender schützt den PC nicht mehr und die Dienste bleiben auch nach einem Neustart deaktiviert. Sie können das jederzeit zurücksetzen.",
-            Language::Ru => "Defender перестаёт защищать ПК, а службы остаются отключёнными даже после перезагрузки. Это можно отменить в любой момент.",
-            Language::Zh => "Defender 将不再保护电脑，相关服务在重启后仍保持关闭。随时可以还原。",
-        }
-    }
-
-    pub fn defender_tamper_warning(&self) -> &'static str {
-        match self.lang {
-            Language::PtBr => "Proteção contra adulteração ligada. Desligue-a na Segurança do Windows para as opções valerem.",
-            Language::En => "Tamper Protection is on. Turn it off in Windows Security for the options to work.",
-            Language::Es => "Protección contra alteraciones activada. Desactívala en Seguridad de Windows para que funcionen.",
-            Language::De => "Der Manipulationsschutz ist aktiv. Deaktivieren Sie ihn in der Windows-Sicherheit.",
-            Language::Ru => "Защита от подделки включена. Отключите её в Безопасности Windows, чтобы параметры сработали.",
-            Language::Zh => "篡改防护已开启。在 Windows 安全中心中关闭它，选项才会生效。",
-        }
-    }
-
-    pub fn smartscreen_heading(&self) -> &'static str {
-        match self.lang {
-            Language::PtBr => "SmartScreen",
-            Language::En => "SmartScreen",
-            Language::Es => "SmartScreen",
-            Language::De => "SmartScreen",
-            Language::Ru => "SmartScreen",
-            Language::Zh => "SmartScreen",
         }
     }
 
@@ -1913,6 +2043,83 @@ impl Strings {
         }
     }
 
+    pub fn protection_enabled(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Ativada",
+            Language::En => "On",
+            Language::Es => "Activada",
+            Language::De => "Ein",
+            Language::Ru => "Включена",
+            Language::Zh => "已开启",
+        }
+    }
+
+    pub fn protection_disabled(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Desativada",
+            Language::En => "Off",
+            Language::Es => "Desactivada",
+            Language::De => "Aus",
+            Language::Ru => "Выключена",
+            Language::Zh => "已关闭",
+        }
+    }
+
+    pub fn scan_loading(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Verificando…",
+            Language::En => "Checking…",
+            Language::Es => "Comprobando…",
+            Language::De => "Wird geprüft…",
+            Language::Ru => "Проверка…",
+            Language::Zh => "正在检查…",
+        }
+    }
+
+    pub fn scan_partial(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Alguns itens não puderam ser verificados",
+            Language::En => "Some items could not be checked",
+            Language::Es => "No se pudieron comprobar algunos elementos",
+            Language::De => "Einige Einträge konnten nicht geprüft werden",
+            Language::Ru => "Некоторые элементы не удалось проверить",
+            Language::Zh => "部分项目无法检查",
+        }
+    }
+
+    pub fn btn_close(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Fechar",
+            Language::En => "Close",
+            Language::Es => "Cerrar",
+            Language::De => "Schließen",
+            Language::Ru => "Закрыть",
+            Language::Zh => "关闭",
+        }
+    }
+
+    pub fn apps_empty(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Nenhum aplicativo encontrado",
+            Language::En => "No apps found",
+            Language::Es => "No se encontraron aplicaciones",
+            Language::De => "Keine Apps gefunden",
+            Language::Ru => "Приложения не найдены",
+            Language::Zh => "未找到应用",
+        }
+    }
+
+    pub fn apps_partial(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Lista incompleta. Atualize para tentar de novo.",
+            Language::En => "Incomplete list. Refresh to try again.",
+            Language::Es => "Lista incompleta. Actualiza para volver a intentar.",
+            Language::De => "Liste unvollständig. Zum Wiederholen aktualisieren.",
+            Language::Ru => "Список неполный. Обновите его, чтобы повторить попытку.",
+            Language::Zh => "列表不完整。请刷新后重试。",
+        }
+    }
+
     pub fn toast_synced(&self) -> &'static str {
         match self.lang {
             Language::PtBr => "Verificação concluída",
@@ -2104,6 +2311,21 @@ impl Strings {
         }
     }
 
+    pub fn catalog_checked(&self, count: usize) -> String {
+        match self.lang {
+            Language::PtBr if count == 1 => "1 item do catálogo analisado".into(),
+            Language::PtBr => format!("{count} itens do catálogo analisados"),
+            Language::En if count == 1 => "1 catalog entry checked".into(),
+            Language::En => format!("{count} catalog entries checked"),
+            Language::Es if count == 1 => "1 entrada del catálogo revisada".into(),
+            Language::Es => format!("{count} entradas del catálogo revisadas"),
+            Language::De if count == 1 => "1 Katalogeintrag geprüft".into(),
+            Language::De => format!("{count} Katalogeinträge geprüft"),
+            Language::Ru => format!("Проверено в каталоге: {count}"),
+            Language::Zh => format!("已检查 {count} 个目录条目"),
+        }
+    }
+
     pub fn drivers_progress(&self, done: usize, total: usize) -> String {
         match self.lang {
             Language::PtBr => format!("{} de {} verificações", done, total),
@@ -2130,18 +2352,18 @@ impl Strings {
         }
     }
 
-    pub fn drivers_devices_checked(&self, count: usize) -> String {
+    pub fn drivers_devices_detected(&self, count: usize) -> String {
         match self.lang {
-            Language::PtBr if count == 1 => "1 dispositivo verificado".to_string(),
-            Language::PtBr => format!("{} dispositivos verificados", count),
-            Language::En if count == 1 => "1 device checked".to_string(),
-            Language::En => format!("{} devices checked", count),
-            Language::Es if count == 1 => "1 dispositivo revisado".to_string(),
-            Language::Es => format!("{} dispositivos revisados", count),
-            Language::De if count == 1 => "1 Gerät geprüft".to_string(),
-            Language::De => format!("{} Geräte geprüft", count),
-            Language::Ru => format!("Проверено устройств: {}", count),
-            Language::Zh => format!("已检查 {} 个设备", count),
+            Language::PtBr if count == 1 => "1 dispositivo detectado".to_string(),
+            Language::PtBr => format!("{count} dispositivos detectados"),
+            Language::En if count == 1 => "1 device detected".to_string(),
+            Language::En => format!("{count} devices detected"),
+            Language::Es if count == 1 => "1 dispositivo detectado".to_string(),
+            Language::Es => format!("{count} dispositivos detectados"),
+            Language::De if count == 1 => "1 Gerät erkannt".to_string(),
+            Language::De => format!("{count} Geräte erkannt"),
+            Language::Ru => format!("Обнаружено устройств: {count}"),
+            Language::Zh => format!("检测到 {count} 个设备"),
         }
     }
 
@@ -2274,16 +2496,16 @@ impl Strings {
                 }
             }
             Failure::Unchecked(count) => match (l, *count == 1) {
-                (Language::PtBr, true) => "1 dispositivo não foi verificado a tempo".to_string(),
-                (Language::PtBr, false) => format!("{count} dispositivos não foram verificados a tempo"),
-                (Language::En, true) => "1 device was not checked in time".to_string(),
-                (Language::En, false) => format!("{count} devices were not checked in time"),
-                (Language::Es, true) => "1 dispositivo no se revisó a tiempo".to_string(),
-                (Language::Es, false) => format!("{count} dispositivos no se revisaron a tiempo"),
-                (Language::De, true) => "1 Gerät wurde nicht rechtzeitig geprüft".to_string(),
-                (Language::De, false) => format!("{count} Geräte wurden nicht rechtzeitig geprüft"),
-                (Language::Ru, _) => format!("Не проверено вовремя устройств: {count}"),
-                (Language::Zh, _) => format!("{count} 个设备未能及时检查"),
+                (Language::PtBr, true) => "Verificação incompleta em 1 dispositivo".to_string(),
+                (Language::PtBr, false) => format!("Verificação incompleta em {count} dispositivos"),
+                (Language::En, true) => "Incomplete check for 1 device".to_string(),
+                (Language::En, false) => format!("Incomplete checks for {count} devices"),
+                (Language::Es, true) => "Revisión incompleta de 1 dispositivo".to_string(),
+                (Language::Es, false) => format!("Revisión incompleta de {count} dispositivos"),
+                (Language::De, true) => "1 Gerät nur teilweise geprüft".to_string(),
+                (Language::De, false) => format!("{count} Geräte nur teilweise geprüft"),
+                (Language::Ru, _) => format!("Проверено не полностью: {count}"),
+                (Language::Zh, _) => format!("{count} 个设备未完成检查"),
             },
             Failure::UnexpectedPage => pick(
                 "O servidor enviou uma resposta inesperada",
@@ -2662,6 +2884,22 @@ impl Strings {
                 Language::Ru => format!("Windows не удалось удалить {name}"),
                 Language::Zh => format!("Windows 无法移除 {name}"),
             },
+            UninstallError::TimedOut => match l {
+                Language::PtBr => format!("Tempo esgotado ao remover {name}. Confira a lista novamente."),
+                Language::En => format!("Timed out while removing {name}. Check the list again."),
+                Language::Es => format!("Tiempo agotado al eliminar {name}. Revisa la lista."),
+                Language::De => format!("Zeitüberschreitung beim Entfernen von {name}. Prüfen Sie die Liste."),
+                Language::Ru => format!("Истекло время удаления {name}. Проверьте список."),
+                Language::Zh => format!("删除 {name} 超时。请重新查看列表。"),
+            },
+            UninstallError::Unconfirmed => match l {
+                Language::PtBr => format!("Não foi possível confirmar a remoção de {name}."),
+                Language::En => format!("Could not confirm removal of {name}."),
+                Language::Es => format!("No se pudo confirmar la eliminación de {name}."),
+                Language::De => format!("Entfernung von {name} konnte nicht bestätigt werden."),
+                Language::Ru => format!("Не удалось подтвердить удаление {name}."),
+                Language::Zh => format!("无法确认是否已删除 {name}。"),
+            },
             UninstallError::StillInstalled => self.toast_app_kept(name),
         }
     }
@@ -2760,6 +2998,22 @@ impl Strings {
             .to_string()
         };
         match issue {
+            ActionIssue::UpdateCacheFailed => text(
+                "Não foi possível confirmar a limpeza do cache ou a restauração dos serviços.",
+                "Could not confirm cache cleanup or service restoration.",
+                "No se pudo confirmar la limpieza de la caché o la restauración de los servicios.",
+                "Cache-Bereinigung oder Wiederherstellung der Dienste konnte nicht bestätigt werden.",
+                "Не удалось подтвердить очистку кэша или восстановление служб.",
+                "无法确认缓存清理或服务恢复。",
+            ),
+            ActionIssue::ExplorerRestartFailed => text(
+                "Não foi possível confirmar o reinício do Explorador.",
+                "File Explorer restart could not be confirmed.",
+                "No se pudo confirmar el reinicio del Explorador.",
+                "Neustart des Explorers konnte nicht bestätigt werden.",
+                "Не удалось подтвердить перезапуск Проводника.",
+                "无法确认文件资源管理器是否重启。",
+            ),
             ActionIssue::Timeout => text(
                 "O Windows demorou demais para concluir esta tarefa",
                 "Windows took too long to finish this task",
@@ -3622,14 +3876,14 @@ impl Strings {
         }
     }
 
-    pub fn toast_close_blocked_installing(&self) -> &'static str {
+    pub fn toast_close_blocked(&self) -> &'static str {
         match self.lang {
-            Language::PtBr => "Aguarde a instalação terminar para fechar",
-            Language::En => "Wait for the installation to finish before closing",
-            Language::Es => "Espera a que termine la instalación para cerrar",
-            Language::De => "Warten Sie, bis die Installation abgeschlossen ist",
-            Language::Ru => "Дождитесь завершения установки, чтобы закрыть",
-            Language::Zh => "请等待安装完成后再关闭",
+            Language::PtBr => "Aguarde o fim da operação para fechar",
+            Language::En => "Wait for the operation to finish before closing",
+            Language::Es => "Espera a que termine la operación antes de cerrar",
+            Language::De => "Warten Sie vor dem Schließen, bis der Vorgang abgeschlossen ist",
+            Language::Ru => "Дождитесь завершения операции перед закрытием",
+            Language::Zh => "请等待操作完成后再关闭",
         }
     }
 
@@ -3848,30 +4102,6 @@ impl Strings {
             (Language::De, TweakId::DisableDeliveryOptP2p) => ["Die Übermittlungsoptimierung teilt Teile von Updates mit anderen PCs im Netzwerk und im Internet", "Aktiviert die Richtlinie, die dieses Teilen abschaltet. Alles wird direkt von Microsoft-Servern geladen.", "Bei mehreren PCs im Haushalt lädt jeder die vollständigen Updates selbst herunter"],
             (Language::Ru, TweakId::DisableDeliveryOptP2p) => ["Оптимизация доставки обменивается частями обновлений с другими ПК в сети и в интернете", "Включает политику, которая отключает этот обмен. Всё скачивается напрямую с серверов Microsoft.", "Если дома несколько ПК, каждый скачивает обновления целиком сам"],
             (Language::Zh, TweakId::DisableDeliveryOptP2p) => ["传递优化会与局域网和互联网上的其他电脑交换更新片段", "启用关闭这种交换的策略。所有内容都直接从 Microsoft 服务器下载。", "家中有多台电脑时，每台都要各自下载完整更新"],
-            (Language::PtBr, TweakId::DisableDefenderRealtime) => ["A proteção do Microsoft Defender que verifica arquivos no momento em que são abertos ou baixados", "Ativa as políticas que desligam a verificação em tempo real, o monitoramento de comportamento e a verificação de downloads", "O PC fica sem defesa contra vírus no momento em que eles chegam. Com a Proteção contra adulteração ligada, o Windows ignora esta opção."],
-            (Language::En, TweakId::DisableDefenderRealtime) => ["The Microsoft Defender protection that scans files the moment they are opened or downloaded", "Turns on the policies that switch off real-time scanning, behavior monitoring and download scanning", "The PC has no defense against viruses as they arrive. With Tamper Protection on, Windows ignores this option."],
-            (Language::Es, TweakId::DisableDefenderRealtime) => ["La protección de Microsoft Defender que analiza los archivos en cuanto se abren o descargan", "Activa las directivas que desactivan el análisis en tiempo real, la supervisión de comportamiento y el análisis de descargas", "El PC queda sin defensa contra virus en el momento en que llegan. Con la Protección contra alteraciones activada, Windows ignora esta opción."],
-            (Language::De, TweakId::DisableDefenderRealtime) => ["Der Schutz von Microsoft Defender, der Dateien beim Öffnen oder Herunterladen sofort prüft", "Aktiviert die Richtlinien, die Echtzeitprüfung, Verhaltensüberwachung und Downloadprüfung abschalten", "Der PC ist neuen Viren schutzlos ausgeliefert. Bei aktivem Manipulationsschutz ignoriert Windows diese Option."],
-            (Language::Ru, TweakId::DisableDefenderRealtime) => ["Защита Microsoft Defender, которая проверяет файлы в момент открытия или скачивания", "Включает политики, которые отключают проверку в реальном времени, мониторинг поведения и проверку загрузок", "ПК остаётся без защиты от вирусов в момент их появления. При включённой защите от подделки Windows игнорирует этот параметр."],
-            (Language::Zh, TweakId::DisableDefenderRealtime) => ["Microsoft Defender 在文件打开或下载时立即扫描的保护", "启用关闭实时扫描、行为监视和下载扫描的策略", "病毒出现时电脑将毫无防护。篡改防护打开时，Windows 会忽略此选项。"],
-            (Language::PtBr, TweakId::DisableDefenderServices) => ["Os serviços WinDefend e WdNisSvc executam o antivírus e a inspeção de rede do Defender", "Para os dois serviços e os deixa desativados, mesmo depois de reiniciar", "O PC fica sem antivírus nenhum, a não ser que você instale outro. A Segurança do Windows passa a mostrar alertas."],
-            (Language::En, TweakId::DisableDefenderServices) => ["The WinDefend and WdNisSvc services run the Defender antivirus and network inspection", "Stops both services and keeps them disabled, even after a restart", "The PC has no antivirus at all unless you install another one. Windows Security starts showing alerts."],
-            (Language::Es, TweakId::DisableDefenderServices) => ["Los servicios WinDefend y WdNisSvc ejecutan el antivirus y la inspección de red de Defender", "Detiene los dos servicios y los deja deshabilitados, incluso después de reiniciar", "El PC queda sin ningún antivirus, salvo que instales otro. Seguridad de Windows empieza a mostrar alertas."],
-            (Language::De, TweakId::DisableDefenderServices) => ["Die Dienste WinDefend und WdNisSvc betreiben den Virenschutz und die Netzwerkprüfung von Defender", "Beendet beide Dienste und lässt sie deaktiviert, auch nach einem Neustart", "Der PC hat gar keinen Virenschutz, außer Sie installieren einen anderen. Die Windows-Sicherheit zeigt dann Warnungen."],
-            (Language::Ru, TweakId::DisableDefenderServices) => ["Службы WinDefend и WdNisSvc отвечают за антивирус и проверку сети в Defender", "Останавливает обе службы и оставляет их отключёнными даже после перезагрузки", "ПК остаётся совсем без антивируса, если вы не установите другой. Безопасность Windows начинает показывать предупреждения."],
-            (Language::Zh, TweakId::DisableDefenderServices) => ["WinDefend 和 WdNisSvc 服务负责运行 Defender 的防病毒和网络检查", "停止这两个服务并保持禁用，重启后也一样", "除非安装其他防病毒软件，否则电脑将完全没有防病毒保护。Windows 安全中心会开始显示警报。"],
-            (Language::PtBr, TweakId::DisableDefenderTasks) => ["Tarefas agendadas do Defender que fazem verificações automáticas e manutenção", "Desativa a verificação agendada, a manutenção do cache, a limpeza e a verificação de integridade do Defender", "Ameaças que já estão no disco só são encontradas quando você fizer uma verificação manual"],
-            (Language::En, TweakId::DisableDefenderTasks) => ["Defender scheduled tasks that run automatic scans and maintenance", "Disables the Defender scheduled scan, cache maintenance, cleanup and verification tasks", "Threats already on the disk are only found when you run a manual scan"],
-            (Language::Es, TweakId::DisableDefenderTasks) => ["Tareas programadas de Defender que hacen análisis automáticos y mantenimiento", "Deshabilita el análisis programado, el mantenimiento de caché, la limpieza y la verificación de Defender", "Las amenazas que ya están en el disco solo se detectan cuando haces un análisis manual"],
-            (Language::De, TweakId::DisableDefenderTasks) => ["Geplante Aufgaben von Defender für automatische Prüfungen und Wartung", "Deaktiviert die geplante Prüfung, Cachewartung, Bereinigung und Überprüfung von Defender", "Bedrohungen, die bereits auf dem Datenträger liegen, werden nur bei einer manuellen Prüfung gefunden"],
-            (Language::Ru, TweakId::DisableDefenderTasks) => ["Задания планировщика Defender для автоматических проверок и обслуживания", "Отключает плановую проверку, обслуживание кэша, очистку и проверку целостности Defender", "Угрозы, которые уже есть на диске, найдутся только при ручной проверке"],
-            (Language::Zh, TweakId::DisableDefenderTasks) => ["Defender 执行自动扫描和维护的计划任务", "禁用 Defender 的计划扫描、缓存维护、清理和验证任务", "磁盘上已有的威胁只有在你手动扫描时才会被发现"],
-            (Language::PtBr, TweakId::DisableSmartScreen) => ["O SmartScreen avisa antes de abrir programas desconhecidos e sites perigosos", "Ativa as políticas que desligam o SmartScreen do Windows e do Edge, incluindo o bloqueio de apps potencialmente indesejados", "Downloads maliciosos e sites de phishing deixam de ser bloqueados. O Edge passa a indicar que é gerenciado."],
-            (Language::En, TweakId::DisableSmartScreen) => ["SmartScreen warns you before opening unknown programs and dangerous sites", "Turns on the policies that switch off SmartScreen in Windows and Edge, including blocking of potentially unwanted apps", "Malicious downloads and phishing sites are no longer blocked. Edge shows that it is managed."],
-            (Language::Es, TweakId::DisableSmartScreen) => ["SmartScreen avisa antes de abrir programas desconocidos y sitios peligrosos", "Activa las directivas que desactivan SmartScreen en Windows y Edge, incluido el bloqueo de apps potencialmente no deseadas", "Las descargas maliciosas y los sitios de phishing dejan de bloquearse. Edge indica que está administrado."],
-            (Language::De, TweakId::DisableSmartScreen) => ["SmartScreen warnt vor dem Öffnen unbekannter Programme und gefährlicher Websites", "Aktiviert die Richtlinien, die SmartScreen in Windows und Edge abschalten, einschließlich der Sperre potenziell unerwünschter Apps", "Schädliche Downloads und Phishing-Websites werden nicht mehr blockiert. Edge wird als verwaltet angezeigt."],
-            (Language::Ru, TweakId::DisableSmartScreen) => ["SmartScreen предупреждает перед запуском неизвестных программ и открытием опасных сайтов", "Включает политики, которые отключают SmartScreen в Windows и Edge, включая блокировку потенциально нежелательных приложений", "Вредоносные загрузки и фишинговые сайты больше не блокируются. В Edge появляется пометка об управлении."],
-            (Language::Zh, TweakId::DisableSmartScreen) => ["SmartScreen 会在打开未知程序和危险网站前发出警告", "启用关闭 Windows 和 Edge 中 SmartScreen 的策略，包括阻止可能不需要的应用", "恶意下载和钓鱼网站将不再被拦截。Edge 会显示浏览器受管理。"],
         })
     }
 

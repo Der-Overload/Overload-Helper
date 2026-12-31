@@ -1,9 +1,8 @@
-use crate::ui::theme::GlassPalette;
+use crate::ui::theme::Palette;
 use egui::emath::GuiRounding;
-use egui::epaint::{tessellator::path::rounded_rectangle, CornerRadiusF32, PathShape, PathStroke};
 use egui::{
     pos2, vec2, Align, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Layout,
-    Mesh, Pos2, Rect, ResizeDirection, Response, Sense, Shadow, Shape, Stroke, StrokeKind,
+    Pos2, Rect, ResizeDirection, Response, Sense, Shadow, Stroke, StrokeKind,
     TextureId, Ui, UiBuilder, Vec2, ViewportCommand,
 };
 
@@ -13,6 +12,9 @@ pub const LEAD_ICON_SIZE: f32 = 28.0;
 const INFO_ICON_SIZE: f32 = 14.0;
 
 pub mod icon {
+    pub const ARROW: &str = "\u{E72A}";
+    pub const DARK: &str = "\u{E708}";
+    pub const LIGHT: &str = "\u{E706}";
     pub const MINIMIZE: &str = "\u{E921}";
     pub const MAXIMIZE: &str = "\u{E922}";
     pub const RESTORE: &str = "\u{E923}";
@@ -61,70 +63,26 @@ fn hand_cursor(ui: &Ui, resp: &Response) {
     }
 }
 
-fn focus_ring(ui: &Ui, resp: &Response, rect: Rect, radius: u8, pal: &GlassPalette) {
+fn focus_ring(ui: &Ui, resp: &Response, rect: Rect, radius: u8, pal: &Palette) {
     if resp.has_focus() {
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(radius),
-            Stroke::new(1.5_f32, pal.text_secondary),
+            Stroke::new(1.5_f32, pal.accent),
             StrokeKind::Inside,
         );
     }
 }
 
-pub fn paint_background(painter: &egui::Painter, rect: Rect, pal: &GlassPalette) {
-    let mut mesh = Mesh::default();
-    mesh.colored_vertex(rect.left_top(), pal.bg_top);
-    mesh.colored_vertex(rect.right_top(), pal.bg_top);
-    mesh.colored_vertex(rect.right_bottom(), pal.bg_bottom);
-    mesh.colored_vertex(rect.left_bottom(), pal.bg_bottom);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    painter.add(Shape::mesh(mesh));
+pub fn panel(painter: &egui::Painter, rect: Rect, radius: u8, fill: Color32, border: Color32) {
+    painter.rect(rect, radius, fill, Stroke::new(1.0_f32, border), StrokeKind::Inside);
 }
 
-pub fn paint_rim(
-    painter: &egui::Painter,
-    rect: Rect,
-    radius: f32,
-    top: Color32,
-    mid: Color32,
-    bottom: Color32,
-) {
-    let inset = rect.shrink(0.5);
-    if inset.width() <= 2.0 || inset.height() <= 2.0 {
-        return;
-    }
-    let mut points = Vec::new();
-    rounded_rectangle(
-        &mut points,
-        inset,
-        CornerRadiusF32::same((radius - 0.5).max(0.0)),
-    );
-    let stroke = PathStroke::new_uv(1.0_f32, move |bounds: Rect, p: Pos2| {
-        let t = ((p.y - bounds.top()) / bounds.height().max(1.0)).clamp(0.0, 1.0);
-        if t < 0.35 {
-            top.lerp_to_gamma(mid, t / 0.35)
-        } else {
-            mid.lerp_to_gamma(bottom, (t - 0.35) / 0.65)
-        }
-    });
-    painter.add(Shape::Path(PathShape::closed_line(points, stroke)));
+fn hover_amount(ui: &Ui, resp: &Response) -> f32 {
+    ui.ctx().animate_bool_with_time(resp.id.with("hover"), resp.hovered(), 0.11)
 }
 
-pub fn paint_glass(
-    painter: &egui::Painter,
-    rect: Rect,
-    radius: u8,
-    fill: Color32,
-    border: Color32,
-    pal: &GlassPalette,
-) {
-    painter.rect_filled(rect, CornerRadius::same(radius), fill);
-    paint_rim(painter, rect, radius as f32, pal.rim_top, border, pal.rim_bottom);
-}
-
-pub fn paint_floating_glass(painter: &egui::Painter, rect: Rect, radius: u8, pal: &GlassPalette) {
+pub fn paint_popup(painter: &egui::Painter, rect: Rect, radius: u8, pal: &Palette) {
     let shadow = Shadow {
         offset: [0, 8],
         blur: 26,
@@ -132,40 +90,29 @@ pub fn paint_floating_glass(painter: &egui::Painter, rect: Rect, radius: u8, pal
         color: pal.shadow,
     };
     painter.add(shadow.as_shape(rect, CornerRadius::same(radius)));
-    paint_glass(painter, rect, radius, pal.popup, pal.card_border, pal);
+    panel(painter, rect, radius, pal.popup, pal.card_border);
 }
 
-pub fn toggle(ui: &mut Ui, on: bool, enabled: bool, pal: &GlassPalette) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(
-        vec2(40.0, 20.0),
+pub fn toggle(ui: &mut Ui, on: bool, enabled: bool, pal: &Palette) -> Response {
+    let (hit, resp) = ui.allocate_exact_size(
+        vec2(42.0, 32.0),
         if enabled { Sense::click() } else { Sense::hover() },
     );
     if enabled {
         hand_cursor(ui, &resp);
     }
-    let t = ui.ctx().animate_bool_with_time(resp.id, on, 0.12);
-    let hovered = enabled && resp.hovered();
-    let painter = ui.painter();
-    let cr = CornerRadius::same(10);
-
-    let off_fill = if hovered { pal.hover } else { pal.track };
-    let on_fill = if hovered { pal.accent_hover } else { pal.accent };
-    let mut fill = off_fill.lerp_to_gamma(on_fill, t);
-    let mut border = pal.toggle_off_border.lerp_to_gamma(on_fill, t);
-    let mut knob = pal.toggle_off_knob.lerp_to_gamma(pal.on_accent, t);
-    if !enabled {
-        fill = fill.gamma_multiply(0.4);
-        border = border.gamma_multiply(0.4);
-        knob = knob.gamma_multiply(0.4);
-    }
-
-    painter.rect_filled(rect, cr, fill);
-    painter.rect_stroke(rect, cr, Stroke::new(1.0_f32, border), StrokeKind::Inside);
-
-    let knob_r = if hovered { 6.0 } else { 5.0 } + t;
-    let x = egui::lerp((rect.left() + 10.0)..=(rect.right() - 10.0), t);
-    painter.circle_filled(pos2(x, rect.center().y), knob_r, knob);
-    focus_ring(ui, &resp, rect.expand(3.0), 13, pal);
+    let t = ui.ctx().animate_bool_with_time(resp.id.with("checked"), on, 0.15);
+    let hover = if enabled { hover_amount(ui, &resp) } else { 0.0 };
+    let accent = pal.accent.lerp_to_gamma(pal.accent_hover, hover);
+    let alpha = if enabled { 1.0 } else { 0.48 };
+    let fill = pal.track.lerp_to_gamma(accent, t).gamma_multiply(alpha);
+    let border = pal.toggle_off_border.lerp_to_gamma(accent, t).gamma_multiply(alpha);
+    let knob = pal.toggle_off_knob.lerp_to_gamma(pal.on_accent, t).gamma_multiply(alpha);
+    let rect = Rect::from_center_size(hit.center(), vec2(40.0, 22.0));
+    panel(ui.painter(), rect, 11, fill, border);
+    let x = egui::lerp((rect.left() + 11.0)..=(rect.right() - 11.0), t);
+    ui.painter().circle_filled(pos2(x, rect.center().y), 7.0 + hover * 0.7, knob);
+    focus_ring(ui, &resp, rect.expand(3.0), 14, pal);
     resp
 }
 
@@ -178,8 +125,8 @@ pub enum ButtonStyle {
 pub fn button_width(ui: &Ui, label: &str) -> f32 {
     let g = ui
         .painter()
-        .layout_no_wrap(label.to_owned(), FontId::proportional(13.0), Color32::WHITE);
-    (g.size().x + 32.0).max(84.0)
+        .layout_no_wrap(label.to_owned(), semibold(13.0), Color32::WHITE);
+    (g.size().x + 30.0).max(76.0)
 }
 
 pub fn button(
@@ -187,7 +134,7 @@ pub fn button(
     label: &str,
     style: ButtonStyle,
     enabled: bool,
-    pal: &GlassPalette,
+    pal: &Palette,
 ) -> Response {
     let width = button_width(ui, label);
     let (rect, resp) = ui.allocate_exact_size(
@@ -197,49 +144,28 @@ pub fn button(
     if enabled {
         hand_cursor(ui, &resp);
     }
-    let hovered = enabled && resp.hovered();
-    let painter = ui.painter();
-    let fg = match (style, enabled) {
-        (_, false) => pal.text_muted,
-        (ButtonStyle::Primary, true) => pal.on_accent,
-        (ButtonStyle::Secondary, true) => pal.text,
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    let t = if enabled { hover_amount(ui, &resp) } else { 0.0 };
+    let face = if resp.is_pointer_button_down_on() { rect.shrink(1.0) } else { rect };
+    let (fill, border, fg) = match (style, enabled) {
+        (_, false) => (pal.track, pal.card_border, pal.text_muted),
+        (ButtonStyle::Primary, true) => {
+            let bg = pal.accent.lerp_to_gamma(pal.accent_hover, t);
+            (bg, bg, pal.on_accent)
+        }
+        (ButtonStyle::Secondary, true) => (
+            pal.track.lerp_to_gamma(pal.hover, t),
+            pal.card_border.lerp_to_gamma(pal.toggle_off_border, t),
+            pal.text,
+        ),
     };
-    match style {
-        ButtonStyle::Primary => {
-            let fill = if !enabled {
-                pal.accent.gamma_multiply(0.35)
-            } else if hovered {
-                pal.accent_hover
-            } else {
-                pal.accent
-            };
-            painter.rect_filled(rect, CornerRadius::same(16), fill);
-            paint_rim(
-                painter,
-                rect,
-                16.0,
-                Color32::from_rgba_premultiplied(60, 60, 60, 60),
-                Color32::TRANSPARENT,
-                Color32::TRANSPARENT,
-            );
-        }
-        ButtonStyle::Secondary => {
-            let fill = if hovered { pal.card_hover } else { pal.card };
-            paint_glass(painter, rect, 16, fill, pal.card_border, pal);
-        }
-    }
-    painter.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        FontId::proportional(13.0),
-        fg,
-    );
-    focus_ring(ui, &resp, rect.expand(3.0), 19, pal);
+    panel(ui.painter(), face, 7, fill, border);
+    ui.painter().text(face.center(), Align2::CENTER_CENTER, label, semibold(13.0), fg);
+    focus_ring(ui, &resp, rect.expand(2.0), 9, pal);
     resp
 }
 
-pub fn icon_button(ui: &mut Ui, glyph: &str, enabled: bool, pal: &GlassPalette) -> Response {
+pub fn icon_button(ui: &mut Ui, glyph: &str, enabled: bool, pal: &Palette) -> Response {
     let (rect, resp) = ui.allocate_exact_size(
         vec2(32.0, 32.0),
         if enabled { Sense::click() } else { Sense::hover() },
@@ -268,7 +194,7 @@ pub fn caption_button(
     glyph: &str,
     size: Vec2,
     is_close: bool,
-    pal: &GlassPalette,
+    pal: &Palette,
 ) -> Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let painter = ui.painter();
@@ -312,7 +238,7 @@ pub fn chip_at(
     glyph: &str,
     label: &str,
     enabled: bool,
-    pal: &GlassPalette,
+    pal: &Palette,
 ) -> Response {
     let resp = ui.interact(
         rect,
@@ -324,8 +250,10 @@ pub fn chip_at(
     }
     let hovered = enabled && resp.hovered();
     let painter = ui.painter();
-    let fill = if hovered { pal.card_hover } else { pal.card };
-    paint_glass(painter, rect, (rect.height() * 0.5) as u8, fill, pal.card_border, pal);
+    let t = if enabled { hover_amount(ui, &resp) } else { 0.0 };
+    let fill = pal.card.lerp_to_gamma(pal.hover, t);
+    panel(painter, rect, 8, fill, pal.card_border.lerp_to_gamma(pal.accent, t * 0.7));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
     let fg = if enabled { pal.text } else { pal.text_muted };
     let glyph_color = if enabled { pal.text_secondary } else { pal.text_muted };
     painter.text(
@@ -333,7 +261,7 @@ pub fn chip_at(
         Align2::CENTER_CENTER,
         glyph,
         icon_font(14.0),
-        if hovered { pal.text } else { glyph_color },
+        if hovered { pal.accent } else { glyph_color },
     );
     painter.text(
         pos2(rect.left() + 16.0 + 14.0 + 8.0, rect.center().y),
@@ -342,80 +270,41 @@ pub fn chip_at(
         FontId::proportional(13.0),
         fg,
     );
-    let radius = (rect.height() * 0.5) as u8;
-    focus_ring(ui, &resp, rect.expand(3.0), radius.saturating_add(3), pal);
+    focus_ring(ui, &resp, rect.expand(2.0), 9, pal);
     resp
 }
 
 pub fn nav_item(
     ui: &mut Ui,
     glyph: &str,
-    label: Option<&str>,
-    count: usize,
+    label: &str,
+    height: f32,
     selected: bool,
-    pal: &GlassPalette,
+    pal: &Palette,
 ) -> Response {
-    let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 38.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, label));
     hand_cursor(ui, &resp);
     let painter = ui.painter();
-    let cr = CornerRadius::same(10);
-    if selected {
-        painter.rect_filled(rect, cr, pal.selected);
-        let ind = Rect::from_center_size(pos2(rect.left() + 4.5, rect.center().y), vec2(3.0, 16.0));
-        painter.rect_filled(ind, CornerRadius::same(2), pal.accent);
-    } else if resp.hovered() {
-        painter.rect_filled(rect, cr, pal.hover);
-    }
-    let fg = if selected || resp.hovered() {
-        pal.text
-    } else {
-        pal.text_secondary
+    let active = ui.ctx().animate_bool_with_time(resp.id.with("active"), selected, 0.14);
+    let hover = hover_amount(ui, &resp);
+    let fill = pal.rail.lerp_to_gamma(pal.hover, hover * 0.68).lerp_to_gamma(pal.selected, active);
+    let fg = pal.text_secondary.lerp_to_gamma(pal.text, hover).lerp_to_gamma(pal.accent, active);
+    painter.rect_filled(rect, 8, fill);
+    let y = rect.center().y;
+    painter.text(pos2(rect.left() + 22.0, y), Align2::CENTER_CENTER, glyph, icon_font(16.0), fg);
+    let max_w = rect.width() - 48.0;
+    let mut font_size = 14.0;
+    let galley = loop {
+        let font = if selected { semibold(font_size) } else { FontId::proportional(font_size) };
+        let galley = painter.layout_no_wrap(label.to_owned(), font, fg);
+        if galley.size().x <= max_w || font_size <= 11.0 {
+            break galley;
+        }
+        font_size -= 0.5;
     };
-    match label {
-        Some(text) => {
-            painter.text(
-                pos2(rect.left() + 24.0, rect.center().y),
-                Align2::CENTER_CENTER,
-                glyph,
-                icon_font(16.0),
-                fg,
-            );
-            let count_w = if count > 0 { 26.0 } else { 0.0 };
-            let max_w = (rect.width() - 46.0 - 10.0 - count_w).max(20.0);
-            let galley = painter.layout(
-                text.to_owned(),
-                FontId::proportional(13.5),
-                fg,
-                f32::INFINITY,
-            );
-            let clipped = painter.with_clip_rect(Rect::from_min_size(
-                pos2(rect.left() + 46.0, rect.top()),
-                vec2(max_w, rect.height()),
-            ));
-            clipped.galley(
-                pos2(rect.left() + 46.0, rect.center().y - galley.size().y * 0.5),
-                galley,
-                fg,
-            );
-            if count > 0 {
-                painter.text(
-                    pos2(rect.right() - 12.0, rect.center().y),
-                    Align2::RIGHT_CENTER,
-                    count.to_string(),
-                    FontId::proportional(12.0),
-                    pal.text_muted,
-                );
-            }
-        }
-        None => {
-            painter.text(rect.center(), Align2::CENTER_CENTER, glyph, icon_font(16.0), fg);
-            if count > 0 {
-                painter.circle_filled(pos2(rect.right() - 10.0, rect.top() + 10.0), 3.0, pal.accent);
-            }
-        }
-    }
-    focus_ring(ui, &resp, rect, 10, pal);
+    painter.galley(pos2(rect.left() + 41.0, y - galley.size().y * 0.5), galley, fg);
+    focus_ring(ui, &resp, rect, 8, pal);
     resp
 }
 
@@ -431,7 +320,7 @@ pub fn paint_tag(painter: &egui::Painter, left_center: Pos2, text: &str, color: 
     let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(11.0), color);
     let w = galley.size().x + 14.0;
     let rect = Rect::from_min_size(pos2(left_center.x, left_center.y - 9.0), vec2(w, 18.0));
-    painter.rect_filled(rect, CornerRadius::same(9), color.gamma_multiply(0.14));
+    painter.rect_filled(rect, CornerRadius::same(5), color.gamma_multiply(0.11));
     painter.galley(
         pos2(rect.left() + 7.0, rect.center().y - galley.size().y * 0.5),
         galley,
@@ -440,29 +329,28 @@ pub fn paint_tag(painter: &egui::Painter, left_center: Pos2, text: &str, color: 
     w
 }
 
-pub fn section_label(ui: &mut Ui, text: &str, pal: &GlassPalette) {
+pub fn section_label(ui: &mut Ui, text: &str, pal: &Palette) {
     ui.add_space(4.0);
-    ui.label(egui::RichText::new(text).font(semibold(13.0)).color(pal.text_secondary));
+    ui.label(egui::RichText::new(text).font(semibold(16.0)).color(pal.text));
     ui.add_space(6.0);
 }
 
-pub fn page_title(ui: &mut Ui, text: &str, pal: &GlassPalette) {
-    ui.label(egui::RichText::new(text).font(semibold(26.0)).color(pal.text));
+pub fn page_title(ui: &mut Ui, text: &str, pal: &Palette) {
+    ui.label(egui::RichText::new(text).font(semibold(28.0)).color(pal.text));
     ui.add_space(18.0);
 }
 
-pub fn group<R>(ui: &mut Ui, pal: &GlassPalette, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub fn group<R>(ui: &mut Ui, pal: &Palette, add: impl FnOnce(&mut Ui) -> R) -> R {
     let inner = egui::Frame::new()
         .fill(pal.card)
-        .corner_radius(CornerRadius::same(14))
+        .corner_radius(CornerRadius::same(12))
+        .stroke(Stroke::new(1.0_f32, pal.card_border))
         .inner_margin(egui::Margin::ZERO)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.set_width(ui.available_width());
             add(ui)
         });
-    let rect = inner.response.rect;
-    paint_rim(ui.painter(), rect, 14.0, pal.rim_top, pal.card_border, pal.rim_bottom);
     inner.inner
 }
 
@@ -485,7 +373,7 @@ pub fn row<R>(
     ui: &mut Ui,
     first: bool,
     spec: RowSpec<'_>,
-    pal: &GlassPalette,
+    pal: &Palette,
     controls: impl FnOnce(&mut Ui) -> R,
 ) -> R {
     row_body(ui, first, None, spec, pal, controls)
@@ -496,7 +384,7 @@ pub fn row_with_lead<R>(
     first: bool,
     lead: RowLead<'_>,
     spec: RowSpec<'_>,
-    pal: &GlassPalette,
+    pal: &Palette,
     controls: impl FnOnce(&mut Ui) -> R,
 ) -> R {
     row_body(ui, first, Some(lead), spec, pal, controls)
@@ -507,7 +395,7 @@ fn row_body<R>(
     first: bool,
     lead: Option<RowLead<'_>>,
     spec: RowSpec<'_>,
-    pal: &GlassPalette,
+    pal: &Palette,
     controls: impl FnOnce(&mut Ui) -> R,
 ) -> R {
     let pad_x = 18.0;
@@ -515,7 +403,9 @@ fn row_body<R>(
     let gap = 16.0;
     let lead_w = if lead.is_some() { LEAD_ICON_SIZE + 14.0 } else { 0.0 };
     let w = ui.available_width();
-    let text_w = (w - pad_x * 2.0 - lead_w - spec.controls_w - gap).max(80.0);
+    let inline_space = w - pad_x * 2.0 - lead_w - spec.controls_w - gap;
+    let stacked = spec.controls_w > 0.0 && inline_space < 230.0;
+    let text_w = if stacked || spec.controls_w == 0.0 { w - pad_x * 2.0 - lead_w } else { inline_space };
     let title_color = if spec.dim { pal.text_muted } else { pal.text };
 
     let painter = ui.painter().clone();
@@ -525,27 +415,48 @@ fn row_body<R>(
         .map(|(t, _)| tag_width(&painter, t) + 6.0)
         .sum();
     let info_w = if spec.info.is_empty() { 0.0 } else { INFO_ICON_SIZE + 6.0 };
+    let tags_below = tags_w > 0.0 && text_w - tags_w - info_w < 210.0;
+    let inline_tags = if tags_below { 0.0 } else { tags_w };
     let title_g = painter.layout(
         spec.title.to_owned(),
-        FontId::proportional(14.0),
+        semibold(14.5),
         title_color,
-        (text_w - tags_w - info_w - 2.0).max(60.0),
+        (text_w - inline_tags - info_w - 4.0).max(60.0),
     );
     let desc_g = if spec.desc.is_empty() {
         None
     } else {
         Some(painter.layout(
             spec.desc.to_owned(),
-            FontId::proportional(12.5),
+            FontId::proportional(13.0),
             pal.text_secondary,
             text_w,
         ))
     };
     let title_h = title_g.size().y;
-    let text_h = title_h + desc_g.as_ref().map(|g| 3.0 + g.size().y).unwrap_or(0.0);
-    let h = (text_h + pad_y * 2.0).max(62.0);
+    let mut tag_offsets = Vec::new();
+    let mut tag_h = 0.0;
+    if tags_below {
+        let mut x = 0.0;
+        tag_h = 23.0;
+        for (label, _) in spec.tags {
+            let width = tag_width(&painter, label);
+            if x > 0.0 && x + width > text_w {
+                x = 0.0;
+                tag_h += 23.0;
+            }
+            tag_offsets.push(vec2(x, tag_h - 9.0));
+            x += width + 6.0;
+        }
+    }
+    let text_h = title_h + tag_h + desc_g.as_ref().map(|g| 4.0 + g.size().y).unwrap_or(0.0);
+    let controls_h = if stacked { 44.0 } else { 0.0 };
+    let h = (text_h + pad_y * 2.0 + controls_h).max(60.0);
 
-    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+    if response.contains_pointer() {
+        painter.rect_filled(rect.shrink(3.0), 8, pal.card_hover);
+    }
     if !first {
         painter.hline(
             (rect.left() + pad_x)..=(rect.right() - pad_x),
@@ -555,7 +466,7 @@ fn row_body<R>(
     }
 
     if let Some(lead) = lead {
-        let center = pos2(rect.left() + pad_x + LEAD_ICON_SIZE * 0.5, rect.center().y);
+        let center = pos2(rect.left() + pad_x + LEAD_ICON_SIZE * 0.5, rect.center().y - controls_h * 0.5);
         match lead {
             RowLead::Texture(id, size) => {
                 let min = (center - size * 0.5).round_to_pixels(ui.pixels_per_point());
@@ -574,7 +485,7 @@ fn row_body<R>(
     }
 
     let text_left = rect.left() + pad_x + lead_w;
-    let text_top = rect.center().y - text_h * 0.5;
+    let text_top = rect.center().y - (text_h + controls_h) * 0.5;
     let title_pos = pos2(text_left, text_top);
     let (last_right, last_cy) = title_g
         .rows
@@ -590,31 +501,56 @@ fn row_body<R>(
             title_pos.y + last_cy,
         );
         let hit = Rect::from_center_size(center, Vec2::splat(INFO_ICON_SIZE + 6.0));
-        let resp = ui.interact(hit, ui.id().with(("row_info", spec.info[0].1)), Sense::hover());
-        let color = if resp.hovered() { pal.text } else { pal.text_muted };
+        let resp = ui.interact(hit, response.id.with("info"), Sense::click());
+        let popup = resp.id.with("details");
+        hand_cursor(ui, &resp);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, spec.title));
+        if resp.clicked() {
+            ui.memory_mut(|mem| mem.toggle_popup(popup));
+        }
+        let pinned = ui.memory(|mem| mem.is_popup_open(popup));
+        let color = if pinned || resp.has_focus() { pal.accent } else if resp.hovered() { pal.text } else { pal.text_muted };
         painter.text(center, Align2::CENTER_CENTER, icon::INFO, icon_font(INFO_ICON_SIZE), color);
-        resp.on_hover_ui(|ui| info_tooltip(ui, spec.info, pal));
+        focus_ring(ui, &resp, hit, 8, pal);
+        if pinned {
+            egui::popup_below_widget(ui, popup, &resp, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+                ui.set_width(320.0);
+                info_tooltip(ui, spec.info, pal);
+            });
+        } else {
+            resp.on_hover_ui(|ui| info_tooltip(ui, spec.info, pal));
+        }
         tx += INFO_ICON_SIZE + 6.0;
     }
-    for (text, color) in spec.tags {
-        let tw = paint_tag(&painter, pos2(tx, title_pos.y + last_cy), text, *color);
+    for (i, (text, color)) in spec.tags.iter().enumerate() {
+        let at = if tags_below {
+            pos2(text_left, text_top + title_h) + tag_offsets[i]
+        } else {
+            pos2(tx, title_pos.y + last_cy)
+        };
+        let tw = paint_tag(&painter, at, text, *color);
         tx += tw + 6.0;
     }
 
     if let Some(g) = desc_g {
         painter.galley(
-            pos2(text_left, text_top + title_h + 3.0),
+            pos2(text_left, text_top + title_h + tag_h + 4.0),
             g,
             pal.text_secondary,
         );
     }
 
-    let controls_rect = Rect::from_min_max(
-        pos2(rect.right() - pad_x - spec.controls_w, rect.top()),
-        pos2(rect.right() - pad_x, rect.bottom()),
-    );
+    let controls_rect = if stacked {
+        Rect::from_min_size(pos2(text_left, rect.bottom() - pad_y - 34.0), vec2(spec.controls_w, 34.0))
+    } else {
+        Rect::from_min_max(
+            pos2(rect.right() - pad_x - spec.controls_w, rect.top()),
+            pos2(rect.right() - pad_x, rect.bottom()),
+        )
+    };
     let mut child = ui.new_child(
         UiBuilder::new()
+            .id_salt(response.id)
             .max_rect(controls_rect)
             .layout(Layout::right_to_left(Align::Center)),
     );
@@ -622,7 +558,7 @@ fn row_body<R>(
     controls(&mut child)
 }
 
-fn info_tooltip(ui: &mut Ui, sections: &[(&str, &str)], pal: &GlassPalette) {
+fn info_tooltip(ui: &mut Ui, sections: &[(&str, &str)], pal: &Palette) {
     ui.set_max_width(320.0);
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(6, 4))
@@ -642,7 +578,7 @@ pub fn segmented(
     ui: &mut Ui,
     options: &[&str],
     selected: usize,
-    pal: &GlassPalette,
+    pal: &Palette,
 ) -> Option<usize> {
     let painter = ui.painter().clone();
     let widths: Vec<f32> = options
@@ -657,10 +593,10 @@ pub fn segmented(
         .collect();
     let total: f32 = widths.iter().sum::<f32>() + 6.0;
     let (rect, _) = ui.allocate_exact_size(vec2(total, 34.0), Sense::hover());
-    painter.rect_filled(rect, CornerRadius::same(17), pal.track);
+    painter.rect_filled(rect, CornerRadius::same(9), pal.track);
     painter.rect_stroke(
         rect,
-        CornerRadius::same(17),
+        CornerRadius::same(9),
         Stroke::new(1.0_f32, pal.card_border),
         StrokeKind::Inside,
     );
@@ -672,23 +608,27 @@ pub fn segmented(
         let resp = ui.interact(seg, ui.id().with(("seg", idx, *label)), Sense::click());
         hand_cursor(ui, &resp);
         let is_sel = idx == selected;
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, is_sel, *label));
         if is_sel {
-            paint_glass(&painter, seg, 14, pal.card_hover, pal.card_border, pal);
+            panel(&painter, seg, 6, pal.selected, pal.accent.gamma_multiply(0.28));
+            painter.hline((seg.left() + 10.0)..=(seg.right() - 10.0), seg.bottom() - 1.0, Stroke::new(2.0_f32, pal.accent));
         } else if resp.hovered() {
-            painter.rect_filled(seg, CornerRadius::same(14), pal.hover);
+            painter.rect_filled(seg, CornerRadius::same(6), pal.hover);
         }
         painter.text(
             seg.center(),
             Align2::CENTER_CENTER,
             *label,
             FontId::proportional(13.0),
-            if is_sel || resp.hovered() {
+            if is_sel {
+                pal.accent
+            } else if resp.hovered() {
                 pal.text
             } else {
                 pal.text_secondary
             },
         );
-        focus_ring(ui, &resp, seg, 14, pal);
+        focus_ring(ui, &resp, seg, 6, pal);
         if resp.clicked() && !is_sel {
             clicked = Some(idx);
         }
@@ -697,7 +637,7 @@ pub fn segmented(
     clicked
 }
 
-pub fn keycap_row(ui: &mut Ui, first: bool, keys: &str, label: &str, pal: &GlassPalette) {
+pub fn keycap_row(ui: &mut Ui, first: bool, keys: &str, label: &str, pal: &Palette) {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
     let painter = ui.painter();

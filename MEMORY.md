@@ -83,3 +83,13 @@
 5. Toasts must not contradict titles: "Aplicado: Desativar X", never "Ativado: Desativar X".
 6. Never promise "tudo pode ser desfeito": Copilot removal revert does not reinstall the app.
 7. After any copy change, screenshot RU and DE: sidebar labels clip at ~134px when a count badge shows.
+
+## Scan and release checks
+
+- Keep the Windows compatibility and DPI manifest in test builds. A missing compatibility declaration can make Windows report version 6.2. Verify that a GNU release contains only one application manifest.
+- Give the QA package its own Cargo package name and target directory when it has a different build script. Check the embedded manifest before distributing the binary.
+- Keep test profiles, backups and history in isolated folders. Finish the live test process before relinking the same test binary on Windows.
+- Measure first visible results and final status separately. A fast partial response is still incomplete. Compare identical scan coverage and record unavailable sources.
+- Do not replace a pending confirmation with a worker result. Test cancellation, out-of-order replies, partial reads and exit with writes in progress.
+- An unreadable registry value is different from an absent value. Preserve the original data on read failure. Masked defaults and unconfirmed operations must not appear as verified results.
+- Check idle repaint requests as well as frame times. An animated spinner can redraw the entire window while the catalog is idle.

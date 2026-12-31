@@ -345,6 +345,9 @@ pub fn list_startup_items() -> Result<Vec<StartupItem>, String> {
 }
 
 pub fn set_startup_enabled(item: &StartupItem, enable: bool) -> Result<StartupStatus, StartupError> {
+    if item.has_backup_conflict {
+        return Err(StartupError::EntryExists);
+    }
     if item.status == StartupStatus::DisabledByWindows {
         return Err(StartupError::DisabledByWindows);
     }
@@ -763,43 +766,33 @@ fn merge_backed_up_items(
     }
 }
 
-fn write_file_atomic(dir: &Path, final_path: &Path, data: &[u8]) -> Result<(), StartupError> {
+fn create_record(dir: &Path, final_path: &Path, record: &StartupBackupRecord) -> Result<(), StartupError> {
+    use windows_sys::Win32::Storage::FileSystem::MoveFileW;
+
+    let data = serde_json::to_vec_pretty(record).map_err(|e| StartupError::Windows(e.to_string()))?;
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_path = dir.join(format!("startup.{}.{}.tmp", std::process::id(), seq));
+    let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp_path)?;
     let write_res = (|| -> io::Result<()> {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)?;
-        f.write_all(data)?;
+        f.write_all(&data)?;
         f.sync_all()?;
         drop(f);
-        fs::rename(&tmp_path, final_path)
+        let source: Vec<u16> = tmp_path.as_os_str().encode_wide().chain([0]).collect();
+        let target: Vec<u16> = final_path.as_os_str().encode_wide().chain([0]).collect();
+        if unsafe { MoveFileW(source.as_ptr(), target.as_ptr()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     })();
     if let Err(e) = write_res {
         let _ = fs::remove_file(&tmp_path);
-        return Err(e.into());
+        return Err(if e.kind() == io::ErrorKind::AlreadyExists {
+            StartupError::EntryExists
+        } else {
+            e.into()
+        });
     }
     Ok(())
-}
-
-fn read_previous_record(record_path: &Path) -> Result<Option<Vec<u8>>, StartupError> {
-    match fs::read(record_path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-    }
-}
-
-fn put_back_previous_record(dir: &Path, record_path: &Path, previous: Option<&[u8]>) {
-    match previous {
-        Some(bytes) => {
-            let _ = write_file_atomic(dir, record_path, bytes);
-        }
-        None => {
-            let _ = fs::remove_file(record_path);
-        }
-    }
 }
 
 fn load_record(
@@ -914,30 +907,32 @@ fn disable_registry_item(
     backup_dirs.ensure()?;
 
     let key = open_run_key(location, true).map_err(missing_or)?;
-    let raw_val = key.get_raw_value(entry_name).map_err(missing_or)?;
-    let reg_kind = RegStringKind::from_reg_type(raw_val.vtype).ok_or(StartupError::Unsupported)?;
-
     let id = canonical_id(location, entry_name);
     let key_hash = hash_canonical_id(&id);
     let record_path = backup_dirs.record_path(&key_hash);
-    let previous = read_previous_record(&record_path)?;
-
-    let record = StartupBackupRecord {
-        version: BACKUP_VERSION,
-        location,
-        entry_name: entry_name.to_string(),
-        reg_kind: Some(reg_kind),
-        raw_bytes: Some(raw_val.bytes),
-        backup_file: None,
+    let record = match load_record(&record_path, location, entry_name) {
+        Ok(record) => record,
+        Err(StartupError::BackupMissing) => {
+            let raw = key.get_raw_value(entry_name).map_err(missing_or)?;
+            let kind = RegStringKind::from_reg_type(raw.vtype).ok_or(StartupError::Unsupported)?;
+            let record = StartupBackupRecord {
+                version: BACKUP_VERSION,
+                location,
+                entry_name: entry_name.to_string(),
+                reg_kind: Some(kind),
+                raw_bytes: Some(raw.bytes),
+                backup_file: None,
+            };
+            create_record(&backup_dirs.items, &record_path, &record)?;
+            record
+        }
+        Err(e) => return Err(e),
     };
-    let json = serde_json::to_vec_pretty(&record).map_err(|e| StartupError::Windows(e.to_string()))?;
-    write_file_atomic(&backup_dirs.items, &record_path, &json)?;
-
-    if let Err(e) = key.delete_value(entry_name) {
-        put_back_previous_record(&backup_dirs.items, &record_path, previous.as_deref());
-        return Err(e.into());
+    let live = key.get_raw_value(entry_name).map_err(missing_or)?;
+    if !registry_value_matches(&live, &record) {
+        return Err(StartupError::EntryExists);
     }
-    Ok(())
+    key.delete_value(entry_name).map_err(missing_or)
 }
 
 fn enable_registry_item(
@@ -991,50 +986,32 @@ fn disable_folder_item_in(
     let id = canonical_id(location, entry_name);
     let key_hash = hash_canonical_id(&id);
     let record_path = backup_dirs.record_path(&key_hash);
-    let previous = read_previous_record(&record_path)?;
-    let stale_payload = previous
-        .as_deref()
-        .and_then(|raw| serde_json::from_slice::<StartupBackupRecord>(raw).ok())
-        .filter(|old| {
-            validate_backup_record(old).is_ok()
-                && old.location == location
-                && old.entry_name.to_lowercase() == entry_name.to_lowercase()
-        })
-        .and_then(|old| record_payload(&old, backup_dirs));
-    let payload_rel = backup_dirs.free_payload_name(&key_hash)?;
-    let payload_path = backup_dirs.payload_path(&payload_rel)?;
-
-    copy_startup_file(&live_path, &payload_path)?;
-
-    let record = StartupBackupRecord {
-        version: BACKUP_VERSION,
-        location,
-        entry_name: entry_name.to_string(),
-        reg_kind: None,
-        raw_bytes: None,
-        backup_file: Some(payload_rel),
-    };
-    let json = match serde_json::to_vec_pretty(&record) {
-        Ok(j) => j,
-        Err(e) => {
-            let _ = fs::remove_file(&payload_path);
-            return Err(StartupError::Windows(e.to_string()));
+    let payload_path = match load_record(&record_path, location, entry_name) {
+        Ok(record) => record_payload(&record, backup_dirs).ok_or(StartupError::BackupInvalid)?,
+        Err(StartupError::BackupMissing) => {
+            let payload_rel = backup_dirs.free_payload_name(&key_hash)?;
+            let payload_path = backup_dirs.payload_path(&payload_rel)?;
+            copy_startup_file(&live_path, &payload_path)?;
+            let record = StartupBackupRecord {
+                version: BACKUP_VERSION,
+                location,
+                entry_name: entry_name.to_string(),
+                reg_kind: None,
+                raw_bytes: None,
+                backup_file: Some(payload_rel),
+            };
+            if let Err(e) = create_record(&backup_dirs.items, &record_path, &record) {
+                let _ = fs::remove_file(&payload_path);
+                return Err(e);
+            }
+            payload_path
         }
+        Err(e) => return Err(e),
     };
-    if let Err(e) = write_file_atomic(&backup_dirs.items, &record_path, &json) {
-        let _ = fs::remove_file(&payload_path);
-        return Err(e);
+    if !files_equal(&live_path, &payload_path) {
+        return Err(StartupError::EntryExists);
     }
-
-    if let Err(e) = fs::remove_file(&live_path) {
-        put_back_previous_record(&backup_dirs.items, &record_path, previous.as_deref());
-        let _ = fs::remove_file(&payload_path);
-        return Err(e.into());
-    }
-    if let Some(stale) = stale_payload.filter(|stale| *stale != payload_path) {
-        let _ = fs::remove_file(stale);
-    }
-    Ok(())
+    fs::remove_file(&live_path).map_err(missing_or)
 }
 
 fn enable_folder_item_in(
@@ -1610,6 +1587,9 @@ mod tests {
         )
         .unwrap();
         fs::write(&shortcut_path, original).unwrap();
+        if has_zone_stream {
+            fs::write(&zone_path, zone).unwrap();
+        }
         enable_folder_item_in(
             StartupLocation::UserStartupFolder,
             &startup_dir,
@@ -1628,26 +1608,67 @@ mod tests {
             &backup_dirs,
         )
         .unwrap();
-        fs::write(&shortcut_path, b"recreated by app").unwrap();
-        disable_folder_item_in(
-            StartupLocation::UserStartupFolder,
-            &startup_dir,
-            "Example.url",
-            &backup_dirs,
-        )
-        .unwrap();
-        assert!(!shortcut_path.exists());
+        let location = StartupLocation::UserStartupFolder;
+        let hash = hash_canonical_id(&canonical_id(location, "Example.url"));
+        let record_path = backup_dirs.record_path(&hash);
+        let saved_record = fs::read(&record_path).unwrap();
+        let record = load_record(&record_path, location, "Example.url").unwrap();
+        let payload = record_payload(&record, &backup_dirs).unwrap();
+        let recreated = b"[InternetShortcut]\r\nURL=https://example.org\r\n";
+        fs::write(&shortcut_path, recreated).unwrap();
+        assert_eq!(
+            disable_folder_item_in(location, &startup_dir, "Example.url", &backup_dirs),
+            Err(StartupError::EntryExists)
+        );
+        assert_eq!(fs::read(&shortcut_path).unwrap(), recreated);
+        assert_eq!(fs::read(&record_path).unwrap(), saved_record);
+        assert_eq!(fs::read(&payload).unwrap(), original);
         assert_eq!(fs::read_dir(&backup_dirs.items).unwrap().count(), 1);
         assert_eq!(fs::read_dir(&backup_dirs.files).unwrap().count(), 1);
-        enable_folder_item_in(
-            StartupLocation::UserStartupFolder,
-            &startup_dir,
-            "Example.url",
-            &backup_dirs,
-        )
-        .unwrap();
-        assert_eq!(fs::read(&shortcut_path).unwrap(), b"recreated by app");
+        fs::remove_file(&shortcut_path).unwrap();
+        enable_folder_item_in(location, &startup_dir, "Example.url", &backup_dirs).unwrap();
+        assert_eq!(fs::read(&shortcut_path).unwrap(), original);
+        if has_zone_stream {
+            assert_eq!(fs::read(&zone_path).unwrap(), zone);
+        }
+        assert_eq!(fs::read_dir(&backup_dirs.items).unwrap().count(), 0);
         assert_eq!(fs::read_dir(&backup_dirs.files).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn registry_backup_preserves_type_and_bytes_on_conflict() {
+        let tmp = TempDir::new("registry_conflict");
+        let dirs = BackupDirs::from_root(tmp.path().join("Backup"));
+        dirs.ensure().unwrap();
+        let location = StartupLocation::HkcuRun;
+        let path = dirs.record_path(&hash_canonical_id(&canonical_id(location, "Demo")));
+        let original = StartupBackupRecord {
+            version: BACKUP_VERSION,
+            location,
+            entry_name: "Demo".to_string(),
+            reg_kind: Some(RegStringKind::ExpandSz),
+            raw_bytes: Some(vec![65, 0, 0, 0]),
+            backup_file: None,
+        };
+        create_record(&dirs.items, &path, &original).unwrap();
+        let mut changed = original.clone();
+        changed.raw_bytes = Some(vec![66, 0, 0, 0]);
+        assert_eq!(
+            create_record(&dirs.items, &path, &changed),
+            Err(StartupError::EntryExists)
+        );
+        let saved = load_record(&path, location, "demo").unwrap();
+        let mut value = RegValue {
+            vtype: RegType::REG_EXPAND_SZ,
+            bytes: original.raw_bytes.unwrap(),
+        };
+        assert!(registry_value_matches(&value, &saved));
+        value.vtype = RegType::REG_SZ;
+        assert!(!registry_value_matches(&value, &saved));
+        value.vtype = RegType::REG_EXPAND_SZ;
+        value.bytes = changed.raw_bytes.unwrap();
+        assert!(!registry_value_matches(&value, &saved));
+        assert_eq!(fs::read_dir(&dirs.items).unwrap().count(), 1);
     }
 
     #[test]

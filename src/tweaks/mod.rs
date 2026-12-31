@@ -12,10 +12,12 @@ pub mod startup;
 pub mod updates;
 
 use crate::backup::{BackupStore, RegBackupEntry, TweakBackup};
-use crate::system::exec::{delete_reg_value, read_dword, snapshot_dword, write_dword, Hive};
+use crate::system::exec::{checked_dword_snapshot, delete_reg_value, write_dword, Hive, RegValueSnapshot};
 use crate::system::info::SystemInfo;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+type RegistrySetting = (Hive, &'static str, &'static str, u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Category {
@@ -30,6 +32,7 @@ pub enum Category {
     Apps,
     Drivers,
     Defender,
+    History,
 }
 
 impl Category {
@@ -46,6 +49,7 @@ impl Category {
             Category::Network,
             Category::Apps,
             Category::Drivers,
+            Category::History,
         ]
     }
 
@@ -93,10 +97,6 @@ pub enum TweakId {
     DisableBackgroundApps,
     DisableSysMain,
     DisableDeliveryOptP2p,
-    DisableDefenderRealtime,
-    DisableDefenderServices,
-    DisableDefenderTasks,
-    DisableSmartScreen,
 }
 
 impl TweakId {
@@ -133,10 +133,6 @@ impl TweakId {
             TweakId::DisableBackgroundApps,
             TweakId::DisableSysMain,
             TweakId::DisableDeliveryOptP2p,
-            TweakId::DisableDefenderRealtime,
-            TweakId::DisableDefenderServices,
-            TweakId::DisableDefenderTasks,
-            TweakId::DisableSmartScreen,
         ]
     }
 
@@ -173,10 +169,6 @@ impl TweakId {
             TweakId::DisableBackgroundApps => "disable_background_apps",
             TweakId::DisableSysMain => "disable_sysmain",
             TweakId::DisableDeliveryOptP2p => "disable_delivery_opt_p2p",
-            TweakId::DisableDefenderRealtime => "disable_defender_realtime",
-            TweakId::DisableDefenderServices => "disable_defender_services",
-            TweakId::DisableDefenderTasks => "disable_defender_tasks",
-            TweakId::DisableSmartScreen => "disable_smart_screen",
         }
     }
 
@@ -215,17 +207,12 @@ impl TweakId {
             | TweakId::DisableBackgroundApps
             | TweakId::DisableSysMain => Category::Performance,
             TweakId::DisableDeliveryOptP2p => Category::Network,
-            TweakId::DisableDefenderRealtime
-            | TweakId::DisableDefenderServices
-            | TweakId::DisableDefenderTasks
-            | TweakId::DisableSmartScreen => Category::Defender,
         }
     }
 
     pub fn risk(&self) -> RiskLevel {
         match self {
-            TweakId::UpdatesFullBlock | TweakId::DisableSysMain | TweakId::RemoveOneDrive
-            | TweakId::DisableDefenderRealtime | TweakId::DisableDefenderServices => {
+            TweakId::UpdatesFullBlock | TweakId::DisableSysMain | TweakId::RemoveOneDrive => {
                 RiskLevel::Advanced
             }
             _ => RiskLevel::Safe,
@@ -233,7 +220,7 @@ impl TweakId {
     }
 
     pub fn requires_confirmation(&self) -> bool {
-        matches!(self, TweakId::UpdatesFullBlock | TweakId::RemoveOneDrive | TweakId::RemoveCopilot | TweakId::DisableRecall | TweakId::DisableDefenderServices)
+        matches!(self, TweakId::UpdatesFullBlock | TweakId::RemoveOneDrive | TweakId::RemoveCopilot | TweakId::DisableRecall)
     }
 
     pub fn requires_win11(&self) -> bool {
@@ -251,7 +238,7 @@ impl TweakId {
             .collect()
     }
 
-    fn registry_settings(self) -> Option<&'static [(Hive, &'static str, &'static str, u32)]> {
+    fn registry_settings(self) -> Option<&'static [RegistrySetting]> {
         const EXPLORER: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
         const EDGE: &str = r"SOFTWARE\Policies\Microsoft\Edge";
         const UPDATE: &str = r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate";
@@ -273,11 +260,6 @@ impl TweakId {
                 (Hive::Hklm, UPDATE, "DeferFeatureUpdates", 1),
                 (Hive::Hklm, UPDATE, "DeferFeatureUpdatesPeriodInDays", 90),
             ]),
-            Self::DisableSmartScreen => Some(&[
-                (Hive::Hklm, r"SOFTWARE\Policies\Microsoft\Windows\System", "EnableSmartScreen", 0),
-                (Hive::Hklm, EDGE, "SmartScreenEnabled", 0),
-                (Hive::Hklm, EDGE, "SmartScreenPuaEnabled", 0),
-            ]),
             _ => None,
         }
     }
@@ -298,7 +280,7 @@ impl TweakId {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PresetKind {
     EssentialSafe,
     LowEndPc,
@@ -364,11 +346,12 @@ impl PresetKind {
         } else {
             list.retain(|t| !t.requires_win11());
         }
+        list.retain(|id| id.available(sys));
         list
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ActionId {
     CleanTempFiles,
     CleanUpdateCache,
@@ -387,6 +370,23 @@ pub enum ActionId {
 }
 
 impl ActionId {
+    pub const ALL: [Self; 14] = [
+        ActionId::CleanTempFiles,
+        ActionId::CleanUpdateCache,
+        ActionId::EmptyRecycleBin,
+        ActionId::CleanupWinSxs,
+        ActionId::CreateRestorePoint,
+        ActionId::RemoveBloatwareAppx,
+        ActionId::RestartExplorer,
+        ActionId::FlushDns,
+        ActionId::ResetNetworkStack,
+        ActionId::SetDnsCloudflare,
+        ActionId::SetDnsGoogle,
+        ActionId::SetDnsQuad9,
+        ActionId::SetDnsDhcp,
+        ActionId::RestoreDnsOriginal,
+    ];
+
     pub fn requires_confirmation(&self) -> bool {
         matches!(self, ActionId::EmptyRecycleBin | ActionId::ResetNetworkStack)
     }
@@ -397,6 +397,8 @@ pub enum ActionIssue {
     Timeout,
     RestorePoint(drivers::RestoreIssue),
     ComponentCleanupFailed(i32),
+    UpdateCacheFailed,
+    ExplorerRestartFailed,
     DnsFlushFailed,
     NetworkResetFailed,
     DnsChangeFailed,
@@ -449,8 +451,12 @@ impl TweakStatus {
         matches!(self, Self::On | Self::Absent)
     }
 
+    pub fn confirms(self, enabled: bool) -> bool {
+        matches!((self, enabled), (Self::On | Self::Absent, true) | (Self::Off, false))
+    }
+
     pub fn available(self) -> bool {
-        !matches!(self, Self::Unavailable | Self::RestartNeeded)
+        matches!(self, Self::On | Self::Off | Self::Partial)
     }
 }
 
@@ -458,9 +464,9 @@ impl TweakStatus {
 pub struct TweakStates {
     pub active: BTreeMap<TweakId, bool>,
     pub statuses: BTreeMap<TweakId, TweakStatus>,
-    pub current_dns: String,
     pub bloat_apps: Vec<debloat::AppxPackageState>,
     pub bloat_scan_error: Option<String>,
+    pub inventory_loaded: bool,
 }
 
 impl TweakStates {
@@ -469,10 +475,16 @@ impl TweakStates {
     }
 
     pub fn refresh_bloat_apps(&mut self) {
-        match debloat::inspect_factory_apps() {
+        self.set_inventory(debloat::inspect_factory_apps());
+    }
+
+    fn set_inventory(&mut self, inventory: Result<debloat::AppxInventory, String>) {
+        self.inventory_loaded = true;
+        match inventory {
             Ok(inventory) => {
                 self.bloat_apps = inventory.packages.into_iter()
-                    .filter(|pkg| pkg.installed || pkg.provisioned).collect();
+                    .filter(|pkg| (pkg.installed || pkg.provisioned) && !pkg.package_id.eq_ignore_ascii_case("Microsoft.Copilot"))
+                    .collect();
                 self.bloat_scan_error = inventory.provisioned_error;
             }
             Err(err) => {
@@ -483,20 +495,73 @@ impl TweakStates {
     }
 
     fn refresh(&mut self, id: TweakId, sys: &SystemInfo) {
-        let status = read_tweak_status(id, sys);
+        self.set_status(id, read_tweak_status(id, sys));
+    }
+
+    pub fn scan_complete(&self) -> bool {
+        self.bloat_scan_error.is_none() && TweakId::all().iter().all(|&id| self.status(id) != TweakStatus::Unverified)
+    }
+
+    pub fn set_status(&mut self, id: TweakId, status: TweakStatus) {
         self.active.insert(id, status.applied());
         self.statuses.insert(id, status);
     }
 }
 
-pub fn scan_all(sys: &SystemInfo) -> TweakStates {
-    let mut states = TweakStates::default();
-    for &id in TweakId::all() {
-        states.refresh(id, sys);
+pub fn scan_all(sys: &SystemInfo, report: impl FnOnce(&TweakStates)) -> TweakStates {
+    use TweakId::{DisableRecall, DisableTelemetryTasks, RemoveCopilot};
+    std::thread::scope(|scope| {
+        let inventory = scope.spawn(|| {
+            let mut packages = debloat::CURATED_BLOATWARE.to_vec();
+            packages.push("Microsoft.Copilot");
+            debloat::inspect_appx_packages(&packages, debloat::AppxScope::AllUsers, true)
+        });
+        let recall = scope.spawn(|| read_tweak_status(DisableRecall, sys));
+        let tasks = scope.spawn(|| read_tweak_status(DisableTelemetryTasks, sys));
+        let mut states = TweakStates::default();
+        for &id in TweakId::all() {
+            if !matches!(id, RemoveCopilot | DisableRecall | DisableTelemetryTasks) {
+                states.refresh(id, sys);
+            }
+        }
+        report(&states);
+        let inventory = inventory.join().unwrap_or_else(|_| Err("Appx inventory failed".into()));
+        let present = inventory.as_ref().ok()
+            .filter(|inv| inv.provisioned_checked)
+            .and_then(|inv| inv.packages.iter().find(|p| p.package_id.eq_ignore_ascii_case("Microsoft.Copilot")))
+            .map(|p| p.installed || p.provisioned);
+        let copilot = if RemoveCopilot.available(sys) {
+            ai::copilot_inventory_status(present)
+        } else {
+            TweakStatus::Unavailable
+        };
+        states.set_inventory(inventory);
+        states.set_status(RemoveCopilot, copilot);
+        states.set_status(DisableRecall, recall.join().unwrap_or(TweakStatus::Unverified));
+        states.set_status(DisableTelemetryTasks, tasks.join().unwrap_or(TweakStatus::Unverified));
+        states
+    })
+}
+
+fn inspect_registry(
+    settings: &[RegistrySetting],
+    mut read: impl FnMut(Hive, &str, &str) -> std::io::Result<RegValueSnapshot>,
+) -> Result<(TweakStatus, Vec<RegValueSnapshot>), String> {
+    let mut values = Vec::with_capacity(settings.len());
+    let mut active = 0;
+    for &(hive, path, name, expected) in settings {
+        let value = read(hive, path, name).map_err(|err| format!("Reg read {name}: {err}"))?;
+        if value == RegValueSnapshot::Dword(expected) {
+            active += 1;
+        }
+        values.push(value);
     }
-    states.current_dns = network::detect_current_dns();
-    states.refresh_bloat_apps();
-    states
+    let status = match active {
+        0 => TweakStatus::Off,
+        n if n == settings.len() => TweakStatus::On,
+        _ => TweakStatus::Partial,
+    };
+    Ok((status, values))
 }
 
 pub fn read_tweak_status(id: TweakId, sys: &SystemInfo) -> TweakStatus {
@@ -504,14 +569,9 @@ pub fn read_tweak_status(id: TweakId, sys: &SystemInfo) -> TweakStatus {
         return TweakStatus::Unavailable;
     }
     if let Some(settings) = id.registry_settings() {
-        let active = settings.iter().filter(|&&(hive, path, name, expected)| {
-            read_dword(hive, path, name) == Some(expected)
-        }).count();
-        return match active {
-            0 => TweakStatus::Off,
-            n if n == settings.len() => TweakStatus::On,
-            _ => TweakStatus::Partial,
-        };
+        return inspect_registry(settings, checked_dword_snapshot)
+            .map(|(status, _)| status)
+            .unwrap_or(TweakStatus::Unverified);
     }
     match id {
         TweakId::RemoveCopilot => return ai::copilot_status(),
@@ -529,7 +589,7 @@ pub fn read_tweak_status(id: TweakId, sys: &SystemInfo) -> TweakStatus {
         TweakId::DisableAdvertisingId => privacy::detect_disable_advertising_id(),
         TweakId::DisableActivityHistory => privacy::detect_disable_activity_history(),
         TweakId::DisableFeedback => privacy::detect_disable_feedback(),
-        TweakId::DisableTelemetryTasks => privacy::detect_disable_telemetry_tasks(),
+        TweakId::DisableTelemetryTasks => return privacy::telemetry_tasks_status(),
         TweakId::DisableWidgets => debloat::detect_disable_widgets(),
         TweakId::DisableStartBingSearch => debloat::detect_disable_start_bing_search(),
         TweakId::ClassicContextMenu => {
@@ -541,15 +601,12 @@ pub fn read_tweak_status(id: TweakId, sys: &SystemInfo) -> TweakStatus {
         }
         TweakId::DisableEdgeBackground => debloat::detect_disable_edge_background(),
         TweakId::UltimatePerformancePlan => performance::detect_ultimate_performance(),
-        TweakId::EnableGameMode => performance::detect_game_mode(),
+        TweakId::EnableGameMode => return performance::game_mode_status(),
         TweakId::DisableHibernation => performance::detect_hibernation_disabled(),
         TweakId::DisableFastStartup => performance::detect_fast_startup_disabled(),
         TweakId::DisableBackgroundApps => performance::detect_background_apps_disabled(),
         TweakId::DisableSysMain => performance::detect_sysmain_disabled(),
         TweakId::DisableDeliveryOptP2p => network::detect_delivery_opt_p2p_disabled(),
-        TweakId::DisableDefenderRealtime => defender::detect_realtime_disabled(),
-        TweakId::DisableDefenderServices => defender::detect_services_disabled(),
-        TweakId::DisableDefenderTasks => defender::detect_tasks_disabled(),
         _ => return TweakStatus::Unverified,
     };
     if applied {
@@ -594,6 +651,27 @@ pub fn apply_tweak(
     if !enable && id == TweakId::EnableGameMode {
         return performance::set_game_mode(false, backup);
     }
+    if let Some(settings) = id.registry_settings() {
+        let (_, values) = inspect_registry(settings, checked_dword_snapshot)?;
+        if enable {
+            let registry = settings.iter().zip(values).map(|(&(hive, path, name, _), original)| {
+                RegBackupEntry { hive, path: path.into(), name: name.into(), original }
+            }).collect();
+            backup.record_if_absent(id.key(), TweakBackup { registry, ..TweakBackup::default() })?;
+            for &(hive, path, name, value) in settings {
+                write_dword(hive, path, name, value)?;
+            }
+        } else if backup.has_backup(id.key()) {
+            backup.restore_entry(id.key())?;
+        } else {
+            for (&(hive, path, name, expected), original) in settings.iter().zip(values) {
+                if original == RegValueSnapshot::Dword(expected) {
+                    delete_reg_value(hive, path, name)?;
+                }
+            }
+        }
+        return Ok(String::new());
+    }
     if !enable && backup.has_backup(id.key()) {
         match id {
             TweakId::ClassicContextMenu if backup.entries[id.key()].created_keys.is_none() => {
@@ -614,27 +692,6 @@ pub fn apply_tweak(
         return Ok(String::new());
     }
 
-    if let Some(settings) = id.registry_settings() {
-        if enable {
-            let snapshot = settings.iter().map(|&(hive, path, name, _)| RegBackupEntry {
-                hive,
-                path: path.into(),
-                name: name.into(),
-                original: snapshot_dword(hive, path, name),
-            }).collect();
-            backup.record_if_absent(id.key(), TweakBackup { registry: snapshot, ..TweakBackup::default() })?;
-            for &(hive, path, name, value) in settings {
-                write_dword(hive, path, name, value)?;
-            }
-        } else {
-            for &(hive, path, name, expected) in settings {
-                if read_dword(hive, path, name) == Some(expected) {
-                    delete_reg_value(hive, path, name)?;
-                }
-            }
-        }
-        return Ok(String::new());
-    }
     match id {
         TweakId::RemoveCopilot => ai::set_remove_copilot(enable, backup).map_err(|issue| issue.to_string()),
         TweakId::DisableRecall => ai::set_disable_recall(enable, backup),
@@ -665,9 +722,6 @@ pub fn apply_tweak(
         TweakId::DisableBackgroundApps => performance::set_background_apps_disabled(enable, backup),
         TweakId::DisableSysMain => performance::set_sysmain_disabled(enable, backup),
         TweakId::DisableDeliveryOptP2p => network::set_delivery_opt_p2p_disabled(enable, backup),
-        TweakId::DisableDefenderRealtime => defender::set_realtime_disabled(enable, backup),
-        TweakId::DisableDefenderServices => defender::set_services_disabled(enable, backup),
-        TweakId::DisableDefenderTasks => defender::set_tasks_disabled(enable, backup),
         _ => unreachable!(),
     }
 }
@@ -700,6 +754,7 @@ pub fn revert_tweak(
     sys: &SystemInfo,
 ) -> Result<String, TweakIssue> {
     if id == TweakId::EnableGameMode {
+        performance::game_mode_snapshot().map_err(TweakIssue::Raw)?;
         backup.restore_entry(id.key())?;
         return Ok(String::new());
     }
@@ -709,7 +764,7 @@ pub fn revert_tweak(
 pub fn run_action(action: ActionId, backup: &mut BackupStore) -> Result<String, ActionIssue> {
     match action {
         ActionId::CleanTempFiles => Ok(maintenance::clean_temp_files()),
-        ActionId::CleanUpdateCache => Ok(maintenance::clean_update_cache()),
+        ActionId::CleanUpdateCache => maintenance::clean_update_cache(),
         ActionId::EmptyRecycleBin => maintenance::empty_recycle_bin(),
         ActionId::CleanupWinSxs => maintenance::cleanup_winsxs(),
         ActionId::CreateRestorePoint => maintenance::create_restore_point(),
@@ -733,9 +788,38 @@ pub fn run_action(action: ActionId, backup: &mut BackupStore) -> Result<String, 
         ),
         ActionId::SetDnsDhcp => network::reset_dns_dhcp(backup),
         ActionId::RestoreDnsOriginal => network::restore_original_dns(backup),
-        ActionId::RestartExplorer => {
-            crate::system::exec::restart_explorer();
-            Ok(String::new())
+        ActionId::RestartExplorer => crate::system::exec::restart_explorer()
+            .map(|_| String::new())
+            .map_err(|_| ActionIssue::ExplorerRestartFailed),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use RegValueSnapshot::{Dword, Missing};
+
+    #[test]
+    fn registry_status_tracks_missing_values_separately_from_zero() {
+        let settings = TweakId::DisableSetupPrompts.registry_settings().unwrap();
+        let off = inspect_registry(settings, |_, _, _| Ok(Missing)).unwrap();
+        assert_eq!(off, (TweakStatus::Off, vec![Missing, Missing]));
+        let on = inspect_registry(settings, |_, _, _| Ok(Dword(0))).unwrap();
+        assert_eq!(on, (TweakStatus::On, vec![Dword(0), Dword(0)]));
+        let partial = inspect_registry(settings, |_, _, name| {
+            Ok(if name == settings[0].2 { Dword(0) } else { Dword(1) })
+        }).unwrap();
+        assert_eq!(partial, (TweakStatus::Partial, vec![Dword(0), Dword(1)]));
+    }
+
+    #[test]
+    fn failed_read_rejects_the_whole_registry_snapshot() {
+        let settings = TweakId::CleanEdge.registry_settings().unwrap();
+        for kind in [std::io::ErrorKind::PermissionDenied, std::io::ErrorKind::InvalidData] {
+            let result = inspect_registry(settings, |_, _, name| {
+                if name == settings[2].2 { Err(kind.into()) } else { Ok(Dword(0)) }
+            });
+            assert!(result.is_err());
         }
     }
 }

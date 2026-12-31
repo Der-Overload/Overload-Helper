@@ -1,8 +1,9 @@
 use crate::backup::BackupStore;
 use crate::config::{AppSettings, AppsSection, ProfileExport, ThemeMode};
+use crate::history::{Activity, History, Outcome};
 use crate::i18n::{Language, Strings};
 use crate::system::dwm::apply_window_chrome;
-use crate::system::info::{detect_tamper_protection, SystemInfo};
+use crate::system::info::SystemInfo;
 use crate::tweaks::apps::{self, IconSource, InstalledApp};
 use crate::tweaks::debloat::{AppxRemovalReport, AppxRemovalRequest, AppxScope};
 use crate::tweaks::drivers::{
@@ -16,18 +17,18 @@ use crate::tweaks::{
     run_action, scan_all, ActionId, Category, read_tweak_status, PresetKind, TweakId, TweakIssue,
     TweakStates, TweakStatus,
 };
-use crate::ui::theme::GlassPalette;
+use crate::ui::theme::Palette;
 use crate::ui::views::{
-    render_confirm_modal, render_main_view, render_toast, search_is_section_local,
+    render_confirm_modal, render_main_view, render_modal, render_toast, search_is_section_local,
     tweak_confirm_text, uninstall_confirm_body, ViewContext,
 };
 use crate::ui::widgets::{
     caption_button, handle_window_resize_borders, icon, icon_button, icon_font, nav_item,
-    paint_background, paint_glass, semibold, LEAD_ICON_SIZE,
+    panel, semibold, LEAD_ICON_SIZE,
 };
 use egui::{
-    load::SizedTexture, pos2, vec2, Align, Align2, ColorImage, CornerRadius, CursorIcon, FontId,
-    Id, Image, Key, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind, TextEdit,
+    load::SizedTexture, pos2, vec2, Align, Align2, ColorImage, CursorIcon, FontId,
+    Id, Image, Key, Layout, Margin, Rect, RichText, Sense, Stroke, TextEdit,
     TextureHandle, TextureId, TextureOptions, UiBuilder, ViewportCommand,
 };
 use egui::emath::GuiRounding;
@@ -49,24 +50,23 @@ fn should_change_profile(status: TweakStatus, desired: bool, has_backup: bool) -
     }
 }
 
-#[cfg(test)]
-mod profile_tests {
-    use super::*;
-
-    #[test]
-    fn importing_does_not_reset_unowned_or_unverified_settings() {
-        assert!(!should_change_profile(TweakStatus::On, false, false));
-        assert!(!should_change_profile(TweakStatus::Off, false, true));
-        assert!(!should_change_profile(TweakStatus::Unverified, true, true));
-        assert!(!should_change_profile(TweakStatus::Absent, true, false));
-        assert!(should_change_profile(TweakStatus::On, false, true));
-        assert!(should_change_profile(TweakStatus::Partial, true, false));
+fn restored_target(id: TweakId, backup: &BackupStore) -> Option<bool> {
+    use crate::system::exec::RegValueSnapshot;
+    if id != TweakId::EnableGameMode {
+        return Some(false);
+    }
+    let value = backup.entries.get(id.key())?.registry.iter()
+        .find(|item| item.name.eq_ignore_ascii_case("AutoGameModeEnabled"))?;
+    match value.original {
+        RegValueSnapshot::Dword(v) => Some(v == 1),
+        RegValueSnapshot::Missing => Some(true),
+        RegValueSnapshot::String(_) => None,
     }
 }
 
 pub enum PendingCommand {
     ToggleTweak(TweakId, bool),
-    UndoTweak(TweakId, bool),
+    UndoTweak(TweakId, TweakStatus),
     RequestConfirmation(TweakId),
     RequestUninstall(InstalledApp),
     UninstallApp(InstalledApp),
@@ -81,13 +81,34 @@ pub enum PendingCommand {
     RequestAction(ActionId),
     RunAction(ActionId),
     RescanAll,
-    ApplyReviewedProfile(Vec<(TweakId, bool)>, bool),
+    ApplyReviewedProfile(Vec<(TweakId, bool)>, Option<PresetKind>, Option<TweakId>),
     ConfirmBloatRemoval,
     ReviewAppxRemoval(AppxRemovalRequest),
     RemoveAppx(AppxRemovalRequest),
 }
 
+impl PendingCommand {
+    fn activity(&self) -> Option<Activity> {
+        match self {
+            Self::ToggleTweak(id, value) => Some(Activity::Tweak(*id, *value)),
+            Self::UndoTweak(id, status) => Some(Activity::Tweak(*id, status.applied())),
+            Self::RevertSingleBackup(id) => Some(Activity::Tweak(*id, false)),
+            Self::RestoreAllBackups => Some(Activity::RestoreAll),
+            Self::RunAction(action) => Some(Activity::Action(*action)),
+            Self::ToggleStartup(_) | Self::UndoStartup(..) => Some(Activity::Startup),
+            Self::UninstallApp(_) => Some(Activity::Uninstall),
+            Self::RemoveAppx(_) => Some(Activity::AppRemoval),
+            Self::ApplyReviewedProfile(_, preset, _) => Some(preset.map(Activity::Preset).unwrap_or(Activity::Import)),
+            Self::RescanAll => Some(Activity::Scan),
+            _ => None,
+        }
+    }
+}
+
 pub enum UiAction {
+    CloseWindow,
+    OpenSecurity,
+    ClearHistory,
     SetTheme(ThemeMode),
     SetLanguage(Language),
     ExportProfile,
@@ -119,8 +140,9 @@ pub struct DriverPage {
     pub icons: HashMap<String, TextureHandle>,
     icon_px: u32,
     icon_request: Arc<AtomicU64>,
-    pub offers: HashMap<String, DriverOffer>,
+    offers: HashMap<String, drivers::DriverCandidates>,
     pub progress: (usize, usize),
+    pub catalog_checked: usize,
     pub wu_blocked: bool,
     pub failed_sources: Vec<(DriverSource, Failure)>,
     pub components: Vec<ComponentStatus>,
@@ -150,6 +172,7 @@ impl DriverPage {
             icon_request: Arc::new(AtomicU64::new(0)),
             offers: HashMap::new(),
             progress: (0, 0),
+            catalog_checked: 0,
             wu_blocked: false,
             failed_sources: Vec::new(),
             components: Vec::new(),
@@ -157,12 +180,18 @@ impl DriverPage {
             component_icons: HashMap::new(),
             component_icon_px: 0,
             tasks: HashMap::new(),
-            history: drivers::load_history(),
+            history: Vec::new(),
             show_current,
             reboot_needed: false,
             laptop: drivers::is_laptop(),
             restart_search: false,
         }
+    }
+
+    pub fn search_complete(&self) -> bool {
+        self.started && !self.searching && !self.search_cancelled && !self.wu_blocked
+            && self.failed_sources.is_empty() && !self.devices.is_empty() && self.components_loaded
+            && !self.components.iter().any(|c| c.state == ComponentState::Unverified)
     }
 
     pub fn task(&self, key: &TaskKey) -> Option<&TaskState> {
@@ -177,8 +206,12 @@ impl DriverPage {
     }
 
     pub fn pending_count(&self) -> usize {
-        self.offers.values().filter(|o| !self.offer_settled(o)).count()
+        self.offers.values().filter_map(drivers::DriverCandidates::preferred).filter(|o| !self.offer_settled(o)).count()
             + self.components.iter().filter(|component| component.state == ComponentState::Outdated).count()
+    }
+
+    pub fn offer(&self, instance_id: &str) -> Option<&DriverOffer> {
+        self.offers.get(instance_id)?.preferred()
     }
 
     pub fn device(&self, instance_id: &str) -> Option<&Device> {
@@ -195,7 +228,7 @@ impl DriverPage {
             .iter()
             .filter(|device| !device.is_sensitive(self.laptop))
             .filter_map(|device| {
-                let offer = self.offers.get(&device.instance_id)?;
+                let offer = self.offer(&device.instance_id)?;
                 if self.offer_settled(offer) || self.task_running(&TaskKey::Device(device.instance_id.clone())) {
                     return None;
                 }
@@ -222,6 +255,8 @@ pub struct ToastMessage {
 enum WorkerNotice {
     None,
     Synced,
+    ScanPartial,
+    StartupUnconfirmed,
     TweakDone(TweakId, bool),
     TweakUnconfirmed(TweakId),
     ActionDone(ActionId, String),
@@ -234,6 +269,22 @@ enum WorkerNotice {
     Failed(Issue),
 }
 
+impl WorkerNotice {
+    fn outcome(&self) -> Outcome {
+        use debloat::AppxPackageStatus;
+        match self {
+            Self::Failed(_) => Outcome::Failed,
+            Self::TweakUnconfirmed(_) | Self::AppKept(_) | Self::ScanPartial | Self::StartupUnconfirmed => Outcome::Unconfirmed,
+            Self::AppxRemoved(report) if report.deprovision_error.is_some()
+                || report.outcomes.is_empty()
+                || report.outcomes.iter().any(|item| !matches!(
+                    item.status, AppxPackageStatus::Removed | AppxPackageStatus::NotInstalled
+                )) => Outcome::Unconfirmed,
+            _ => Outcome::Done,
+        }
+    }
+}
+
 enum Issue {
     Startup(startup::StartupError),
     Uninstall(String, apps::UninstallError),
@@ -243,25 +294,26 @@ enum Issue {
 }
 
 struct WorkerResult {
+    activity: Option<Activity>,
     states: TweakStates,
     backup: BackupStore,
     notice: WorkerNotice,
     undo_entry: Option<UndoEntry>,
     undo_succeeded: bool,
     restored_tweaks: Vec<TweakId>,
-    apps: Option<Vec<InstalledApp>>,
+    apps: Option<apps::Inventory>,
     startup: Option<Result<Vec<StartupItem>, String>>,
 }
 
 enum UndoEntry {
-    Tweak(TweakId, bool),
+    Tweak(TweakId, TweakStatus),
     Startup(String, bool),
 }
 
 impl UndoEntry {
     fn command(&self) -> PendingCommand {
         match self {
-            Self::Tweak(id, enabled) => PendingCommand::UndoTweak(*id, *enabled),
+            Self::Tweak(id, previous) => PendingCommand::UndoTweak(*id, *previous),
             Self::Startup(id, enabled) => PendingCommand::UndoStartup(id.clone(), *enabled),
         }
     }
@@ -270,14 +322,20 @@ impl UndoEntry {
 enum ConfirmTarget {
     Tweak(TweakId),
     App(InstalledApp),
-    Profile(Vec<(TweakId, bool)>, bool),
+    Profile(Vec<(TweakId, bool)>, Option<PresetKind>, Option<TweakId>),
     BloatRemoval(AppxRemovalRequest, Vec<String>),
     BloatReport(AppxRemovalReport),
     Drivers(Vec<InstallJob>),
     DriversNoRestore(Vec<InstallJob>, RestoreIssue),
     Rollback(HistoryEntry),
     RestoreAll,
+    ClearHistory,
     Action(ActionId),
+}
+
+enum AppListUpdate {
+    Desktop(Vec<InstalledApp>),
+    Complete(apps::Inventory),
 }
 
 struct IconResult {
@@ -286,8 +344,50 @@ struct IconResult {
     image: Option<image::RgbaImage>,
 }
 
+#[derive(Default)]
+struct Diagnostic<T> {
+    value: Option<T>,
+    pending: Option<Receiver<T>>,
+    refreshed: Option<Instant>,
+}
+
+impl<T: Default + Send + 'static> Diagnostic<T> {
+    fn request(&mut self, ctx: &egui::Context, force: bool, read: fn() -> T) {
+        if self.pending.is_some() || !force && self.refreshed.is_some_and(|t| t.elapsed() < Duration::from_secs(15)) {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.pending = Some(rx);
+        self.value = None;
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(read());
+            ctx.request_repaint();
+        });
+    }
+
+    fn receive(&mut self) {
+        if let Some(rx) = &self.pending {
+            match rx.try_recv() {
+                Ok(result) => self.value = Some(result),
+                Err(mpsc::TryRecvError::Disconnected) => self.value = Some(T::default()),
+                Err(mpsc::TryRecvError::Empty) => return,
+            }
+            self.pending = None;
+            self.refreshed = Some(Instant::now());
+        }
+    }
+}
+
 pub struct OverloadApp {
     settings: AppSettings,
+    history: History,
+    first_read: Option<Receiver<TweakStates>>,
+    dns: Diagnostic<String>,
+    protection: Diagnostic<defender::ProtectionStatus>,
+    visible_section: Option<Category>,
+    memory_read: Instant,
+    settings_changed: Option<Instant>,
     sys: SystemInfo,
     states: TweakStates,
     backup: BackupStore,
@@ -302,9 +402,13 @@ pub struct OverloadApp {
     search_query: String,
     focus_search_next: bool,
     busy: bool,
+    writing: bool,
     pending_confirm: Option<ConfirmTarget>,
+    queued_confirms: std::collections::VecDeque<ConfirmTarget>,
     apps: Vec<InstalledApp>,
     apps_loaded: bool,
+    apps_partial: bool,
+    apps_rx: Option<Receiver<AppListUpdate>>,
     startup_items: Option<Result<Vec<StartupItem>, String>>,
     factory_selection: HashSet<String>,
     app_icons: HashMap<String, Option<TextureHandle>>,
@@ -334,36 +438,46 @@ fn category_glyph(cat: Category) -> &'static str {
         Category::Apps => icon::PACKAGE,
         Category::Drivers => icon::DEVICES,
         Category::Defender => icon::DEFENDER,
+        Category::History => icon::HISTORY,
     }
 }
 
 impl OverloadApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let settings = AppSettings::load();
+        crate::load_windows_fonts(&cc.egui_ctx, settings.language == Language::Zh);
         let sys = SystemInfo::detect();
         let backup = BackupStore::load();
-        let (tx, rx) = mpsc::channel();
-        let (icon_tx, icon_rx) = mpsc::channel();
-        let (driver_tx, driver_rx) = mpsc::channel();
-
-        let cjk_loaded = if settings.language == Language::Zh {
-            crate::load_windows_fonts(&cc.egui_ctx, true);
-            true
-        } else {
-            false
-        };
-
         let is_dark = Self::resolve_dark(settings.theme_mode, sys.system_dark_mode);
         apply_window_chrome(Self::extract_hwnd(cc), sys.build_number, is_dark);
-        GlassPalette::build(is_dark).apply_to_egui(&cc.egui_ctx);
+        Palette::build(is_dark).apply_to_egui(&cc.egui_ctx);
         cc.egui_ctx.options_mut(|options| options.zoom_with_keyboard = false);
 
         let hwnd = Self::extract_hwnd(cc);
         crate::system::dwm::apply_window_icon(hwnd);
-        let drivers = DriverPage::new(settings.drivers_show_current);
+        let mut app = Self::from_state(settings, sys, backup, History::load(), cc.egui_ctx.pixels_per_point());
+        app.start_initial_scan(cc.egui_ctx.clone());
+        app
+    }
 
-        let mut app = Self {
+    fn from_state(
+        settings: AppSettings, sys: SystemInfo, backup: BackupStore, history: History, ppp: f32,
+    ) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let (icon_tx, icon_rx) = mpsc::channel();
+        let (driver_tx, driver_rx) = mpsc::channel();
+        let drivers = DriverPage::new(settings.drivers_show_current);
+        let cjk_loaded = settings.language == Language::Zh;
+        let is_dark = Self::resolve_dark(settings.theme_mode, sys.system_dark_mode);
+        Self {
             settings,
+            history,
+            first_read: None,
+            dns: Diagnostic::default(),
+            protection: Diagnostic::default(),
+            visible_section: None,
+            memory_read: Instant::now(),
+            settings_changed: None,
             sys,
             states: TweakStates::default(),
             backup,
@@ -373,14 +487,18 @@ impl OverloadApp {
             cjk_loaded,
             logo_src: Self::load_logo_sources(),
             logo_cache: Vec::new(),
-            icon_ppp: cc.egui_ctx.pixels_per_point(),
+            icon_ppp: ppp,
             settings_open: false,
             search_query: String::new(),
             focus_search_next: false,
             busy: false,
+            writing: false,
             pending_confirm: None,
+            queued_confirms: Default::default(),
             apps: Vec::new(),
             apps_loaded: false,
+            apps_partial: false,
+            apps_rx: None,
             startup_items: None,
             factory_selection: HashSet::new(),
             app_icons: HashMap::new(),
@@ -395,30 +513,18 @@ impl OverloadApp {
             drivers,
             driver_rx,
             driver_tx,
-        };
-
-        app.spawn_rescan(cc.egui_ctx.clone());
-        app
+        }
     }
 
     fn load_logo_sources() -> Option<[image::RgbaImage; 2]> {
         let dark = image::load_from_memory(APP_LOGO_PNG).ok()?.to_rgba8();
-        let mut light = dark.clone();
-        for px in light.chunks_exact_mut(4) {
-            let r = px[0] as i16;
-            let g = px[1] as i16;
-            let b = px[2] as i16;
-            let a = px[3];
-            if a > 0 && (r - g).abs() <= 40 && (r - b).abs() <= 40 && r > 120 {
-                px[0] = 26;
-                px[1] = 30;
-                px[2] = 46;
-            }
-        }
-        let mut pair = [dark, light];
-        for img in pair.iter_mut() {
+        let mut pair = [dark.clone(), dark];
+        for (index, img) in pair.iter_mut().enumerate() {
+            let colors = Palette::build(index == 0);
             for px in img.chunks_exact_mut(4) {
                 let a = px[3] as u16;
+                let color = if px[0].saturating_sub(px[1]) > 40 { colors.accent } else { colors.text };
+                px[..3].copy_from_slice(&color.to_array()[..3]);
                 for c in px.iter_mut().take(3) {
                     *c = ((*c as u16 * a + 127) / 255) as u8;
                 }
@@ -458,6 +564,50 @@ impl OverloadApp {
         }
         self.logo_cache.push((px, pair));
         Some((id, px as f32 / ppp))
+    }
+
+    fn scan_apps(&mut self, ctx: &egui::Context) {
+        if self.apps_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.apps_rx = Some(rx);
+        let preview = !self.apps_loaded;
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let inventory = apps::scan_installed_apps(|desktop| {
+                if preview && tx.send(AppListUpdate::Desktop(desktop.to_vec())).is_ok() {
+                    ctx.request_repaint();
+                }
+            });
+            let _ = tx.send(AppListUpdate::Complete(inventory));
+            ctx.request_repaint();
+        });
+    }
+
+    fn set_apps(&mut self, inventory: apps::Inventory) {
+        self.apps_rx = None;
+        self.apps_loaded = true;
+        self.apps_partial = !inventory.complete;
+        self.apps = inventory.apps;
+    }
+
+    fn receive_apps(&mut self) -> bool {
+        let mut changed = false;
+        while let Some(rx) = &self.apps_rx {
+            match rx.try_recv() {
+                Ok(AppListUpdate::Desktop(list)) => self.apps = list,
+                Ok(AppListUpdate::Complete(inventory)) => self.set_apps(inventory),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.apps_rx = None;
+                    self.apps_partial = true;
+                    self.apps_loaded = true;
+                }
+            }
+            changed = true;
+        }
+        changed
     }
 
     fn start_icon_loader(&mut self, ctx: &egui::Context) {
@@ -541,6 +691,16 @@ impl OverloadApp {
         0
     }
 
+    fn save_settings(&mut self) {
+        self.settings_changed = Some(Instant::now());
+    }
+
+    fn flush_settings(&mut self) {
+        if self.settings_changed.take().is_some() && !self.settings.save() {
+            self.show_toast(Strings::new(self.settings.language).settings_failed(), true);
+        }
+    }
+
     fn show_toast(&mut self, text: impl Into<String>, is_error: bool) {
         self.toast = Some(ToastMessage {
             text: text.into(),
@@ -549,42 +709,124 @@ impl OverloadApp {
         });
     }
 
-    fn spawn_rescan(&mut self, ctx: egui::Context) {
-        if self.busy {
-            return;
-        }
+    fn start_initial_scan(&mut self, ctx: egui::Context) {
         self.busy = true;
         let sys = self.sys.clone();
-        let backup = self.backup.clone();
-        let tx = self.tx.clone();
+        let (tx, rx) = mpsc::channel();
+        self.first_read = Some(rx);
         thread::spawn(move || {
-            defender::ensure_self_exclusion();
-            let states = scan_all(&sys);
-            let _ = tx.send(WorkerResult {
-                states,
-                backup,
-                notice: WorkerNotice::None,
-                undo_entry: None,
-                undo_succeeded: false,
-                restored_tweaks: Vec::new(),
-                apps: None,
-                startup: None,
+            let states = scan_all(&sys, |initial| {
+                let _ = tx.send(initial.clone());
+                ctx.request_repaint();
             });
+            let _ = tx.send(states);
             ctx.request_repaint();
         });
     }
 
-    fn review_profile(&mut self, mut changes: Vec<(TweakId, bool)>, preset: bool) {
+    fn receive_initial_scan(&mut self) {
+        if self.busy && !self.states.statuses.is_empty() {
+            return;
+        }
+        while let Some(rx) = &self.first_read {
+            match rx.try_recv() {
+                Ok(initial) if self.states.statuses.is_empty() => {
+                    self.states = initial;
+                    self.busy = false;
+                }
+                Ok(complete) => {
+                    if !self.states.inventory_loaded {
+                        self.states.inventory_loaded = complete.inventory_loaded;
+                        self.states.bloat_apps = complete.bloat_apps;
+                        self.states.bloat_scan_error = complete.bloat_scan_error;
+                    }
+                    for (id, status) in complete.statuses {
+                        if !self.states.statuses.contains_key(&id) {
+                            self.states.set_status(id, status);
+                        }
+                    }
+                    self.first_read = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    for &id in TweakId::all() {
+                        if !self.states.statuses.contains_key(&id) {
+                            self.states.set_status(id, TweakStatus::Unverified);
+                        }
+                    }
+                    self.first_read = None;
+                    self.busy = false;
+                    let s = Strings::new(self.settings.language);
+                    if !self.states.inventory_loaded {
+                        self.states.inventory_loaded = true;
+                        self.states.bloat_scan_error = Some(s.scan_partial().into());
+                    }
+                    self.show_toast(s.scan_partial(), true);
+                }
+            }
+        }
+    }
+
+    fn queue_confirm(&mut self, target: ConfirmTarget) {
+        if self.pending_confirm.is_none() {
+            self.pending_confirm = Some(target);
+        } else {
+            self.queued_confirms.push_back(target);
+        }
+    }
+
+    fn advance_confirm(&mut self, ctx: &egui::Context) {
+        if self.pending_confirm.is_none() {
+            self.pending_confirm = self.queued_confirms.pop_front();
+            if self.pending_confirm.is_some() {
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    fn close_blocked(&self) -> bool {
+        self.writing || self.drivers.installing
+    }
+
+    fn finish_close_request(&mut self, ctx: &egui::Context, clicked: bool, strings: &Strings) {
+        let requested = ctx.input(|input| input.viewport().close_requested());
+        if !clicked && !requested {
+            return;
+        }
+        if self.close_blocked() {
+            if requested {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            }
+            self.show_toast(strings.toast_close_blocked(), true);
+        } else if clicked {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+    }
+
+    fn active_section(&self) -> Option<Category> {
+        let category = self.settings.active_category;
+        let local = search_is_section_local(category, self.settings_open, self.settings.apps_section);
+        (!self.settings_open && (self.search_query.trim().is_empty() || local)).then_some(category)
+    }
+
+    fn review_profile(&mut self, mut changes: Vec<(TweakId, bool)>, preset: Option<PresetKind>) {
         let strings = Strings::new(self.settings.language);
+        let unverified = changes.iter().find_map(|&(id, _)| {
+            (self.states.status(id) == TweakStatus::Unverified).then_some(id)
+        });
         changes.retain(|&(id, desired)| {
             let status = self.states.status(id);
             should_change_profile(status, desired, self.backup.has_backup(id.key()))
         });
         changes.sort_by_key(|&(id, desired)| (desired, id));
         if changes.is_empty() {
-            self.show_toast(strings.profile_no_changes(), false);
+            if unverified.is_some() {
+                self.show_toast(strings.scan_partial(), true);
+            } else {
+                self.show_toast(strings.profile_no_changes(), false);
+            }
         } else {
-            self.pending_confirm = Some(ConfirmTarget::Profile(changes, preset));
+            self.queue_confirm(ConfirmTarget::Profile(changes, preset, unverified));
         }
     }
 
@@ -594,35 +836,39 @@ impl OverloadApp {
             .map(|app| app.display_name.clone())
             .collect();
         if !names.is_empty() {
-            self.pending_confirm = Some(ConfirmTarget::BloatRemoval(request, names));
+            self.queue_confirm(ConfirmTarget::BloatRemoval(request, names));
         }
     }
 
     fn dispatch_command(&mut self, cmd: PendingCommand, ctx: &egui::Context) {
+        if matches!(cmd, PendingCommand::ScanApps) {
+            self.scan_apps(ctx);
+            return;
+        }
         if self.busy {
             return;
         }
         let cmd = match cmd {
             PendingCommand::RequestConfirmation(id) => {
-                self.pending_confirm = Some(ConfirmTarget::Tweak(id));
+                self.queue_confirm(ConfirmTarget::Tweak(id));
                 return;
             }
             PendingCommand::RequestUninstall(app) => {
-                self.pending_confirm = Some(ConfirmTarget::App(app));
+                self.queue_confirm(ConfirmTarget::App(app));
                 return;
             }
             PendingCommand::RequestRestoreAll => {
-                if self.backup.count() > 0 {
-                    self.pending_confirm = Some(ConfirmTarget::RestoreAll);
+                if self.backup.restorable_keys().next().is_some() {
+                    self.queue_confirm(ConfirmTarget::RestoreAll);
                 }
                 return;
             }
             PendingCommand::RequestAction(action) => {
-                self.pending_confirm = Some(ConfirmTarget::Action(action));
+                self.queue_confirm(ConfirmTarget::Action(action));
                 return;
             }
             PendingCommand::ApplyPreset(preset) => {
-                self.review_profile(preset.tweaks(&self.sys).into_iter().map(|id| (id, true)).collect(), true);
+                self.review_profile(preset.tweaks(&self.sys).into_iter().map(|id| (id, true)).collect(), Some(preset));
                 return;
             }
             PendingCommand::ConfirmBloatRemoval | PendingCommand::RunAction(ActionId::RemoveBloatwareAppx) => {
@@ -636,11 +882,36 @@ impl OverloadApp {
             }
             other => other,
         };
-        if matches!(cmd, PendingCommand::RescanAll) && self.drivers_visible() {
-            self.start_driver_search(ctx);
+        if matches!(cmd, PendingCommand::RescanAll) {
+            match self.active_section() {
+                Some(Category::Apps) if self.settings.apps_section == AppsSection::Installed => {
+                    self.scan_apps(ctx);
+                    return;
+                }
+                Some(Category::Apps) if self.settings.apps_section == AppsSection::Startup => {
+                    self.dispatch_command(PendingCommand::ScanStartup, ctx);
+                    return;
+                }
+                Some(Category::Apps) => self.scan_apps(ctx),
+                Some(Category::Drivers) => {
+                    self.start_driver_search(ctx);
+                    return;
+                }
+                Some(Category::Defender) => {
+                    self.protection.request(ctx, true, defender::status);
+                    return;
+                }
+                Some(Category::Network) => self.dns.request(ctx, true, network::detect_current_dns),
+                _ => {}
+            }
+        }
+        if matches!(cmd, PendingCommand::RescanAll) && self.first_read.is_some() {
+            return;
         }
         self.busy = true;
-        let rescan_apps = self.apps_loaded;
+        let activity = cmd.activity();
+        self.writing = activity.is_some_and(|item| item != Activity::Scan);
+        let rescan_apps = self.apps_loaded || self.apps_rx.is_some();
         let rescan_startup = self.startup_items.is_some();
         let sys = self.sys.clone();
         let mut backup = self.backup.clone();
@@ -649,7 +920,7 @@ impl OverloadApp {
         let repaint_ctx = ctx.clone();
 
         thread::spawn(move || {
-            let mut apps_result: Option<Vec<InstalledApp>> = None;
+            let mut apps_result: Option<apps::Inventory> = None;
             let mut startup_result = None;
             let mut undo_succeeded = false;
             let mut restored_tweaks = Vec::new();
@@ -661,11 +932,11 @@ impl OverloadApp {
                     match result {
                         Ok(_) => {
                             let status = cur_states.status(id);
-                            let undo = (status != previous && id != TweakId::RemoveCopilot)
-                                .then_some(UndoEntry::Tweak(id, !target));
-                            let notice = if matches!(status, TweakStatus::Partial | TweakStatus::Unverified | TweakStatus::RestartNeeded)
-                                || status.applied() != target && status != TweakStatus::Absent
-                            {
+                            let undo = (status != previous && previous.available()
+                                && id != TweakId::RemoveCopilot
+                                && (target && backup.has_backup(id.key()) || !target && !id.requires_confirmation()))
+                                .then_some(UndoEntry::Tweak(id, previous));
+                            let notice = if !status.confirms(target) {
                                 WorkerNotice::TweakUnconfirmed(id)
                             } else {
                                 WorkerNotice::TweakDone(id, target)
@@ -675,30 +946,48 @@ impl OverloadApp {
                         Err(err) => (WorkerNotice::Failed(Issue::Tweak(vec![err])), None, false),
                     }
                 }
-                PendingCommand::UndoTweak(id, target) => {
-                    let result = apply_tweak_reported(id, target, &mut backup, &sys);
-                    refresh_tweak_state(&mut cur_states, id, &sys);
-                    match result {
-                        Ok(_) => {
-                            undo_succeeded = true;
-                            (WorkerNotice::TweakDone(id, target), None, false)
+                PendingCommand::UndoTweak(id, previous) => {
+                    let target = previous.applied();
+                    let has_backup = backup.has_backup(id.key());
+                    if !target && !has_backup {
+                        undo_succeeded = true;
+                        (WorkerNotice::TweakUnconfirmed(id), None, false)
+                    } else {
+                        let result = if target || id == TweakId::EnableGameMode {
+                            apply_tweak_reported(id, target, &mut backup, &sys)
+                        } else {
+                            revert_tweak(id, &mut backup, &sys)
+                        };
+                        refresh_tweak_state(&mut cur_states, id, &sys);
+                        let current = cur_states.status(id);
+                        let consumed = has_backup && !backup.has_backup(id.key());
+                        undo_succeeded = consumed || (result.is_ok() && current == previous);
+                        match result {
+                            Ok(_) if current == previous => (WorkerNotice::TweakDone(id, target), None, false),
+                            Ok(_) => (WorkerNotice::TweakUnconfirmed(id), None, false),
+                            Err(err) => (WorkerNotice::Failed(Issue::Tweak(vec![err])), None, false),
                         }
-                        Err(err) => (WorkerNotice::Failed(Issue::Tweak(vec![err])), None, false),
                     }
                 }
                 PendingCommand::RevertSingleBackup(id) => {
+                    let target = restored_target(id, &backup);
                     let result = revert_tweak(id, &mut backup, &sys);
                     refresh_tweak_state(&mut cur_states, id, &sys);
                     match result {
                         Ok(_) => {
                             restored_tweaks.push(id);
-                            (WorkerNotice::TweakDone(id, false), None, false)
+                            let notice = if target.is_some_and(|value| cur_states.status(id).confirms(value)) {
+                                WorkerNotice::TweakDone(id, false)
+                            } else {
+                                WorkerNotice::TweakUnconfirmed(id)
+                            };
+                            (notice, None, false)
                         }
                         Err(err) => (WorkerNotice::Failed(Issue::Tweak(vec![err])), None, false),
                     }
                 }
                 PendingCommand::RestoreAllBackups => {
-                    let mut keys: Vec<String> = backup.entries.keys().cloned().collect();
+                    let mut keys: Vec<String> = backup.restorable_keys().cloned().collect();
                     keys.sort_by_key(|key| key != TweakId::UpdatesSafePause.key());
                     let mut errs = Vec::new();
                     let mut restored = 0usize;
@@ -726,33 +1015,14 @@ impl OverloadApp {
                     (n, None, true)
                 }
                 PendingCommand::RunAction(action) => match run_action(action, &mut backup) {
-                    Ok(detail) => {
-                        if matches!(
-                            action,
-                            ActionId::SetDnsCloudflare
-                                | ActionId::SetDnsGoogle
-                                | ActionId::SetDnsQuad9
-                                | ActionId::SetDnsDhcp
-                                | ActionId::RestoreDnsOriginal
-                        ) {
-                            cur_states.current_dns = network::detect_current_dns();
-                        }
-                        (WorkerNotice::ActionDone(action, detail), None, false)
-                    }
+                    Ok(detail) => (WorkerNotice::ActionDone(action, detail), None, false),
                     Err(err) => (WorkerNotice::Failed(Issue::Action(err)), None, false),
                 },
                 PendingCommand::RescanAll => {
-                    if rescan_apps {
-                        apps_result = Some(apps::scan_installed_apps());
-                    }
                     if rescan_startup {
                         startup_result = Some(startup::list_startup_items());
                     }
                     (WorkerNotice::Synced, None, true)
-                }
-                PendingCommand::ScanApps => {
-                    apps_result = Some(apps::scan_installed_apps());
-                    (WorkerNotice::None, None, false)
                 }
                 PendingCommand::ScanStartup => {
                     startup_result = Some(startup::list_startup_items());
@@ -762,7 +1032,10 @@ impl OverloadApp {
                     let outcome = startup::toggle_startup_item(&item);
                     startup_result = Some(startup::list_startup_items());
                     match outcome {
-                        Ok(_) => (WorkerNotice::None, Some(UndoEntry::Startup(item.id, item.status.is_enabled())), false),
+                        Ok(state) if state.can_toggle() && state.is_enabled() != item.status.is_enabled() => {
+                            (WorkerNotice::None, Some(UndoEntry::Startup(item.id, item.status.is_enabled())), false)
+                        }
+                        Ok(_) => (WorkerNotice::StartupUnconfirmed, None, false),
                         Err(err) => (WorkerNotice::Failed(Issue::Startup(err)), None, false),
                     }
                 }
@@ -772,6 +1045,9 @@ impl OverloadApp {
                         .and_then(|items| {
                             let item = items.iter().find(|item| item.id == id)
                                 .ok_or(startup::StartupError::Missing)?;
+                            if item.has_backup_conflict {
+                                return Err(startup::StartupError::EntryExists);
+                            }
                             if item.status.is_enabled() == enabled {
                                 Ok(item.status)
                             } else {
@@ -780,23 +1056,20 @@ impl OverloadApp {
                         });
                     startup_result = Some(startup::list_startup_items());
                     match outcome {
-                        Ok(_) => {
+                        Ok(state) if state.can_toggle() && state.is_enabled() == enabled => {
                             undo_succeeded = true;
                             (WorkerNotice::None, None, false)
                         }
+                        Ok(_) => (WorkerNotice::StartupUnconfirmed, None, false),
                         Err(err) => {
-                            undo_succeeded = !matches!(
-                                err,
-                                startup::StartupError::AccessDenied | startup::StartupError::Windows(_)
-                            );
                             (WorkerNotice::Failed(Issue::Startup(err)), None, false)
                         }
                     }
                 }
                 PendingCommand::UninstallApp(app) => {
                     let outcome = apps::uninstall_app(&app);
-                    let fresh = apps::scan_installed_apps();
-                    let removed = !apps::is_still_installed(&app, &fresh);
+                    let fresh = apps::scan_installed_apps(|_| {});
+                    let removed = fresh.complete && !apps::is_still_installed(&app, &fresh.apps);
                     if app.bloat {
                         cur_states.refresh_bloat_apps();
                     }
@@ -812,7 +1085,7 @@ impl OverloadApp {
                     let result = debloat::remove_appx_packages(&request);
                     cur_states.refresh_bloat_apps();
                     if rescan_apps {
-                        apps_result = Some(apps::scan_installed_apps());
+                        apps_result = Some(apps::scan_installed_apps(|_| {}));
                     }
                     let notice = match result {
                         Ok(report) => WorkerNotice::AppxRemoved(report),
@@ -820,27 +1093,34 @@ impl OverloadApp {
                     };
                     (notice, None, false)
                 }
-                PendingCommand::ApplyReviewedProfile(changes, preset) => {
+                PendingCommand::ApplyReviewedProfile(changes, preset, mut unconfirmed) => {
                     let mut applied = 0usize;
                     let mut errs = Vec::new();
                     for (id, desired) in changes {
                         let status = read_tweak_status(id, &sys);
                         if !should_change_profile(status, desired, backup.has_backup(id.key())) {
+                            cur_states.set_status(id, status);
+                            if !status.confirms(desired) {
+                                unconfirmed = Some(id);
+                            }
                             continue;
                         }
                         let outcome = apply_tweak_reported(id, desired, &mut backup, &sys);
                         refresh_tweak_state(&mut cur_states, id, &sys);
                         match outcome {
-                            Ok(_) => {
+                            Ok(_) if cur_states.status(id).confirms(desired) => {
                                 applied += 1;
                                 restored_tweaks.push(id);
                             }
+                            Ok(_) => unconfirmed = Some(id),
                             Err(err) => errs.push(err),
                         }
                     }
                     let notice = if !errs.is_empty() {
                         WorkerNotice::Failed(Issue::Tweak(errs))
-                    } else if preset {
+                    } else if let Some(id) = unconfirmed {
+                        WorkerNotice::TweakUnconfirmed(id)
+                    } else if preset.is_some() {
                         WorkerNotice::PresetDone(applied)
                     } else {
                         WorkerNotice::Imported(applied)
@@ -848,6 +1128,7 @@ impl OverloadApp {
                     (notice, None, false)
                 }
                 PendingCommand::RequestConfirmation(_)
+                | PendingCommand::ScanApps
                 | PendingCommand::RequestUninstall(_)
                 | PendingCommand::RequestRestoreAll
                 | PendingCommand::RequestAction(_)
@@ -859,15 +1140,21 @@ impl OverloadApp {
             };
 
             let states = if need_full_scan {
-                defender::ensure_self_exclusion();
-                scan_all(&sys)
+                scan_all(&sys, |_| {})
             } else {
                 cur_states
             };
 
+            let notice = if matches!(notice, WorkerNotice::Synced)
+                && (!states.scan_complete() || startup_result.as_ref().is_some_and(Result::is_err)) {
+                WorkerNotice::ScanPartial
+            } else {
+                notice
+            };
             let _ = tx.send(WorkerResult {
                 states,
                 backup,
+                activity,
                 notice,
                 undo_entry,
                 undo_succeeded,
@@ -900,7 +1187,9 @@ impl OverloadApp {
             .add_filter("JSON", &["json"])
             .save_file()
         {
-            match export.save_to_file(&path) {
+            let result = export.save_to_file(&path);
+            self.history.record(Activity::Export, if result.is_ok() { Outcome::Done } else { Outcome::Failed });
+            match result {
                 Ok(()) => self.show_toast(strings.toast_exported(), false),
                 Err(e) => self.show_toast(strings.profile_error(e), true),
             }
@@ -918,9 +1207,12 @@ impl OverloadApp {
                     let changes = profile.tweaks.into_iter().filter_map(|(key, desired)| {
                         TweakId::from_key(&key).map(|id| (id, desired))
                     }).collect();
-                    self.review_profile(changes, false);
+                    self.review_profile(changes, None);
                 }
-                Err(e) => self.show_toast(strings.profile_error(e), true),
+                Err(e) => {
+                    self.history.record(Activity::Import, Outcome::Failed);
+                    self.show_toast(strings.profile_error(e), true);
+                }
             }
         }
     }
@@ -932,20 +1224,20 @@ impl OverloadApp {
         });
         if self.pending_confirm.is_some() {
             if ctx.input(|i| i.key_pressed(Key::Escape)) {
-                if let Some(target) = self.pending_confirm.take() {
-                    self.dismiss_confirm(target, ctx);
-                }
+                self.pending_confirm = None;
             }
             return;
         }
 
-        let typing = ctx.wants_keyboard_input();
+        let search = Id::new("global_search_input");
+        let typing = ctx.memory(|m| m.has_focus(search));
         if drivers_shortcut && !typing {
             self.select_category(Category::Drivers);
         }
         let mut trigger_undo = false;
         let mut toggle_theme = false;
         let mut open_settings = false;
+        let mut open_history = false;
 
         ctx.input(|i| {
             let ctrl = i.modifiers.ctrl || i.modifiers.command;
@@ -966,6 +1258,9 @@ impl OverloadApp {
             }
             if ctrl && i.key_pressed(Key::T) {
                 toggle_theme = true;
+            }
+            if ctrl && i.key_pressed(Key::H) {
+                open_history = true;
             }
             if ctrl && i.key_pressed(Key::Comma) {
                 open_settings = true;
@@ -1003,16 +1298,11 @@ impl OverloadApp {
             self.cycle_theme();
         }
 
+        if open_history {
+            self.select_category(Category::History);
+        }
         if open_settings {
             self.open_settings();
-        }
-    }
-
-    fn dismiss_confirm(&mut self, target: ConfirmTarget, ctx: &egui::Context) {
-        if matches!(target, ConfirmTarget::DriversNoRestore(..))
-            && std::mem::take(&mut self.drivers.restart_search)
-        {
-            self.start_driver_search(ctx);
         }
     }
 
@@ -1040,31 +1330,24 @@ impl OverloadApp {
 
     fn set_theme(&mut self, mode: ThemeMode) {
         self.settings.theme_mode = mode;
-        self.settings.save();
+        self.save_settings();
         self.chrome_needs_refresh = true;
     }
 
     fn set_language(&mut self, lang: Language, ctx: &egui::Context) {
+        self.toast = None;
         self.settings.language = lang;
         if lang == Language::Zh {
             self.ensure_cjk_font(ctx);
         }
-        self.settings.save();
-    }
-
-    fn active_count_for_category(&self, cat: Category) -> usize {
-        TweakId::by_category(cat)
-            .into_iter()
-            .filter(|id| self.states.active.get(id).copied().unwrap_or(false))
-            .count()
+        self.save_settings();
     }
 
     fn select_category(&mut self, cat: Category) {
         self.settings.active_category = cat;
         self.settings_open = false;
         self.search_query.clear();
-        self.sys.tamper_protection_on = detect_tamper_protection();
-        self.settings.save();
+        self.save_settings();
     }
 
     fn drivers_visible(&self) -> bool {
@@ -1138,7 +1421,17 @@ impl OverloadApp {
         });
     }
 
+    fn should_search_drivers(&self) -> bool {
+        !self.drivers.installing && !self.drivers.searching
+            && self.pending_confirm.is_none() && self.queued_confirms.is_empty()
+            && (self.drivers.restart_search || (!self.drivers.started && self.drivers_visible()))
+    }
+
     fn start_driver_search(&mut self, ctx: &egui::Context) {
+        if self.pending_confirm.is_some() || !self.queued_confirms.is_empty() {
+            self.drivers.restart_search = true;
+            return;
+        }
         if self.drivers.installing || self.drivers.searching {
             return;
         }
@@ -1152,6 +1445,9 @@ impl OverloadApp {
         page.generation += 1;
         page.offers.clear();
         page.progress = (0, 0);
+        page.catalog_checked = 0;
+        page.devices.clear();
+        page.components.clear();
         page.wu_blocked = false;
         page.failed_sources.clear();
         page.components_loaded = false;
@@ -1186,7 +1482,7 @@ impl OverloadApp {
             _ => false,
         });
         if sensitive {
-            self.pending_confirm = Some(ConfirmTarget::Drivers(jobs));
+            self.queue_confirm(ConfirmTarget::Drivers(jobs));
         } else {
             self.start_driver_jobs(jobs, false, ctx);
         }
@@ -1214,10 +1510,11 @@ impl OverloadApp {
                 page.searching = false;
                 page.search_cancelled = true;
                 page.restart_search = false;
+                self.history.record(Activity::DriverSearch, Outcome::Cancelled);
             }
             UiAction::DriverInstall(instance_id) => {
                 let job = self.drivers.device(&instance_id).cloned().and_then(|device| {
-                    let offer = self.drivers.offers.get(&instance_id)?.clone();
+                    let offer = self.drivers.offer(&instance_id)?.clone();
                     Some(InstallJob::Driver(device, offer))
                 });
                 if let Some(job) = job {
@@ -1233,7 +1530,7 @@ impl OverloadApp {
                     return;
                 }
                 if let Some(entry) = self.drivers.history.iter().find(|e| e.instance_id == instance_id) {
-                    self.pending_confirm = Some(ConfirmTarget::Rollback(entry.clone()));
+                    self.queue_confirm(ConfirmTarget::Rollback(entry.clone()));
                 }
             }
             UiAction::ComponentInstall(id) => {
@@ -1242,7 +1539,7 @@ impl OverloadApp {
             UiAction::ToggleCurrentDrivers => {
                 self.drivers.show_current = !self.drivers.show_current;
                 self.settings.drivers_show_current = self.drivers.show_current;
-                self.settings.save();
+                self.save_settings();
             }
             UiAction::OpenDriverBackups => self.open_driver_backups(),
             _ => {}
@@ -1282,16 +1579,10 @@ impl OverloadApp {
                 }
                 DriverEvent::Offers(list) => {
                     for offer in list {
-                        let replace = page
-                            .offers
-                            .get(&offer.instance_id)
-                            .map(|current| drivers::better_offer(&offer, current))
-                            .unwrap_or(true);
-                        if replace {
-                            page.offers.insert(offer.instance_id.clone(), offer);
-                        }
+                        page.offers.entry(offer.instance_id.clone()).or_default().consider(offer);
                     }
                 }
+                DriverEvent::CatalogProgress(checked) => page.catalog_checked += checked,
                 DriverEvent::Progress { done, total } => page.progress = (page.progress.0.max(done), total),
                 DriverEvent::SourceFailed(source, reason) => {
                     if !page.failed_sources.iter().any(|(failed, _)| *failed == source) {
@@ -1310,9 +1601,8 @@ impl OverloadApp {
                 }
                 DriverEvent::SearchFinished => {
                     page.searching = false;
-                    if std::mem::take(&mut page.restart_search) {
-                        self.start_driver_search(ctx);
-                    }
+                    let complete = page.search_complete();
+                    self.history.record(Activity::DriverSearch, if complete { Outcome::Done } else { Outcome::Unconfirmed });
                 }
                 DriverEvent::Task(key, state) => {
                     match (&key, &state) {
@@ -1323,6 +1613,21 @@ impl OverloadApp {
                             page.tasks.remove(&TaskKey::Rollback(id.clone()));
                         }
                         _ => {}
+                    }
+                    let outcome = match &state {
+                        TaskState::Done { reboot: false } => Some(Outcome::Done),
+                        TaskState::Done { reboot: true } => Some(Outcome::RestartNeeded),
+                        TaskState::Kept => Some(Outcome::Unconfirmed),
+                        TaskState::Failed(_) => Some(Outcome::Failed),
+                        _ => None,
+                    };
+                    if let Some(outcome) = outcome {
+                        let activity = match &key {
+                            TaskKey::Device(_) => Activity::DriverUpdate,
+                            TaskKey::Rollback(_) => Activity::DriverRollback,
+                            TaskKey::Component(_) => Activity::Component,
+                        };
+                        self.history.record(activity, outcome);
                     }
                     page.tasks.insert(key, state);
                 }
@@ -1336,7 +1641,7 @@ impl OverloadApp {
                     for job in &jobs {
                         page.tasks.remove(&job.key());
                     }
-                    self.pending_confirm = Some(ConfirmTarget::DriversNoRestore(jobs, reason));
+                    self.queue_confirm(ConfirmTarget::DriversNoRestore(jobs, reason));
                 }
                 DriverEvent::History(list) => page.history = list,
                 DriverEvent::BatchFinished { reboot, failed, updated, history_saved } => {
@@ -1350,9 +1655,6 @@ impl OverloadApp {
                     } else if updated {
                         self.show_toast(strings.toast_drivers_done(reboot), false);
                     }
-                    if std::mem::take(&mut self.drivers.restart_search) {
-                        self.start_driver_search(ctx);
-                    }
                 }
             }
         }
@@ -1360,18 +1662,251 @@ impl OverloadApp {
             self.start_driver_icon_loader(ctx, true);
         }
     }
+
+    fn draw_workspace(
+        &mut self,
+        ctx: &egui::Context,
+        strings: &Strings,
+        pal: &Palette,
+        pending: &mut Vec<PendingCommand>,
+        ui_actions: &mut Vec<UiAction>,
+    ) {
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().inner_margin(Margin::ZERO).fill(pal.canvas))
+            .show(ctx, |ui| {
+                let full = ui.max_rect();
+                let rail_w = (full.width() * 0.194).clamp(202.0, 238.0);
+                let rail = Rect::from_min_size(full.min, vec2(rail_w, full.height()));
+                let header = Rect::from_min_size(full.min, vec2(full.width(), 66.0));
+                let p = ui.painter().clone();
+                p.rect_filled(rail, 0, pal.rail);
+                p.vline(rail.right(), rail.y_range(), Stroke::new(1.0_f32, pal.surface_border));
+                p.hline(rail.right()..=full.right(), header.bottom(), Stroke::new(1.0_f32, pal.divider));
+                let drag = ui.interact(header, Id::new("window_header"), Sense::click_and_drag());
+                if drag.drag_started_by(egui::PointerButton::Primary) {
+                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                }
+                if drag.double_clicked() {
+                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+                }
+                let cy = header.center().y;
+                if let Some((logo, side)) = self.logo_texture(ctx, 29.0, pal.is_dark) {
+                    let center = pos2(rail.left() + 34.0, cy);
+                    let min = (center - vec2(side, side) * 0.5).round_to_pixels(p.pixels_per_point());
+                    Image::from_texture(SizedTexture::new(logo, vec2(side, side)))
+                        .paint_at(ui, Rect::from_min_size(min, vec2(side, side)));
+                }
+                p.text(pos2(rail.left() + 59.0, cy - 8.0), Align2::LEFT_CENTER,
+                    "Overload", semibold(18.0), pal.text);
+                p.text(pos2(rail.left() + 60.0, cy + 11.0), Align2::LEFT_CENTER,
+                    "Optimizer", FontId::proportional(12.0), pal.text_muted);
+
+                let caption_left = full.right() - 132.0;
+                let mut window_ui = ui.new_child(UiBuilder::new()
+                    .id_salt("window_controls")
+                    .max_rect(Rect::from_min_size(pos2(caption_left, cy - 21.0), vec2(132.0, 42.0)))
+                    .layout(Layout::left_to_right(Align::Center)));
+                window_ui.spacing_mut().item_spacing.x = 0.0;
+                let button_size = vec2(44.0, 42.0);
+                if caption_button(&mut window_ui, icon::MINIMIZE, button_size, false, pal).clicked() {
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                }
+                let glyph = if maximized { icon::RESTORE } else { icon::MAXIMIZE };
+                if caption_button(&mut window_ui, glyph, button_size, false, pal).clicked() {
+                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+                }
+                if caption_button(&mut window_ui, icon::CLOSE, button_size, true, pal).clicked() {
+                    ui_actions.push(UiAction::CloseWindow);
+                }
+                let tools_rect = Rect::from_min_max(
+                    pos2(caption_left - 130.0, cy - 17.0), pos2(caption_left - 16.0, cy + 17.0),
+                );
+                let mut tools = ui.new_child(UiBuilder::new()
+                    .id_salt("page_tools").max_rect(tools_rect).layout(Layout::right_to_left(Align::Center)));
+                tools.spacing_mut().item_spacing.x = 6.0;
+                let theme_glyph = if pal.is_dark { icon::DARK } else { icon::LIGHT };
+                if icon_button(&mut tools, theme_glyph, true, pal)
+                    .on_hover_text(format!("{} · {}   Ctrl+T", strings.theme_heading(), strings.theme_label(self.settings.theme_mode))).clicked() {
+                    self.cycle_theme();
+                }
+                if self.busy || self.first_read.is_some() {
+                    let (r, _) = tools.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+                    egui::Spinner::new().size(16.0).color(pal.accent).paint_at(&tools, r.shrink(7.0));
+                    tools.interact(r, Id::new("working"), Sense::hover()).on_hover_text(strings.working_label());
+                } else if icon_button(&mut tools, icon::REFRESH, true, pal)
+                    .on_hover_text(format!("{}   F5", strings.btn_rescan())).clicked() {
+                    pending.push(PendingCommand::RescanAll);
+                }
+                if icon_button(&mut tools, icon::UNDO, !self.busy && !self.undo_stack.is_empty(), pal)
+                    .on_hover_text(format!("{}   Ctrl+Z", strings.btn_undo())).clicked() {
+                    if let Some(entry) = self.undo_stack.last() {
+                        pending.push(entry.command());
+                    }
+                }
+                let pad: f32 = if full.width() < 980.0 { 22.0 } else { 32.0 };
+                let search_left = rail.right() + 1.0 + pad.max((full.width() - rail_w - 1041.0) * 0.5);
+                let search_w = (tools_rect.left() - search_left - 24.0).min(394.0);
+                let search_rect = Rect::from_min_size(pos2(search_left, cy - 18.0), vec2(search_w, 36.0));
+                self.draw_search(ui, search_rect, strings, pal);
+
+                let local = search_is_section_local(self.settings.active_category, self.settings_open, self.settings.apps_section);
+                let searching = !self.search_query.trim().is_empty() && !local;
+                let footer_h = if full.height() < 620.0 { 83.0 } else { 105.0 };
+                let footer_y = rail.bottom() - footer_h;
+                let left = rail.left() + 12.0;
+                let right = rail.right() - 12.0;
+                let nav_rect = Rect::from_min_max(pos2(left, header.bottom() + 6.0), pos2(right, footer_y - 6.0));
+                let labels = nav_rect.height() >= 469.0;
+                let groups = if labels { 62.0 } else { 0.0 };
+                let height = ((nav_rect.height() - groups - 21.0) / 11.0).floor().clamp(30.0, 39.0);
+                let mut nav = ui.new_child(UiBuilder::new().id_salt("sidebar")
+                    .max_rect(nav_rect).layout(Layout::top_down(Align::Min)));
+                nav.set_clip_rect(nav_rect);
+                nav.spacing_mut().item_spacing.y = 2.0;
+                egui::ScrollArea::vertical().id_salt("nav_scroll").auto_shrink([false, false]).show(&mut nav, |ui| {
+                    for (i, &category) in Category::all().iter().take_while(|&&c| c != Category::History).enumerate() {
+                        if labels && (i == 1 || i == 5) {
+                            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 29.0), Sense::hover());
+                            let group = if i == 1 { strings.group_system() } else { strings.group_tuning() };
+                            p.text(pos2(r.left() + 12.0, r.center().y + 2.0), Align2::LEFT_CENTER,
+                                group.to_uppercase(), semibold(10.5), pal.text_muted);
+                        }
+                        let selected = !self.settings_open && !searching && self.settings.active_category == category;
+                        let label = strings.category_name(category);
+                        let key = ["1","2","3","4","5","6","7","8","9","0","-"][i];
+                        if nav_item(ui, category_glyph(category), label, height, selected, pal)
+                            .on_hover_text(format!("{label}    Ctrl+{key}")).clicked() {
+                            self.select_category(category);
+                        }
+                    }
+                });
+                p.hline((left + 6.0)..=(right - 6.0), footer_y, Stroke::new(1.0_f32, pal.divider));
+                let mut footer = ui.new_child(UiBuilder::new().id_salt("nav_footer")
+                    .max_rect(Rect::from_min_max(pos2(left, footer_y + 7.0), pos2(right, rail.bottom())))
+                    .layout(Layout::top_down(Align::Min)));
+                footer.spacing_mut().item_spacing.y = 2.0;
+                let history = strings.category_name(Category::History);
+                if nav_item(&mut footer, icon::HISTORY, history, height,
+                    !self.settings_open && !searching && self.settings.active_category == Category::History, pal)
+                    .on_hover_text(format!("{history}    Ctrl+H")).clicked() {
+                    self.select_category(Category::History);
+                }
+                if nav_item(&mut footer, icon::SETTINGS, strings.settings_title(), height,
+                    self.settings_open && !searching, pal).on_hover_text(format!("{}    Ctrl+,", strings.settings_title())).clicked() {
+                    self.open_settings();
+                }
+
+                let surface = Rect::from_min_max(pos2(rail.right() + 1.0, header.bottom() + 1.0), full.max);
+                let page = if searching { 100 } else if self.settings_open { 99 } else { self.settings.active_category as usize };
+                let page_key = (page, if !searching && page == Category::Apps as usize { self.settings.apps_section as usize } else { 0 });
+                let mut content = ui.new_child(UiBuilder::new()
+                    .id_salt(("page", page_key)).max_rect(surface).layout(Layout::top_down(Align::Min)));
+                content.set_clip_rect(surface);
+                egui::ScrollArea::vertical().id_salt(("scroll", page_key))
+                    .auto_shrink([false, false])
+                    .show(&mut content, |ui| {
+                        let available = ui.available_width();
+                        let col = (available - pad * 2.0).clamp(320.0, 1040.0);
+                        let margin = ((available - col) * 0.5).round();
+                        ui.add_space(if full.height() < 640.0 { 12.0 } else { 22.0 });
+                        let mut bounds = ui.available_rect_before_wrap();
+                        bounds.min.x += margin;
+                        bounds.max.x = bounds.min.x + col;
+                        ui.scope_builder(UiBuilder::new().max_rect(bounds), |ui| {
+                            ui.set_width(col);
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            if !self.sys.is_admin {
+                                ui.colored_label(pal.warn, strings.admin_badge_warn());
+                                ui.add_space(8.0);
+                            }
+                            if self.settings.save_blocked() {
+                                ui.colored_label(pal.warn, strings.settings_failed());
+                                ui.add_space(8.0);
+                            }
+                            if self.drivers_visible() {
+                                self.ensure_component_icons(ctx);
+                            }
+                            let mut vc = ViewContext {
+                                strings, pal, sys: &self.sys, states: &self.states,
+                                dns: self.dns.value.as_deref(), protection: self.protection.value.as_ref(),
+                                backup: &self.backup, history: &self.history, busy: self.busy,
+                                search_query: &self.search_query, theme_mode: self.settings.theme_mode,
+                                language: self.settings.language, apps: &self.apps, apps_loaded: self.apps_loaded,
+                                apps_loading: self.apps_rx.is_some(), apps_partial: self.apps_partial,
+                                apps_section: self.settings.apps_section, startup_items: self.startup_items.as_ref(),
+                                factory_selection: &self.factory_selection, factory_all_users: self.settings.factory_all_users,
+                                factory_deprovision: self.settings.factory_deprovision,
+                                factory_removals: &self.settings.factory_removals, app_icons: &self.app_icons,
+                                drivers: &self.drivers, commands: pending, ui_actions,
+                            };
+                            render_main_view(ui, self.settings.active_category, self.settings_open, &mut vc);
+                        });
+                        ui.add_space(20.0);
+                    });
+            });
+    }
+
+    fn draw_search(&mut self, ui: &mut egui::Ui, rect: Rect, s: &Strings, pal: &Palette) {
+        let ctx = ui.ctx().clone();
+        let search_id = Id::new("global_search_input");
+        let focused = ctx.memory(|m| m.has_focus(search_id));
+        let active = !self.search_query.is_empty();
+        let p = ui.painter().clone();
+        let hit = ui.interact(rect, Id::new("search_box"), Sense::click());
+        if hit.clicked() {
+            ctx.memory_mut(|m| m.request_focus(search_id));
+        }
+        hit.on_hover_cursor(CursorIcon::Text);
+        let fill = if focused { pal.card_hover } else { pal.card };
+        panel(&p, rect, 9, fill, if focused { pal.accent } else { pal.card_border });
+        let cy = rect.center().y;
+        p.text(pos2(rect.left() + 19.0, cy), Align2::CENTER_CENTER, icon::SEARCH, icon_font(15.0),
+            if focused { pal.accent } else { pal.text_muted });
+        let local = search_is_section_local(self.settings.active_category, self.settings_open, self.settings.apps_section);
+        let hint = if local { s.filter_apps() } else { s.search_placeholder() };
+        let hint_width = if active { 34.0 } else if !focused && rect.width() >= 320.0 { 68.0 } else { 12.0 };
+        if !active && hint_width > 40.0 {
+            p.text(pos2(rect.right() - 14.0, cy), Align2::RIGHT_CENTER, "Ctrl+F", FontId::proportional(12.0), pal.text_muted);
+        }
+        let field = Rect::from_min_max(pos2(rect.left() + 37.0, rect.top()), pos2(rect.right() - hint_width, rect.bottom()));
+        let mut edit = ui.new_child(UiBuilder::new().max_rect(field).layout(Layout::left_to_right(Align::Center)));
+        let resp = edit.add(TextEdit::singleline(&mut self.search_query).id(search_id)
+            .font(FontId::proportional(14.0)).desired_width(field.width()).margin(Margin::ZERO)
+            .frame(false).hint_text(RichText::new(hint).color(pal.text_muted)));
+        if std::mem::take(&mut self.focus_search_next) {
+            resp.request_focus();
+        }
+        if active {
+            let clear = Rect::from_center_size(pos2(rect.right() - 17.0, cy), vec2(30.0, 30.0));
+            let clear_hit = ui.interact(clear, Id::new("clear_search"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            p.text(clear.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(11.0), if clear_hit.hovered() { pal.text } else { pal.text_muted });
+            if clear_hit.clicked() {
+                self.search_query.clear();
+                resp.request_focus();
+            }
+        }
+    }
 }
 
 impl eframe::App for OverloadApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let strings = Strings::new(self.settings.language);
-        if self.drivers.installing && ctx.input(|input| input.viewport().close_requested()) {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.show_toast(strings.toast_close_blocked_installing(), true);
-        }
 
-        let mut apps_changed = false;
+        self.dns.receive();
+        self.protection.receive();
+        let mut apps_changed = self.receive_apps();
         while let Ok(res) = self.rx.try_recv() {
+            self.writing = false;
+            if matches!(res.activity, Some(Activity::RestoreAll | Activity::Action(
+                ActionId::SetDnsCloudflare | ActionId::SetDnsGoogle | ActionId::SetDnsQuad9 |
+                ActionId::SetDnsDhcp | ActionId::RestoreDnsOriginal | ActionId::ResetNetworkStack
+            ))) {
+                self.dns = Diagnostic::default();
+                if self.visible_section == Some(Category::Network) {
+                    self.dns.request(ctx, true, network::detect_current_dns);
+                }
+            }
             self.busy = false;
             let was_full_block = self.states.active.get(&TweakId::UpdatesFullBlock).copied().unwrap_or(false);
             self.states = res.states;
@@ -1387,8 +1922,7 @@ impl eframe::App for OverloadApp {
                 self.undo_stack.push(undo);
             }
             if let Some(list) = res.apps {
-                self.apps = list;
-                self.apps_loaded = true;
+                self.set_apps(list);
                 apps_changed = true;
             }
             if let Some(list) = res.startup {
@@ -1406,20 +1940,23 @@ impl eframe::App for OverloadApp {
             let full_block_lifted = was_full_block
                 && !self.states.active.get(&TweakId::UpdatesFullBlock).copied().unwrap_or(false);
             if full_block_lifted && self.drivers.started {
-                if self.drivers.searching || self.drivers.installing {
-                    self.drivers.restart_search = true;
-                } else {
-                    self.start_driver_search(ctx);
-                }
+                self.drivers.restart_search = true;
+            }
+            if let Some(activity) = res.activity {
+                self.history.record(activity, res.notice.outcome());
             }
             match res.notice {
                 WorkerNotice::None => {}
                 WorkerNotice::Synced => self.show_toast(strings.toast_synced(), false),
+                WorkerNotice::ScanPartial => self.show_toast(strings.scan_partial(), true),
+                WorkerNotice::StartupUnconfirmed => self.show_toast(
+                    format!("{} · {}", strings.apps_startup_tab(), strings.unconfirmed()), true
+                ),
                 WorkerNotice::TweakDone(id, enabled) => {
                     self.show_toast(strings.toast_tweak_done(id, enabled), false);
                 }
                 WorkerNotice::TweakUnconfirmed(id) => {
-                    self.show_toast(format!("{} · {}", strings.tweak_title(id), strings.tweak_status_label(self.states.status(id))), true);
+                    self.show_toast(format!("{} · {}", strings.tweak_title(id), strings.unconfirmed()), true);
                 }
                 WorkerNotice::ActionDone(action, detail) => {
                     self.show_toast(strings.toast_action_done(action, &detail), false);
@@ -1451,11 +1988,11 @@ impl eframe::App for OverloadApp {
                             entry.deprovisioned = item.provisioned_before && !item.provisioned_after;
                         }
                     }
-                    self.settings.save();
-                    self.pending_confirm = Some(ConfirmTarget::BloatReport(report));
+                    self.save_settings();
+                    self.queue_confirm(ConfirmTarget::BloatReport(report));
                 }
                 WorkerNotice::AppKept(name) => {
-                    self.show_toast(strings.toast_app_kept(&name), false);
+                    self.show_toast(strings.toast_app_kept(&name), true);
                 }
                 WorkerNotice::Failed(issue) => {
                     let text = match &issue {
@@ -1474,6 +2011,7 @@ impl eframe::App for OverloadApp {
             }
         }
 
+        self.receive_initial_scan();
         if apps_changed {
             self.start_icon_loader(ctx);
         }
@@ -1516,7 +2054,7 @@ impl eframe::App for OverloadApp {
         }
 
         let is_dark = Self::resolve_dark(self.settings.theme_mode, self.sys.system_dark_mode);
-        let pal = GlassPalette::build(is_dark);
+        let pal = Palette::build(is_dark);
         if self.last_dark != Some(is_dark) {
             pal.apply_to_egui(ctx);
             apply_window_chrome(Self::extract_hwnd(frame), self.sys.build_number, is_dark);
@@ -1525,449 +2063,29 @@ impl eframe::App for OverloadApp {
             apply_window_chrome(Self::extract_hwnd(frame), self.sys.build_number, is_dark);
         }
 
-        let strings = Strings::new(self.settings.language);
         let mut pending: Vec<PendingCommand> = Vec::new();
         let mut ui_actions: Vec<UiAction> = Vec::new();
         self.handle_hotkeys(ctx, &mut pending);
 
-        let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        let screen_rect = ctx.screen_rect();
-        let search_id = Id::new("global_search_input");
-
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().inner_margin(Margin::ZERO))
-            .show(ctx, |ui| {
-                let full = ui.max_rect();
-                let painter = ui.painter().clone();
-                paint_background(&painter, full, &pal);
-                if !self.sys.is_windows_11 && !is_maximized {
-                    painter.rect_stroke(
-                        full,
-                        CornerRadius::ZERO,
-                        Stroke::new(1.0_f32, pal.surface_border),
-                        StrokeKind::Inside,
-                    );
-                }
-
-                let title_h = 44.0;
-                let caption_w = 46.0;
-                let title_rect = Rect::from_min_size(full.min, vec2(full.width(), title_h));
-                let cy = title_rect.center().y;
-                let caption_left = full.right() - caption_w * 3.0;
-
-                let mut x = full.left() + 16.0;
-                if let Some((logo_id, side)) = self.logo_texture(ctx, 18.0, is_dark) {
-                    let min = pos2(x + 9.0 - side * 0.5, cy - side * 0.5)
-                        .round_to_pixels(painter.pixels_per_point());
-                    Image::from_texture(SizedTexture::new(logo_id, vec2(side, side)))
-                        .paint_at(ui, Rect::from_min_size(min, vec2(side, side)));
-                    x += 28.0;
-                }
-                let name_rect = painter.text(
-                    pos2(x, cy),
-                    Align2::LEFT_CENTER,
-                    "Overload Optimizer",
-                    FontId::proportional(12.5),
-                    pal.text_secondary,
-                );
-                let left_end = name_rect.right();
-
-                let mut cap_ui = ui.new_child(
-                    UiBuilder::new()
-                        .max_rect(Rect::from_min_max(
-                            pos2(caption_left, title_rect.top()),
-                            title_rect.right_bottom(),
-                        ))
-                        .layout(Layout::left_to_right(Align::Min)),
-                );
-                cap_ui.spacing_mut().item_spacing.x = 0.0;
-                let cap_size = vec2(caption_w, title_h);
-                if caption_button(&mut cap_ui, icon::MINIMIZE, cap_size, false, &pal).clicked() {
-                    ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
-                }
-                let max_glyph = if is_maximized {
-                    icon::RESTORE
-                } else {
-                    icon::MAXIMIZE
-                };
-                if caption_button(&mut cap_ui, max_glyph, cap_size, false, &pal).clicked() {
-                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
-                }
-                if caption_button(&mut cap_ui, icon::CLOSE, cap_size, true, &pal).clicked() {
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
-                }
-
-                let mut tools_ui = ui.new_child(
-                    UiBuilder::new()
-                        .max_rect(Rect::from_min_max(
-                            pos2(left_end + 12.0, title_rect.top()),
-                            pos2(caption_left - 6.0, title_rect.bottom()),
-                        ))
-                        .layout(Layout::right_to_left(Align::Center)),
-                );
-                tools_ui.spacing_mut().item_spacing.x = 4.0;
-                if icon_button(&mut tools_ui, icon::REFRESH, !self.busy, &pal)
-                    .on_hover_text(format!("{} (F5)", strings.btn_rescan()))
-                    .clicked()
-                {
-                    pending.push(PendingCommand::RescanAll);
-                }
-                let can_undo = !self.busy && !self.undo_stack.is_empty();
-                if icon_button(&mut tools_ui, icon::UNDO, can_undo, &pal)
-                    .on_hover_text(format!("{} (Ctrl+Z)", strings.btn_undo()))
-                    .clicked()
-                {
-                    if let Some(entry) = self.undo_stack.last() {
-                        pending.push(entry.command());
-                    }
-                }
-                if self.busy {
-                    tools_ui.add_space(6.0);
-                    tools_ui.label(
-                        RichText::new(strings.working_label())
-                            .size(12.0)
-                            .color(pal.text_muted),
-                    );
-                    tools_ui.add(egui::Spinner::new().size(14.0).color(pal.text_secondary));
-                }
-                let tools_left = tools_ui.min_rect().left();
-
-                let drag_rect = Rect::from_min_max(
-                    title_rect.min,
-                    pos2(tools_left.max(title_rect.left()), title_rect.bottom()),
-                );
-                let drag_resp =
-                    ui.interact(drag_rect, Id::new("titlebar_drag"), Sense::click_and_drag());
-                if drag_resp.drag_started_by(egui::PointerButton::Primary) {
-                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-                }
-                if drag_resp.double_clicked() {
-                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
-                }
-
-                let avail_left = left_end + 16.0;
-                let avail_right = tools_left - 16.0;
-                let search_w = (avail_right - avail_left).min(380.0).max(0.0);
-                if search_w >= 120.0 {
-                    let sx = (full.center().x - search_w * 0.5)
-                        .clamp(avail_left, (avail_right - search_w).max(avail_left));
-                    let search_rect =
-                        Rect::from_min_size(pos2(sx, cy - 16.0), vec2(search_w, 32.0));
-                    let pill_resp =
-                        ui.interact(search_rect, Id::new("search_pill"), Sense::click_and_drag());
-                    if pill_resp.clicked() {
-                        ctx.memory_mut(|m| m.request_focus(search_id));
-                    }
-                    if pill_resp.hovered() {
-                        ctx.set_cursor_icon(CursorIcon::Text);
-                    }
-                    let focused = ctx.memory(|m| m.has_focus(search_id));
-                    let hovered = ui.rect_contains_pointer(search_rect);
-                    let fill = if focused || hovered {
-                        pal.card_hover
-                    } else {
-                        pal.card
-                    };
-                    paint_glass(&painter, search_rect, 16, fill, pal.card_border, &pal);
-                    painter.text(
-                        pos2(search_rect.left() + 20.0, cy),
-                        Align2::CENTER_CENTER,
-                        icon::SEARCH,
-                        icon_font(13.0),
-                        pal.text_muted,
-                    );
-                    let has_query = !self.search_query.is_empty();
-                    let clear_w = if has_query { 30.0 } else { 0.0 };
-                    if !has_query && !focused {
-                        painter.text(
-                            pos2(search_rect.right() - 16.0, cy),
-                            Align2::RIGHT_CENTER,
-                            "Ctrl+F",
-                            FontId::proportional(11.5),
-                            pal.text_muted,
-                        );
-                    }
-                    let edit_rect = Rect::from_min_max(
-                        pos2(search_rect.left() + 36.0, search_rect.top()),
-                        pos2(search_rect.right() - 14.0 - clear_w, search_rect.bottom()),
-                    );
-                    let mut edit_ui = ui.new_child(
-                        UiBuilder::new()
-                            .max_rect(edit_rect)
-                            .layout(Layout::left_to_right(Align::Center)),
-                    );
-                    let resp = edit_ui.add(
-                        TextEdit::singleline(&mut self.search_query)
-                            .id(search_id)
-                            .frame(false)
-                            .margin(Margin::ZERO)
-                            .font(FontId::proportional(13.0))
-                            .text_color(pal.text)
-                            .hint_text(
-                                RichText::new(strings.search_placeholder()).color(pal.text_muted),
-                            )
-                            .desired_width(edit_rect.width()),
-                    );
-                    if self.focus_search_next {
-                        resp.request_focus();
-                        self.focus_search_next = false;
-                    }
-                    if has_query {
-                        let clear_rect = Rect::from_center_size(
-                            pos2(search_rect.right() - 22.0, cy),
-                            vec2(24.0, 24.0),
-                        );
-                        let clear_resp =
-                            ui.interact(clear_rect, Id::new("search_clear"), Sense::click());
-                        if clear_resp.hovered() {
-                            ctx.set_cursor_icon(CursorIcon::PointingHand);
-                            painter.rect_filled(clear_rect, CornerRadius::same(12), pal.hover);
-                        }
-                        painter.text(
-                            clear_rect.center(),
-                            Align2::CENTER_CENTER,
-                            icon::CLOSE,
-                            icon_font(9.0),
-                            pal.text_secondary,
-                        );
-                        if clear_resp.clicked() {
-                            self.search_query.clear();
-                        }
-                    }
-                } else {
-                    self.focus_search_next = false;
-                }
-
-                let compact = full.width() < 900.0;
-                let nav_w = if compact { 64.0 } else { 236.0 };
-                let body_top = title_rect.bottom();
-                let nav_rect = Rect::from_min_max(
-                    pos2(full.left() + 10.0, body_top + 4.0),
-                    pos2(full.left() + nav_w - 10.0, full.bottom() - 10.0),
-                );
-                let searching = !self.search_query.trim().is_empty()
-                    && !search_is_section_local(
-                        self.settings.active_category,
-                        self.settings_open,
-                        self.settings.apps_section,
-                    );
-
-                let mut nav_ui = ui.new_child(
-                    UiBuilder::new()
-                        .max_rect(nav_rect)
-                        .layout(Layout::top_down(Align::Min)),
-                );
-                nav_ui.spacing_mut().item_spacing.y = 2.0;
-                let groups = [
-                    (
-                        strings.group_system(),
-                        &[
-                            Category::Overview,
-                            Category::AiCopilot,
-                            Category::WindowsUpdate,
-                            Category::Privacy,
-                            Category::Defender,
-                        ][..],
-                    ),
-                    (
-                        strings.group_tuning(),
-                        &[
-                            Category::DebloatUi,
-                            Category::Performance,
-                            Category::Maintenance,
-                            Category::Network,
-                            Category::Apps,
-                            Category::Drivers,
-                        ][..],
-                    ),
-                ];
-                let mut clicked_cat: Option<Category> = None;
-                for (gi, (label, cats)) in groups.iter().enumerate() {
-                    if compact {
-                        if gi > 0 {
-                            nav_ui.add_space(6.0);
-                            let (r, _) = nav_ui.allocate_exact_size(
-                                vec2(nav_ui.available_width(), 9.0),
-                                Sense::hover(),
-                            );
-                            nav_ui.painter().hline(
-                                (r.left() + 10.0)..=(r.right() - 10.0),
-                                r.center().y,
-                                Stroke::new(1.0_f32, pal.divider),
-                            );
-                            nav_ui.add_space(6.0);
-                        }
-                    } else {
-                        if gi > 0 {
-                            nav_ui.add_space(12.0);
-                        }
-                        let (r, _) = nav_ui.allocate_exact_size(
-                            vec2(nav_ui.available_width(), 24.0),
-                            Sense::hover(),
-                        );
-                        nav_ui.painter().text(
-                            pos2(r.left() + 12.0, r.center().y),
-                            Align2::LEFT_CENTER,
-                            *label,
-                            semibold(11.0),
-                            pal.text_muted,
-                        );
-                    }
-                    for cat in cats.iter() {
-                        let name = strings.category_name(*cat);
-                        let selected = !self.settings_open
-                            && !searching
-                            && self.settings.active_category == *cat;
-                        let count = match *cat {
-                            Category::Overview => 0,
-                            Category::Drivers => self.drivers.pending_count(),
-                            _ => self.active_count_for_category(*cat),
-                        };
-                        let resp = nav_item(
-                            &mut nav_ui,
-                            category_glyph(*cat),
-                            if compact { None } else { Some(name) },
-                            count,
-                            selected,
-                            &pal,
-                        );
-                        let resp = if compact {
-                            resp.on_hover_text(name)
-                        } else {
-                            resp
-                        };
-                        if resp.clicked() {
-                            clicked_cat = Some(*cat);
-                        }
-                    }
-                }
-                if let Some(cat) = clicked_cat {
-                    self.select_category(cat);
-                }
-
-                let settings_rect = Rect::from_min_max(
-                    pos2(nav_rect.left(), nav_rect.bottom() - 38.0),
-                    nav_rect.right_bottom(),
-                );
-                let mut settings_ui = ui.new_child(
-                    UiBuilder::new()
-                        .max_rect(settings_rect)
-                        .layout(Layout::top_down(Align::Min)),
-                );
-                let settings_name = strings.settings_title();
-                let resp = nav_item(
-                    &mut settings_ui,
-                    icon::SETTINGS,
-                    if compact { None } else { Some(settings_name) },
-                    0,
-                    self.settings_open && !searching,
-                    &pal,
-                );
-                let resp = if compact {
-                    resp.on_hover_text(settings_name)
-                } else {
-                    resp
-                };
-                if resp.clicked() {
-                    self.open_settings();
-                }
-
-                let surface = Rect::from_min_max(
-                    pos2(full.left() + nav_w, body_top),
-                    pos2(full.right() - 10.0, full.bottom() - 10.0),
-                );
-                paint_glass(&painter, surface, 16, pal.surface, pal.surface_border, &pal);
-
-                let page_key = if searching {
-                    100usize
-                } else if self.settings_open {
-                    99usize
-                } else {
-                    self.settings.active_category as usize
-                };
-                let mut surface_ui = ui.new_child(
-                    UiBuilder::new()
-                        .max_rect(surface.shrink(1.0))
-                        .layout(Layout::top_down(Align::Min)),
-                );
-                egui::ScrollArea::vertical()
-                    .id_salt(("main_canvas_scroll", page_key))
-                    .auto_shrink([false, false])
-                    .show(&mut surface_ui, |ui| {
-                        let avail = ui.available_width();
-                        let col_w = (avail - 64.0).clamp(280.0, 860.0);
-                        let margin = ((avail - col_w) * 0.5).max(0.0);
-                        ui.add_space(28.0);
-                        ui.horizontal(|ui| {
-                            ui.add_space((margin - ui.spacing().item_spacing.x).max(0.0));
-                            ui.vertical(|ui| {
-                                ui.set_width(col_w);
-                                if !self.sys.is_admin {
-                                    let w = ui.available_width();
-                                    let (r, _) =
-                                        ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
-                                    ui.painter().rect_filled(
-                                        r,
-                                        CornerRadius::same(12),
-                                        pal.danger.gamma_multiply(0.12),
-                                    );
-                                    ui.painter().text(
-                                        pos2(r.left() + 24.0, r.center().y),
-                                        Align2::CENTER_CENTER,
-                                        icon::WARNING,
-                                        icon_font(14.0),
-                                        pal.danger,
-                                    );
-                                    ui.painter().text(
-                                        pos2(r.left() + 42.0, r.center().y),
-                                        Align2::LEFT_CENTER,
-                                        strings.admin_badge_warn(),
-                                        FontId::proportional(13.0),
-                                        pal.danger,
-                                    );
-                                    ui.add_space(18.0);
-                                }
-                                if self.drivers_visible() {
-                                    self.ensure_component_icons(ctx);
-                                }
-                                let overview_logo = self.logo_texture(ctx, 56.0, is_dark);
-                                let mut vc = ViewContext {
-                                    strings: &strings,
-                                    pal: &pal,
-                                    sys: &self.sys,
-                                    states: &self.states,
-                                    backup: &self.backup,
-                                    logo: overview_logo,
-                                    busy: self.busy,
-                                    search_query: &self.search_query,
-                                    theme_mode: self.settings.theme_mode,
-                                    language: self.settings.language,
-                                    apps: &self.apps,
-                                    apps_loaded: self.apps_loaded,
-                                    apps_section: self.settings.apps_section,
-                                    startup_items: self.startup_items.as_ref(),
-                                    factory_selection: &self.factory_selection,
-                                    factory_all_users: self.settings.factory_all_users,
-                                    factory_deprovision: self.settings.factory_deprovision,
-                                    factory_removals: &self.settings.factory_removals,
-                                    app_icons: &self.app_icons,
-                                    drivers: &self.drivers,
-                                    commands: &mut pending,
-                                    ui_actions: &mut ui_actions,
-                                };
-                                render_main_view(
-                                    ui,
-                                    self.settings.active_category,
-                                    self.settings_open,
-                                    &mut vc,
-                                );
-                            });
-                        });
-                        ui.add_space(28.0);
-                    });
-            });
-
-        handle_window_resize_borders(ctx, screen_rect, self.pending_confirm.is_some());
+        let section = self.active_section();
+        if self.visible_section != section || ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true)))) {
+            self.visible_section = section;
+            match section {
+                Some(Category::Network) => self.dns.request(ctx, false, network::detect_current_dns),
+                Some(Category::Defender) => self.protection.request(ctx, false, defender::status),
+                _ => {}
+            }
+        }
+        if section == Some(Category::Overview) && !ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
+            let interval = Duration::from_secs(3);
+            if self.memory_read.elapsed() >= interval {
+                self.sys.refresh_memory();
+                self.memory_read = Instant::now();
+            }
+            ctx.request_repaint_after(interval.saturating_sub(self.memory_read.elapsed()));
+        }
+        self.draw_workspace(ctx, &strings, &pal, &mut pending, &mut ui_actions);
+        handle_window_resize_borders(ctx, ctx.screen_rect(), self.pending_confirm.is_some());
 
         let decision = match &self.pending_confirm {
             Some(ConfirmTarget::Tweak(tweak_id)) => {
@@ -1979,8 +2097,11 @@ impl eframe::App for OverloadApp {
                 let body = uninstall_confirm_body(app, &strings);
                 render_confirm_modal(ctx, &title, &body, strings.btn_uninstall(), &strings, &pal)
             }
-            Some(ConfirmTarget::Profile(changes, _)) => {
+            Some(ConfirmTarget::Profile(changes, _, unverified)) => {
                 let mut body = String::from(strings.profile_review_body());
+                if unverified.is_some() {
+                    body.push_str(&format!("\n\n{}", strings.scan_partial()));
+                }
                 for (id, desired) in changes {
                     let label = if *desired { strings.profile_enable_label() } else { strings.btn_revert() };
                     body.push_str(&format!("\n\n{} · {}", label, strings.tweak_title(*id)));
@@ -2006,7 +2127,7 @@ impl eframe::App for OverloadApp {
                 if let Some(error) = &report.deprovision_error {
                     lines.push(error.clone());
                 }
-                render_confirm_modal(ctx, strings.bloat_report_title(), &lines.join("\n\n"), strings.btn_confirm(), &strings, &pal)
+                render_modal(ctx, strings.bloat_report_title(), &lines.join("\n\n"), None, &strings, &pal)
             }
             Some(ConfirmTarget::Drivers(jobs)) => {
                 let laptop = self.drivers.laptop;
@@ -2048,8 +2169,11 @@ impl eframe::App for OverloadApp {
                     &pal,
                 )
             }
+            Some(ConfirmTarget::ClearHistory) => render_confirm_modal(
+                ctx, strings.history_clear(), strings.history_clear_body(), strings.history_clear(), &strings, &pal,
+            ),
             Some(ConfirmTarget::RestoreAll) => {
-                let body = strings.restore_all_confirm_body(self.backup.count());
+                let body = strings.restore_all_confirm_body(self.backup.restorable_keys().count());
                 render_confirm_modal(
                     ctx,
                     strings.restore_all_confirm_title(),
@@ -2073,7 +2197,9 @@ impl eframe::App for OverloadApp {
                             pending.push(PendingCommand::ToggleTweak(tweak_id, true));
                         }
                         ConfirmTarget::App(app) => pending.push(PendingCommand::UninstallApp(app)),
-                        ConfirmTarget::Profile(changes, preset) => pending.push(PendingCommand::ApplyReviewedProfile(changes, preset)),
+                        ConfirmTarget::Profile(changes, preset, unverified) => {
+                            pending.push(PendingCommand::ApplyReviewedProfile(changes, preset, unverified));
+                        }
                         ConfirmTarget::BloatRemoval(request, _) => pending.push(PendingCommand::RemoveAppx(request)),
                         ConfirmTarget::BloatReport(_) => {},
                         ConfirmTarget::Drivers(jobs) => self.start_driver_jobs(jobs, false, ctx),
@@ -2083,11 +2209,14 @@ impl eframe::App for OverloadApp {
                         ConfirmTarget::Rollback(entry) => {
                             self.start_driver_jobs(vec![InstallJob::Rollback(entry)], true, ctx)
                         }
+                        ConfirmTarget::ClearHistory => {
+                            if !self.history.clear() {
+                                self.show_toast(strings.history_failed(), true);
+                            }
+                        }
                         ConfirmTarget::RestoreAll => pending.push(PendingCommand::RestoreAllBackups),
                         ConfirmTarget::Action(action) => pending.push(PendingCommand::RunAction(action)),
                     }
-                } else {
-                    self.dismiss_confirm(target, ctx);
                 }
             }
         }
@@ -2095,22 +2224,27 @@ impl eframe::App for OverloadApp {
         let apps_visible = !self.settings_open && self.settings.active_category == Category::Apps;
         let startup_visible = apps_visible && self.settings.apps_section == AppsSection::Startup;
         let wants_apps = !startup_visible && (!self.search_query.trim().is_empty() || apps_visible);
-        if wants_apps && !self.apps_loaded && !self.busy && pending.is_empty() {
+        if wants_apps && !self.apps_loaded && self.apps_rx.is_none() && pending.is_empty() {
             pending.push(PendingCommand::ScanApps);
         }
         if startup_visible && self.startup_items.is_none() && !self.busy && pending.is_empty() {
             pending.push(PendingCommand::ScanStartup);
-        }
-        if self.drivers_visible() && !self.drivers.started {
-            self.start_driver_search(ctx);
         }
 
         if let Some(ref toast) = self.toast {
             render_toast(ctx, toast, &pal);
         }
 
+        let mut close_clicked = false;
         for action in ui_actions {
             match action {
+                UiAction::CloseWindow => close_clicked = true,
+                UiAction::OpenSecurity => {
+                    if crate::system::exec::spawn_detached("explorer.exe", &["windowsdefender:"]).is_err() {
+                        self.show_toast(strings.security_unavailable(), true);
+                    }
+                }
+                UiAction::ClearHistory => self.queue_confirm(ConfirmTarget::ClearHistory),
                 UiAction::SetTheme(mode) => self.set_theme(mode),
                 UiAction::SetLanguage(lang) => self.set_language(lang, ctx),
                 UiAction::ExportProfile => self.export_profile(&strings, frame),
@@ -2119,7 +2253,7 @@ impl eframe::App for OverloadApp {
                 UiAction::PrepareCjkFont => self.ensure_cjk_font(ctx),
                 UiAction::SelectAppsSection(section) => {
                     self.settings.apps_section = section;
-                    self.settings.save();
+                    self.save_settings();
                 }
                 UiAction::SelectFactoryApp(id) => {
                     if !self.factory_selection.remove(&id) {
@@ -2128,11 +2262,11 @@ impl eframe::App for OverloadApp {
                 }
                 UiAction::SetFactoryAllUsers(enabled) => {
                     self.settings.factory_all_users = enabled;
-                    self.settings.save();
+                    self.save_settings();
                 }
                 UiAction::SetFactoryDeprovision(enabled) => {
                     self.settings.factory_deprovision = enabled;
-                    self.settings.save();
+                    self.save_settings();
                 }
                 other => self.handle_driver_action(other, ctx),
             }
@@ -2141,5 +2275,29 @@ impl eframe::App for OverloadApp {
         for cmd in pending {
             self.dispatch_command(cmd, ctx);
         }
+        self.advance_confirm(ctx);
+        if self.should_search_drivers() {
+            self.start_driver_search(ctx);
+        }
+        self.finish_close_request(ctx, close_clicked, &strings);
+        if self.history.poll() {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+        if let Some(changed) = self.settings_changed {
+            let delay = Duration::from_millis(180).saturating_sub(changed.elapsed());
+            if delay.is_zero() || ctx.input(|i| i.viewport().close_requested()) {
+                self.flush_settings();
+            } else {
+                ctx.request_repaint_after(delay);
+            }
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.flush_settings();
     }
 }
+
+#[cfg(test)]
+#[path = "app_tests.rs"]
+mod app_tests;

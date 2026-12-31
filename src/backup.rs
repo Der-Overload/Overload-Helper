@@ -228,6 +228,13 @@ impl BackupStore {
         Ok(())
     }
 
+    pub fn restorable_keys(&self) -> impl Iterator<Item = &String> {
+        self.entries.keys().filter(|key| {
+            crate::tweaks::TweakId::from_key(key).is_some()
+                || key.as_str() == crate::tweaks::network::DNS_BACKUP_KEY
+        })
+    }
+
     pub fn count(&self) -> usize {
         self.entries.len()
     }
@@ -245,6 +252,9 @@ impl BackupStore {
             return Ok(false);
         };
 
+        if tweak_key == crate::tweaks::network::DNS_BACKUP_KEY && entry.dns.is_empty() {
+            return Err(TweakIssue::Raw("Empty DNS backup".into()));
+        }
         let (errors, onedrive) = Self::apply_restore_entry(&entry);
         if let Some(issue) = onedrive {
             return Err(TweakIssue::OneDrive(issue));
@@ -351,6 +361,16 @@ fn check_power_restore_output(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_all_keeps_entries_from_older_versions_untouched() {
+        let mut store = BackupStore::default();
+        for key in ["legacy", "dns_servers", "show_file_extensions"] {
+            store.entries.insert(key.into(), TweakBackup::default());
+        }
+        assert_eq!(store.restorable_keys().collect::<Vec<_>>(), ["dns_servers", "show_file_extensions"]);
+        assert_eq!(store.count(), 3);
+    }
 
     struct TempDir(PathBuf);
 

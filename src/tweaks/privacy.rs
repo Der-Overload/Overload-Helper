@@ -3,7 +3,7 @@ use crate::backup::{
 };
 use crate::system::exec::{
     delete_reg_value, is_task_disabled, read_dword, read_service_start, set_service_start,
-    set_task_enabled, snapshot_dword, start_service, stop_service, write_dword, Hive,
+    run_hidden_timeout, set_task_enabled, snapshot_dword, start_service, stop_service, write_dword, Hive,
 };
 
 const DATA_COLLECTION: &str = "SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection";
@@ -155,17 +155,55 @@ pub fn set_disable_feedback(enable: bool, backup: &mut BackupStore) -> Result<St
     }
 }
 
-pub fn detect_disable_telemetry_tasks() -> bool {
-    let mut found_any = false;
-    for &task in TELEMETRY_TASKS {
-        if let Some(disabled) = is_task_disabled(task) {
-            found_any = true;
-            if !disabled {
-                return false;
-            }
+fn task_status(output: &str, expected: usize) -> super::TweakStatus {
+    use super::TweakStatus;
+    let mut enabled = false;
+    let mut disabled = false;
+    if output.lines().count() != expected {
+        return TweakStatus::Unverified;
+    }
+    for state in output.lines() {
+        match state.trim() {
+            "enabled" => enabled = true,
+            "disabled" => disabled = true,
+            "missing" => {}
+            _ => return TweakStatus::Unverified,
         }
     }
-    found_any
+    match (enabled, disabled) {
+        (true, true) => TweakStatus::Partial,
+        (true, false) => TweakStatus::Off,
+        (false, true) => TweakStatus::On,
+        (false, false) => TweakStatus::Unavailable,
+    }
+}
+
+pub fn telemetry_tasks_status() -> super::TweakStatus {
+    let paths = TELEMETRY_TASKS.iter().map(|path| format!("'{path}'")).collect::<Vec<_>>().join(",");
+    let command = format!(r#"$ErrorActionPreference = 'Stop'
+$schedule = New-Object -ComObject Schedule.Service
+$schedule.Connect()
+$folder = $schedule.GetFolder('\')
+foreach ($path in @({paths})) {{
+    try {{
+        $task = $folder.GetTask($path)
+        if ($task.Enabled -eq $false) {{ 'disabled' }}
+        elseif ($task.Enabled -eq $true) {{ 'enabled' }}
+        else {{ 'unknown' }}
+    }} catch {{
+        if ($_.Exception.HResult -in -2147024894,-2147024893) {{ 'missing' }}
+        else {{ 'unknown' }}
+    }}
+}}"#);
+    run_hidden_timeout(
+        "powershell.exe",
+        &["-NoProfile", "-NonInteractive", "-Command", &command],
+        std::time::Duration::from_secs(10),
+    )
+    .ok()
+    .filter(|out| out.success)
+    .map(|out| task_status(out.stdout.trim(), TELEMETRY_TASKS.len()))
+    .unwrap_or(super::TweakStatus::Unverified)
 }
 
 pub fn set_disable_telemetry_tasks(
@@ -192,5 +230,22 @@ pub fn set_disable_telemetry_tasks(
             let _ = set_task_enabled(task, true);
         }
         Ok("Telemetry tasks restored".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::task_status;
+    use crate::tweaks::TweakStatus::*;
+
+    #[test]
+    fn scheduled_task_check_requires_a_complete_read() {
+        assert_eq!(task_status("disabled\r\nmissing", 2), On);
+        assert_eq!(task_status("missing\nenabled", 2), Off);
+        assert_eq!(task_status("disabled\nenabled", 2), Partial);
+        assert_eq!(task_status("missing\nmissing", 2), Unavailable);
+        assert_eq!(task_status("disabled", 2), Unverified);
+        assert_eq!(task_status("disabled\nunknown", 2), Unverified);
+        assert_eq!(task_status("", 2), Unverified);
     }
 }

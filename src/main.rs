@@ -3,6 +3,7 @@
 mod app;
 mod backup;
 mod config;
+mod history;
 mod i18n;
 mod system;
 mod tweaks;
@@ -151,7 +152,7 @@ fn main() -> eframe::Result {
     }
     let viewport = egui::ViewportBuilder::default()
         .with_title("Overload Optimizer")
-        .with_inner_size([1080.0, 680.0])
+        .with_inner_size([1140.0, 744.0])
         .with_min_inner_size([840.0, 540.0])
         .with_decorations(false)
         .with_icon(Arc::new(egui::IconData::default()));
@@ -165,9 +166,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Overload Optimizer",
         options,
-        Box::new(|cc| {
-            load_windows_fonts(&cc.egui_ctx, false);
-            Ok(Box::new(OverloadApp::new(cc)))
-        }),
+        Box::new(|cc| Ok(Box::new(OverloadApp::new(cc)))),
     )
 }

@@ -5,11 +5,14 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpCrackUrl, WinHttpOpen, WinHttpOpenRequest,
     WinHttpQueryHeaders, WinHttpQueryOption, WinHttpReadData, WinHttpReceiveResponse,
     WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts, URL_COMPONENTS,
-    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_INTERNET_SCHEME_HTTPS,
+    ERROR_WINHTTP_HEADER_NOT_FOUND, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
+    WINHTTP_INTERNET_SCHEME_HTTPS,
+    WINHTTP_QUERY_CACHE_CONTROL, WINHTTP_QUERY_AGE, WINHTTP_QUERY_FLAG_SYSTEMTIME, WINHTTP_QUERY_DATE,
     WINHTTP_OPTION_DECOMPRESSION, WINHTTP_OPTION_URL, WINHTTP_QUERY_CONTENT_LENGTH,
     WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_FLAG_NUMBER64, WINHTTP_QUERY_STATUS_CODE,
 };
@@ -35,6 +38,7 @@ struct Request {
     request: Handle,
     _connection: Rc<Connection>,
     status: u32,
+    deadline: Option<Instant>,
 }
 
 struct Connection {
@@ -136,7 +140,31 @@ fn connect(host: &str, port: u16) -> Result<Rc<Connection>, HttpError> {
     })
 }
 
-fn open(url: &str, method: &str, body: &[u8], headers: &str) -> Result<Request, HttpError> {
+fn remaining_ms(deadline: Instant, now: Instant) -> Result<i32, HttpError> {
+    if now >= deadline {
+        return Err(HttpError::Timeout);
+    }
+    Ok((deadline - now).as_millis().clamp(1, 30_000) as i32)
+}
+
+fn limit_request(request: &Handle, deadline: Option<Instant>) -> Result<(), HttpError> {
+    if let Some(end) = deadline {
+        let wait = remaining_ms(end, Instant::now())?;
+        let connect = wait.min(15_000);
+        if unsafe { WinHttpSetTimeouts(request.0, connect, connect, wait, wait) } == 0 {
+            return Err(last_error("WinHttpSetTimeouts"));
+        }
+    }
+    Ok(())
+}
+
+fn open(
+    url: &str,
+    method: &str,
+    body: &[u8],
+    headers: &str,
+    deadline: Option<Instant>,
+) -> Result<Request, HttpError> {
     let url_w: Vec<u16> = url.encode_utf16().collect();
     let mut parts: URL_COMPONENTS = unsafe { std::mem::zeroed() };
     parts.dwStructSize = std::mem::size_of::<URL_COMPONENTS>() as u32;
@@ -191,6 +219,7 @@ fn open(url: &str, method: &str, body: &[u8], headers: &str) -> Result<Request, 
         );
     }
     let headers_w: Vec<u16> = headers.encode_utf16().collect();
+    limit_request(&request, deadline)?;
     let sent = unsafe {
         WinHttpSendRequest(
             request.0,
@@ -210,7 +239,11 @@ fn open(url: &str, method: &str, body: &[u8], headers: &str) -> Result<Request, 
             0,
         )
     };
-    if sent == 0 || unsafe { WinHttpReceiveResponse(request.0, std::ptr::null_mut()) } == 0 {
+    if sent == 0 {
+        return Err(last_error(&host));
+    }
+    limit_request(&request, deadline)?;
+    if unsafe { WinHttpReceiveResponse(request.0, std::ptr::null_mut()) } == 0 {
         return Err(last_error(&host));
     }
     let mut status: u32 = 0;
@@ -232,6 +265,7 @@ fn open(url: &str, method: &str, body: &[u8], headers: &str) -> Result<Request, 
         request,
         _connection: connection,
         status,
+        deadline,
     })
 }
 
@@ -279,6 +313,7 @@ fn read_text(request: Request) -> Result<String, HttpError> {
     let mut body: Vec<u8> = Vec::new();
     let mut buffer = vec![0u8; CHUNK];
     loop {
+        limit_request(&request.request, request.deadline)?;
         let read = read_chunk(&request, &mut buffer)?;
         if read == 0 {
             break;
@@ -291,8 +326,123 @@ fn read_text(request: Request) -> Result<String, HttpError> {
     Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
+fn seconds(value: &str) -> Option<u64> {
+    if !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    value.parse().ok()
+}
+
+fn cache_ttl(control: &str, age: u64) -> Duration {
+    let mut max_age = None;
+    let mut public = false;
+    for item in control.split(',').map(|s| s.trim_matches([' ', '\t'])) {
+        if item.eq_ignore_ascii_case("public") && !public {
+            public = true;
+        } else if let Some((name, value)) = item.split_once('=') {
+            if !name.eq_ignore_ascii_case("max-age") || max_age.is_some() {
+                return Duration::ZERO;
+            }
+            let Some(limit) = seconds(value) else {
+                return Duration::ZERO;
+            };
+            max_age = Some(limit);
+        } else {
+            return Duration::ZERO;
+        }
+    }
+    if public {
+        Duration::from_secs(max_age.unwrap_or(0).min(600).saturating_sub(age))
+    } else {
+        Duration::ZERO
+    }
+}
+
+fn cache_header(request: &Request, field: u32) -> Result<Option<String>, ()> {
+    use windows_sys::Win32::Foundation::GetLastError;
+    let mut buffer = [0u16; 256];
+    let mut bytes = std::mem::size_of_val(&buffer) as u32;
+    let mut index = 0;
+    let ok = unsafe {
+        WinHttpQueryHeaders(
+            request.request.0,
+            field,
+            std::ptr::null(),
+            buffer.as_mut_ptr().cast(),
+            &mut bytes,
+            &mut index,
+        )
+    };
+    if ok == 0 {
+        return if unsafe { GetLastError() } == ERROR_WINHTTP_HEADER_NOT_FOUND {
+            Ok(None)
+        } else {
+            Err(())
+        };
+    }
+    if bytes % 2 != 0 {
+        return Err(());
+    }
+    let value = String::from_utf16(&buffer[..bytes as usize / 2]).map_err(|_| ())?;
+    bytes = 0;
+    let next = unsafe {
+        WinHttpQueryHeaders(
+            request.request.0,
+            field,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            &mut bytes,
+            &mut index,
+        )
+    };
+    if next != 0 || unsafe { GetLastError() } != ERROR_WINHTTP_HEADER_NOT_FOUND {
+        return Err(());
+    }
+    Ok(Some(value))
+}
+
+fn freshness(request: &Request) -> Duration {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+    use windows_sys::Win32::System::Time::SystemTimeToFileTime;
+    let Ok(Some(control)) = cache_header(request, WINHTTP_QUERY_CACHE_CONTROL) else {
+        return Duration::ZERO;
+    };
+    let age = match cache_header(request, WINHTTP_QUERY_AGE) {
+        Ok(Some(value)) => seconds(&value).unwrap_or(u64::MAX),
+        Ok(None) => 0,
+        Err(()) => return Duration::ZERO,
+    };
+    let mut date: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    let mut size = std::mem::size_of::<SYSTEMTIME>() as u32;
+    let mut server: FILETIME = unsafe { std::mem::zeroed() };
+    let mut now: FILETIME = unsafe { std::mem::zeroed() };
+    unsafe {
+        if WinHttpQueryHeaders(request.request.0, WINHTTP_QUERY_DATE | WINHTTP_QUERY_FLAG_SYSTEMTIME,
+            std::ptr::null(), std::ptr::addr_of_mut!(date).cast(), &mut size, std::ptr::null_mut()) == 0
+            || SystemTimeToFileTime(&date, &mut server) == 0 {
+            return Duration::ZERO;
+        }
+        GetSystemTimeAsFileTime(&mut now);
+    }
+    let ticks = |t: FILETIME| ((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64;
+    let elapsed = ticks(now).saturating_sub(ticks(server)).div_ceil(10_000_000);
+    cache_ttl(&control, elapsed.max(age))
+}
+
+pub fn get_catalog_metadata(url: &str, deadline: Instant) -> Result<(String, Instant), HttpError> {
+    let start = Instant::now();
+    remaining_ms(deadline, start)?;
+    let result = open(url, "GET", &[], "", Some(deadline)).and_then(|request| {
+        let expires = start + freshness(&request);
+        Ok((read_text(request)?, expires))
+    });
+    remaining_ms(deadline, Instant::now())?;
+    result
+}
+
 pub fn get_text(url: &str) -> Result<String, HttpError> {
-    read_text(open(url, "GET", &[], "")?)
+    read_text(open(url, "GET", &[], "", None)?)
 }
 
 pub fn post_form(url: &str, form: &str) -> Result<String, HttpError> {
@@ -301,6 +451,7 @@ pub fn post_form(url: &str, form: &str) -> Result<String, HttpError> {
         "POST",
         form.as_bytes(),
         "Content-Type: application/x-www-form-urlencoded\r\n",
+        None,
     )?)
 }
 
@@ -312,7 +463,7 @@ pub fn download(
     if !official_download(url) {
         return Err(HttpError::Untrusted);
     }
-    let request = open(url, "GET", &[], "")?;
+    let request = open(url, "GET", &[], "", None)?;
     if request.status != 200 {
         return Err(HttpError::Status(request.status));
     }
@@ -622,4 +773,37 @@ pub fn url_encode(text: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_timeout_never_becomes_infinite_or_exceeds_the_default() {
+        let now = Instant::now();
+        let end = now + Duration::from_secs(61);
+        assert_eq!(remaining_ms(end, now), Ok(30_000));
+        assert_eq!(remaining_ms(end, end - Duration::from_millis(125)), Ok(125));
+        assert_eq!(remaining_ms(end, end - Duration::from_micros(100)), Ok(1));
+        assert_eq!(remaining_ms(end, end), Err(HttpError::Timeout));
+        assert_eq!(remaining_ms(now, end), Err(HttpError::Timeout));
+        assert_eq!(get_catalog_metadata("", now), Err(HttpError::Timeout));
+    }
+
+    #[test]
+    fn only_explicitly_fresh_public_responses_are_reused() {
+        assert_eq!(cache_ttl("public, max-age=600", 17), Duration::from_secs(583));
+        assert_eq!(cache_ttl("MAX-AGE=2000, Public", 0), Duration::from_secs(600));
+        for control in ["", "max-age=60", "public, max-age=10", "public, max-age=abc",
+            "public, max-age=600, private", "public, no-cache, max-age=60",
+            "no-store, public, max-age=80", "public, max-age=100, max-age=200",
+            "public, max-age=600, no-store", "public, max-age=600, no-cache=\"X-Test\"",
+            "public, public, max-age=600", "public=private, max-age=600",
+            "public, max-age=+90", "public, max-age=600,",
+            "public, max-age=600, private=\"X-Test\"", "public, max-age=18446744073709551616"] {
+            assert_eq!(cache_ttl(control, 10), Duration::ZERO);
+        }
+        assert_eq!(cache_ttl("public, max-age=60", u64::MAX), Duration::ZERO);
+    }
 }

@@ -1,6 +1,7 @@
 use crate::app::{DriverPage, PendingCommand, ToastMessage, UiAction};
 use crate::backup::BackupStore;
 use crate::config::{AppsSection, FactoryRemoval, ThemeMode};
+use crate::history::{Activity, History, Outcome};
 use crate::i18n::{Language, Strings};
 use crate::system::info::SystemInfo;
 use crate::tweaks::apps::{InstalledApp, Remover};
@@ -9,33 +10,36 @@ use crate::tweaks::drivers::{nvidia_installed_version, Device, DriverOffer, Driv
 use crate::tweaks::runtimes::{ComponentId, ComponentState, ComponentStatus};
 use crate::tweaks::startup::{StartupItem, StartupStatus};
 use crate::tweaks::{ActionId, Category, PresetKind, RiskLevel, TweakId, TweakStates, TweakStatus};
-use crate::ui::theme::GlassPalette;
+use crate::ui::theme::Palette;
 use crate::ui::widgets::{
     button, button_width, chip_at, chip_width, group, icon, icon_button, icon_font, keycap_row,
-    page_title, paint_floating_glass, paint_glass, paint_tag, row, row_with_lead, section_label,
-    segmented, semibold, tag_width, toggle, ButtonStyle, RowLead, RowSpec,
+    page_title, paint_popup, panel, row, row_with_lead, section_label,
+    segmented, semibold, toggle, ButtonStyle, RowLead, RowSpec,
 };
-use egui::emath::GuiRounding;
 use egui::text::LayoutJob;
 use egui::{
-    load::SizedTexture, pos2, vec2, Align, Align2, Color32, FontId, Image, Rect, RichText, Sense,
-    Stroke, TextureHandle, TextureId, Ui,
+    pos2, vec2, Align, Align2, Color32, FontId, Rect, RichText, Sense,
+    Stroke, TextureHandle, Ui,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub struct ViewContext<'a> {
     pub strings: &'a Strings,
-    pub pal: &'a GlassPalette,
+    pub pal: &'a Palette,
     pub sys: &'a SystemInfo,
     pub states: &'a TweakStates,
+    pub dns: Option<&'a str>,
+    pub protection: Option<&'a crate::tweaks::defender::ProtectionStatus>,
     pub backup: &'a BackupStore,
-    pub logo: Option<(TextureId, f32)>,
+    pub history: &'a History,
     pub busy: bool,
     pub search_query: &'a str,
     pub theme_mode: ThemeMode,
     pub language: Language,
     pub apps: &'a [InstalledApp],
     pub apps_loaded: bool,
+    pub apps_loading: bool,
+    pub apps_partial: bool,
     pub apps_section: AppsSection,
     pub startup_items: Option<&'a Result<Vec<StartupItem>, String>>,
     pub factory_selection: &'a HashSet<String>,
@@ -73,6 +77,7 @@ pub fn render_main_view(
         Category::Apps => render_apps(ui, &query, vc),
         Category::Drivers => render_drivers(ui, vc),
         Category::Defender => render_defender(ui, vc),
+        Category::History => render_history(ui, vc),
         cat => render_category_tweaks(ui, cat, vc),
     }
 }
@@ -80,9 +85,9 @@ pub fn render_main_view(
 pub fn search_is_section_local(
     active_category: Category,
     settings_open: bool,
-    apps_section: AppsSection,
+    _apps_section: AppsSection,
 ) -> bool {
-    !settings_open && active_category == Category::Apps && apps_section != AppsSection::Installed
+    !settings_open && active_category == Category::Apps
 }
 
 fn fold_char(c: char) -> [char; 2] {
@@ -139,265 +144,192 @@ fn centered_text(ui: &mut Ui, text: &str, font: FontId, color: Color32, max_w: f
 fn render_overview(ui: &mut Ui, vc: &mut ViewContext<'_>) {
     let s = vc.strings;
     let pal = vc.pal;
-    let w = ui.available_width();
-
-    ui.add_space(4.0);
-    if let Some((logo_id, side)) = vc.logo {
-        let (rect, _) = ui.allocate_exact_size(vec2(w, 56.0), Sense::hover());
-        let min = (rect.center() - vec2(side, side) * 0.5).round_to_pixels(ui.pixels_per_point());
-        Image::from_texture(SizedTexture::new(logo_id, vec2(side, side)))
-            .paint_at(ui, Rect::from_min_size(min, vec2(side, side)));
-        ui.add_space(14.0);
+    let compact = ui.ctx().screen_rect().height() < 640.0;
+    if compact {
+        ui.label(RichText::new(s.overview()).font(semibold(24.0)).color(pal.text));
+        ui.add_space(8.0);
+    } else {
+        page_title(ui, s.overview(), pal);
     }
-    centered_text(ui, s.hero_title(), semibold(28.0), pal.text, w);
-    ui.add_space(6.0);
-    centered_text(
-        ui,
-        s.hero_subtitle(),
-        FontId::proportional(13.5),
-        pal.text_secondary,
-        w.min(520.0),
-    );
-    ui.add_space(26.0);
-    render_quick_chips(ui, vc);
-    ui.add_space(30.0);
-
+    system_summary(ui, vc, compact);
+    ui.add_space(if compact { 7.0 } else { 16.0 });
     section_label(ui, s.profiles_heading(), pal);
-    render_preset_cards(ui, vc);
-
-    ui.add_space(16.0);
-    render_stats_strip(ui, vc);
+    render_presets(ui, vc, compact);
+    ui.add_space(if compact { 7.0 } else { 16.0 });
+    section_label(ui, s.quick_actions(), pal);
+    render_quick_actions(ui, vc);
 }
 
-fn render_quick_chips(ui: &mut Ui, vc: &mut ViewContext<'_>) {
+fn system_summary(ui: &mut Ui, vc: &ViewContext<'_>, short: bool) {
     let s = vc.strings;
     let pal = vc.pal;
-    let enabled = !vc.busy;
-    let tweak_chips = [
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), if short { 138.0 } else { 166.0 }), Sense::hover());
+    let p = ui.painter();
+    panel(p, rect, 14, pal.card.lerp_to_gamma(pal.accent, 0.045), pal.card_border);
+    let compact = rect.width() < 700.0 || short;
+    let art_w = if compact { 126.0 } else { 207.0 };
+    let center = pos2(rect.right() - art_w * 0.55, rect.center().y - 9.0);
+    let size = if compact { 48.0 } else { 77.0 };
+    let a = vec2(size * 0.5, size * 0.245);
+    let b = vec2(-a.x, a.y);
+    let clip = p.with_clip_rect(rect.shrink(5.0));
+    for x in -10..=10 {
+        for y in -6..=6 {
+            let offset = vec2(x as f32 * 14.0, y as f32 * 14.0);
+            let alpha = (1.0 - offset.length() / (size * 1.85)).max(0.0);
+            if alpha > 0.0 {
+                clip.circle_filled(center + offset, 0.9, pal.accent.gamma_multiply(alpha * 0.42));
+            }
+        }
+    }
+    for depth in [0.45, 0.24] {
+        let c = center + vec2(0.0, size * depth);
+        clip.add(egui::Shape::convex_polygon(
+            vec![c - a - b, c + a - b, c + a + b, c - a + b],
+            pal.accent.gamma_multiply(0.08),
+            Stroke::new(1.0_f32, pal.accent.gamma_multiply(0.38)),
+        ));
+    }
+    for (x, y, tone) in [(-1.0, -1.0, 0.06), (1.0, -1.0, 0.22), (-1.0, 1.0, 0.33), (1.0, 1.0, 0.12)] {
+        let c = center + (a * x + b * y) * 0.53;
+        let u = a * 0.48;
+        let v = b * 0.48;
+        let offset = vec2(0.0, 4.0);
+        let edge = pal.accent.lerp_to_gamma(pal.canvas, 0.45);
+        clip.add(egui::Shape::convex_polygon(
+            vec![c + u - v, c + u - v + offset, c + u + v + offset, c + u + v],
+            edge, Stroke::NONE,
+        ));
+        clip.add(egui::Shape::convex_polygon(
+            vec![c + u + v, c + u + v + offset, c - u + v + offset, c - u + v],
+            edge.lerp_to_gamma(pal.accent, 0.4), Stroke::NONE,
+        ));
+        clip.add(egui::Shape::convex_polygon(
+            vec![c - u - v, c + u - v, c + u + v, c - u + v],
+            pal.accent.lerp_to_gamma(pal.card, tone), Stroke::NONE,
+        ));
+    }
+    let left = rect.left() + 23.0;
+    let edition = match vc.sys.edition_id.as_str() {
+        "Core" | "CoreSingleLanguage" => "Home",
+        "Professional" => "Pro",
+        "Unknown" => "",
+        other => other,
+    };
+    let name = if vc.sys.build_number == 0 {
+        "Windows".to_owned()
+    } else {
+        format!("Windows {} {}", if vc.sys.is_windows_11 { "11" } else { "10" }, edition)
+    };
+    p.text(pos2(left, rect.top() + if short { 22.0 } else { 30.0 }), Align2::LEFT_CENTER, name, semibold(21.0), pal.text);
+    let mut detail = if vc.sys.build_number == 0 {
+        s.unknown().to_owned()
+    } else {
+        format!("Build {}", vc.sys.build_number)
+    };
+    if vc.sys.total_ram_gb > 0.0 {
+        detail.push_str(&format!("    ·    {:.1} GB RAM", vc.sys.total_ram_gb));
+    }
+    p.text(pos2(left, rect.top() + if short { 46.0 } else { 56.0 }), Align2::LEFT_CENTER, detail, FontId::proportional(13.0), pal.text_secondary);
+
+    let active = vc.states.statuses.values().filter(|s| **s == TweakStatus::On).count();
+    let count = if vc.states.statuses.is_empty() { "—".to_owned() } else { active.to_string() };
+    let backups = if vc.backup.load_error().is_some() { "—".to_owned() } else { vc.backup.restorable_keys().count().to_string() };
+    let ram = if vc.sys.total_ram_gb > 0.0 { format!("{}%", vc.sys.used_ram_percent) } else { "—".to_owned() };
+    let col = ((rect.width() - art_w - 38.0) / 3.0).min(182.0);
+    for (i, (label, value)) in [
+        (s.status_active_tweaks(), count),
+        (s.status_backups(), backups),
+        (s.status_memory(), ram),
+    ].into_iter().enumerate() {
+        let x = left + i as f32 * col;
+        if i > 0 {
+            p.vline(x - 14.0, (rect.bottom() - 72.0)..=(rect.bottom() - 22.0), Stroke::new(1.0_f32, pal.card_border));
+        }
+        p.text(pos2(x, rect.bottom() - 59.0), Align2::LEFT_CENTER, value, semibold(22.0), pal.text);
+        let title = p.layout(label.into(), FontId::proportional(12.5), pal.text_secondary, col - 19.0);
+        p.galley(pos2(x, rect.bottom() - 40.0), title, pal.text_secondary);
+    }
+}
+
+fn render_presets(ui: &mut Ui, vc: &mut ViewContext<'_>, compact: bool) {
+    let s = vc.strings;
+    let pal = vc.pal;
+    let waiting = vc.busy || vc.states.statuses.len() < TweakId::all().len();
+    let gap = 12.0;
+    let width = (ui.available_width() - gap * 2.0) / 3.0;
+    let pad = if width < 205.0 { 13.0 } else { 17.0 };
+    let p = ui.painter().clone();
+    let profiles = [
+        (PresetKind::EssentialSafe, icon::SHIELD),
+        (PresetKind::LowEndPc, icon::LIGHTNING),
+        (PresetKind::Gamer, icon::GAME),
+    ];
+    let cards = profiles.map(|(preset, glyph)| {
+        let title = p.layout(s.preset_name(preset).to_owned(), semibold(16.0), pal.text, width - 2.0 * pad);
+        let desc = p.layout(s.preset_desc(preset).to_owned(), FontId::proportional(13.0), pal.text_secondary, width - 2.0 * pad);
+        (preset, glyph, title, desc)
+    });
+    let max_text = cards.iter().map(|(_, _, t, d)| t.size().y + d.size().y).fold(0.0, f32::max);
+    let title_top = if compact { 35.0 } else { 48.0 };
+    let height = title_top + if compact { 5.0 } else { 15.0 } + pad + max_text;
+    let (strip, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    for (idx, (preset, glyph, title, desc)) in cards.into_iter().enumerate() {
+        let rect = Rect::from_min_size(strip.min + vec2(idx as f32 * (width + gap), 0.0), vec2(width, height));
+        let resp = ui.interact(rect, ui.id().with(("preset", idx)), if waiting { Sense::hover() } else { Sense::click() });
+        let hover = !waiting && (resp.hovered() || resp.has_focus());
+        let t = ui.ctx().animate_bool_with_time(resp.id, hover, 0.14);
+        let stroke = pal.card_border.lerp_to_gamma(pal.accent, t);
+        panel(&p, rect, 12, pal.card.lerp_to_gamma(pal.card_hover, t), stroke);
+        let x = rect.left() + pad;
+        let y = rect.top() + if compact { 19.0 } else { 26.0 };
+        let color = if waiting { pal.text_muted } else { pal.accent };
+        p.text(pos2(x + 10.0, y), Align2::CENTER_CENTER, glyph, icon_font(21.0), color);
+        p.text(pos2(rect.right() - pad - 8.0 + t * 3.0, y), Align2::CENTER_CENTER, icon::ARROW, icon_font(15.0), pal.text_muted.lerp_to_gamma(pal.accent, t));
+        let desc_y = rect.top() + title_top + 5.0 + title.size().y;
+        p.galley(pos2(x, rect.top() + title_top), title, pal.text);
+        p.galley(pos2(x, desc_y), desc, pal.text_secondary);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, !waiting, s.preset_name(preset)));
+        if !waiting && resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(s.profile_review_title()).clicked() {
+            vc.commands.push(PendingCommand::ApplyPreset(preset));
+        }
+    }
+}
+
+fn render_quick_actions(ui: &mut Ui, vc: &mut ViewContext<'_>) {
+    let s = vc.strings;
+    let pal = vc.pal;
+    let mut actions = vec![
+        (icon::BROOM, s.action_title(ActionId::CleanTempFiles), PendingCommand::RunAction(ActionId::CleanTempFiles)),
+        (icon::HISTORY, s.action_title(ActionId::CreateRestorePoint), PendingCommand::RunAction(ActionId::CreateRestorePoint)),
+        (icon::FOLDER, s.action_title(ActionId::RestartExplorer), PendingCommand::RunAction(ActionId::RestartExplorer)),
+    ];
+    for (id, glyph) in [
         (TweakId::RemoveCopilot, icon::ROBOT),
         (TweakId::RemoveOneDrive, icon::CLOUD),
         (TweakId::UpdatesSafePause, icon::PAUSE),
-    ];
-
-    let mut chips: Vec<(&str, &str, u8, bool)> = Vec::new();
-    for (code, (id, glyph)) in tweak_chips.iter().enumerate() {
-        let status = vc.states.status(*id);
-        if status.applied() {
-            chips.push((icon::CHECK, s.tweak_title(*id), code as u8, false));
-        } else {
-            chips.push((*glyph, s.tweak_title(*id), code as u8, enabled && status.available()));
+    ] {
+        if matches!(vc.states.status(id), TweakStatus::Off | TweakStatus::Partial) {
+            let cmd = if id.requires_confirmation() {
+                PendingCommand::RequestConfirmation(id)
+            } else {
+                PendingCommand::ToggleTweak(id, true)
+            };
+            actions.push((glyph, s.tweak_title(id), cmd));
         }
     }
-    chips.extend([
-        (icon::BROOM, s.action_title(ActionId::CleanTempFiles), 3, enabled),
-        (icon::HISTORY, s.action_title(ActionId::CreateRestorePoint), 4, enabled),
-        (icon::FOLDER, s.action_title(ActionId::RestartExplorer), 5, enabled),
-    ]);
-    if vc.backup.count() > 0 {
-        chips.push((icon::UNDO, s.btn_revert_all(), 6, enabled));
+    if vc.backup.restorable_keys().next().is_some() {
+        actions.push((icon::UNDO, s.btn_revert_all(), PendingCommand::RequestRestoreAll));
     }
-
-    let avail = ui.available_width();
-    let gap = 8.0;
-    let h = 34.0;
-    let mut rows: Vec<Vec<(usize, f32)>> = vec![Vec::new()];
-    let mut line_w = 0.0;
-    for (idx, (_, label, _, _)) in chips.iter().enumerate() {
-        let cw = chip_width(ui, label).min(avail);
-        let needed = if line_w == 0.0 { cw } else { line_w + gap + cw };
-        if needed > avail && line_w > 0.0 {
-            rows.push(Vec::new());
-            line_w = cw;
-        } else {
-            line_w = needed;
-        }
-        if let Some(last) = rows.last_mut() {
-            last.push((idx, cw));
-        }
-    }
-
-    let total_h = rows.len() as f32 * h + (rows.len().saturating_sub(1)) as f32 * gap;
-    let (block, _) = ui.allocate_exact_size(vec2(avail, total_h), Sense::hover());
-
-    let mut clicked: Option<u8> = None;
-    for (r, items) in rows.iter().enumerate() {
-        let row_w: f32 = items.iter().map(|(_, cw)| *cw).sum::<f32>()
-            + (items.len().saturating_sub(1)) as f32 * gap;
-        let mut x = block.center().x - row_w * 0.5;
-        let y = block.top() + r as f32 * (h + gap);
-        for (idx, cw) in items {
-            let (glyph, label, code, chip_enabled) = chips[*idx];
-            let rect = Rect::from_min_size(pos2(x, y), vec2(*cw, h));
-            if chip_at(ui, rect, glyph, label, chip_enabled, pal).clicked() {
-                clicked = Some(code);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(9.0, 9.0);
+        for (glyph, label, cmd) in actions {
+            let (rect, _) = ui.allocate_exact_size(vec2(chip_width(ui, label), 37.0), Sense::hover());
+            if chip_at(ui, rect, glyph, label, !vc.busy, pal).clicked() {
+                vc.commands.push(cmd);
             }
-            x += cw + gap;
         }
-    }
-
-    let Some(code) = clicked else {
-        return;
-    };
-    if let Some((id, _)) = tweak_chips.get(code as usize) {
-        if id.requires_confirmation() {
-            vc.commands.push(PendingCommand::RequestConfirmation(*id));
-        } else {
-            vc.commands.push(PendingCommand::ToggleTweak(*id, true));
-        }
-        return;
-    }
-    match code {
-        3 => vc
-            .commands
-            .push(PendingCommand::RunAction(ActionId::CleanTempFiles)),
-        4 => vc
-            .commands
-            .push(PendingCommand::RunAction(ActionId::CreateRestorePoint)),
-        5 => vc
-            .commands
-            .push(PendingCommand::RunAction(ActionId::RestartExplorer)),
-        _ => vc.commands.push(PendingCommand::RequestRestoreAll),
-    }
-}
-
-fn render_preset_cards(ui: &mut Ui, vc: &mut ViewContext<'_>) {
-    let s = vc.strings;
-    let pal = vc.pal;
-    let presets = [
-        PresetKind::EssentialSafe,
-        PresetKind::LowEndPc,
-        PresetKind::Gamer,
-    ];
-    let gap = 12.0;
-    let avail = ui.available_width();
-    let card_w = ((avail - gap * 2.0) / 3.0).max(120.0);
-    let pad = 16.0;
-    let inner_w = card_w - pad * 2.0;
-    let painter = ui.painter().clone();
-
-    let line_h = 20.0;
-    let mut cards = Vec::new();
-    let mut name_h: f32 = line_h;
-    let mut max_desc_h: f32 = 0.0;
-    for preset in presets {
-        let count = preset.tweaks(vc.sys).len().to_string();
-        let count_w = tag_width(&painter, &count);
-        let name = painter.layout(
-            s.preset_name(preset).to_owned(),
-            semibold(14.5),
-            pal.text,
-            (inner_w - count_w - 8.0).max(1.0),
-        );
-        name_h = name_h.max(name.size().y);
-        let desc = painter.layout(
-            s.preset_desc(preset).to_owned(),
-            FontId::proportional(12.5),
-            pal.text_secondary,
-            inner_w,
-        );
-        max_desc_h = max_desc_h.max(desc.size().y);
-        cards.push((count, count_w, name, desc));
-    }
-    let card_h = pad + name_h + 8.0 + max_desc_h + 16.0 + 32.0 + pad;
-    let (block, _) = ui.allocate_exact_size(vec2(avail, card_h), Sense::hover());
-
-    for (idx, (preset, (count, count_w, name, desc))) in presets.iter().zip(cards).enumerate() {
-        let rect = Rect::from_min_size(
-            pos2(block.left() + idx as f32 * (card_w + gap), block.top()),
-            vec2(card_w, card_h),
-        );
-        paint_glass(&painter, rect, 16, pal.card, pal.card_border, pal);
-
-        let first_line_h = name
-            .rows
-            .first()
-            .map_or(line_h, |row| row.height());
-        painter.galley(
-            pos2(rect.left() + pad, rect.top() + pad),
-            name,
-            pal.text,
-        );
-        paint_tag(
-            &painter,
-            pos2(rect.right() - pad - count_w, rect.top() + pad + first_line_h * 0.5),
-            &count,
-            pal.text_secondary,
-        );
-        painter.galley(
-            pos2(rect.left() + pad, rect.top() + pad + name_h + 8.0),
-            desc,
-            pal.text_secondary,
-        );
-
-        let btn_rect = Rect::from_min_size(
-            pos2(rect.left() + pad, rect.bottom() - pad - 32.0),
-            vec2(inner_w, 32.0),
-        );
-        let mut child = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(btn_rect)
-                .layout(egui::Layout::left_to_right(Align::Center)),
-        );
-        let style = if idx == 0 {
-            ButtonStyle::Primary
-        } else {
-            ButtonStyle::Secondary
-        };
-        if button(&mut child, s.btn_apply(), style, !vc.busy, pal).clicked() {
-            vc.commands.push(PendingCommand::ApplyPreset(*preset));
-        }
-    }
-}
-
-fn render_stats_strip(ui: &mut Ui, vc: &mut ViewContext<'_>) {
-    let s = vc.strings;
-    let pal = vc.pal;
-    let active_count = vc.states.active.values().filter(|&&v| v).count();
-    let total_count = TweakId::all().len();
-    let stats = [
-        (
-            s.status_active_tweaks(),
-            format!("{} / {}", active_count, total_count),
-        ),
-        (s.status_backups(), vc.backup.count().to_string()),
-        (
-            s.status_memory(),
-            format!(
-                "{}%  ·  {:.1} GB",
-                vc.sys.used_ram_percent, vc.sys.total_ram_gb
-            ),
-        ),
-    ];
-
-    let avail = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(avail, 68.0), Sense::hover());
-    let painter = ui.painter();
-    paint_glass(painter, rect, 16, pal.card, pal.card_border, pal);
-    let col_w = rect.width() / 3.0;
-    for (idx, (label, value)) in stats.iter().enumerate() {
-        let left = rect.left() + idx as f32 * col_w;
-        if idx > 0 {
-            painter.vline(
-                left,
-                (rect.top() + 16.0)..=(rect.bottom() - 16.0),
-                Stroke::new(1.0_f32, pal.divider),
-            );
-        }
-        painter.text(
-            pos2(left + 18.0, rect.top() + 22.0),
-            Align2::LEFT_CENTER,
-            *label,
-            FontId::proportional(12.0),
-            pal.text_muted,
-        );
-        painter.text(
-            pos2(left + 18.0, rect.top() + 45.0),
-            Align2::LEFT_CENTER,
-            value,
-            semibold(17.0),
-            pal.text,
-        );
-    }
+    });
 }
 
 fn render_category_tweaks(ui: &mut Ui, cat: Category, vc: &mut ViewContext<'_>) {
@@ -470,7 +402,12 @@ fn render_network(ui: &mut Ui, vc: &mut ViewContext<'_>) {
     let s = vc.strings;
     let pal = vc.pal;
 
-    let dns_desc = format!("{}: {}", s.status_dns(), vc.states.current_dns);
+    let dns = match vc.dns {
+        None => s.scan_loading(),
+        Some("") => s.unknown(),
+        Some(dns) => dns,
+    };
+    let dns_desc = format!("{} · {}", s.status_dns(), dns);
     group(ui, pal, |ui| {
         row(
             ui,
@@ -552,47 +489,90 @@ fn render_defender(ui: &mut Ui, vc: &mut ViewContext<'_>) {
     let s = vc.strings;
     let pal = vc.pal;
     page_title(ui, s.category_name(Category::Defender), pal);
-    if vc.sys.tamper_protection_on {
-        let w = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
-        ui.painter().rect_filled(
-            rect,
-            egui::CornerRadius::same(12),
-            pal.warn.gamma_multiply(0.12),
-        );
-        ui.painter().text(
-            pos2(rect.left() + 24.0, rect.center().y),
-            Align2::CENTER_CENTER,
-            icon::WARNING,
-            icon_font(14.0),
-            pal.warn,
-        );
-        ui.painter().text(
-            pos2(rect.left() + 42.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            s.defender_tamper_warning(),
-            FontId::proportional(13.0),
-            pal.warn,
-        );
-        ui.add_space(18.0);
-    }
-    let defender_ids = [
-        TweakId::DisableDefenderRealtime,
-        TweakId::DisableDefenderServices,
-        TweakId::DisableDefenderTasks,
-    ];
+    let status = vc.protection;
     group(ui, pal, |ui| {
-        let mut first = true;
-        for id in defender_ids.iter() {
-            render_tweak_row(ui, first, *id, vc);
-            first = false;
+        row_with_lead(ui, true, RowLead::Glyph(icon::DEFENDER), RowSpec {
+            title: s.security_heading(), desc: s.security_note(), tags: &[], info: &[],
+            dim: false, controls_w: button_width(ui, s.security_open()),
+        }, pal, |ui| {
+            if button(ui, s.security_open(), ButtonStyle::Primary, true, pal).clicked() {
+                vc.ui_actions.push(UiAction::OpenSecurity);
+            }
+        });
+        for (title, value, is_protection) in [
+            ("Microsoft Defender Antivirus", status.and_then(|p| p.antivirus_enabled), false),
+            (s.security_realtime(), status.and_then(|p| p.real_time_protection_enabled), true),
+            (s.security_tamper(), status.and_then(|p| p.is_tamper_protected), true),
+        ] {
+            let (label, color) = match value {
+                Some(true) => (if is_protection { s.protection_enabled() } else { s.enabled() }, pal.success),
+                Some(false) => (if is_protection { s.protection_disabled() } else { s.disabled() }, pal.warn),
+                None if status.is_none() => (s.scan_loading(), pal.text_muted),
+                None => (s.unknown(), pal.text_muted),
+            };
+            row(ui, false, RowSpec {
+                title, desc: "", tags: &[], info: &[], dim: false, controls_w: text_width(ui, label) + 12.0,
+            }, pal, |ui| {
+                ui.label(RichText::new(label).color(color).font(semibold(13.0)));
+            });
         }
     });
+}
 
-    ui.add_space(16.0);
-    section_label(ui, s.smartscreen_heading(), pal);
+fn render_history(ui: &mut Ui, vc: &mut ViewContext<'_>) {
+    let s = vc.strings;
+    let pal = vc.pal;
+    page_title(ui, s.category_name(Category::History), pal);
+    let history = vc.history;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(s.history_note()).size(14.0).color(pal.text_secondary));
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            if button(ui, s.history_clear(), ButtonStyle::Secondary,
+                !history.events().is_empty() || history.has_error(), pal).clicked() {
+                vc.ui_actions.push(UiAction::ClearHistory);
+            }
+        });
+    });
+    if history.has_error() {
+        ui.colored_label(pal.warn, s.history_failed());
+    }
+    ui.add_space(12.0);
+    if history.events().is_empty() {
+        centered_text(ui, s.history_empty(), FontId::proportional(14.0), pal.text_secondary, ui.available_width());
+        return;
+    }
     group(ui, pal, |ui| {
-        render_tweak_row(ui, true, TweakId::DisableSmartScreen, vc);
+        for (i, event) in history.events().iter().enumerate() {
+            let label = match event.activity {
+                Activity::Tweak(id, enabled) => format!("{} · {}", s.tweak_title(id), if enabled { s.btn_apply() } else { s.btn_revert() }),
+                Activity::Action(id) => s.action_title(id).into(),
+                Activity::RestoreAll => s.btn_revert_all().into(),
+                Activity::Import => s.btn_import().into(),
+                Activity::Export => s.btn_export().into(),
+                Activity::Preset(preset) => format!("{} · {}", s.profiles_heading(), s.preset_name(preset)),
+                Activity::Startup => s.apps_startup_tab().into(),
+                Activity::Uninstall => s.btn_uninstall().into(),
+                Activity::AppRemoval => s.action_title(ActionId::RemoveBloatwareAppx).into(),
+                Activity::DriverSearch => format!("{} · {}", s.category_name(Category::Drivers), s.btn_rescan()),
+                Activity::DriverUpdate => format!("{} · {}", s.category_name(Category::Drivers), s.btn_update()),
+                Activity::DriverRollback => format!("{} · {}", s.category_name(Category::Drivers), s.btn_rollback()),
+                Activity::Component => s.components_heading().into(),
+                Activity::Scan => s.btn_rescan().into(),
+            };
+            let (result, color) = match event.outcome {
+                Outcome::Done => (s.task_done(), pal.success),
+                Outcome::Failed => (s.task_failed(), pal.danger),
+                Outcome::Unconfirmed => (s.unconfirmed(), pal.warn),
+                Outcome::Cancelled => (s.cancelled(), pal.text_muted),
+                Outcome::RestartNeeded => (s.task_done_reboot(), pal.warn),
+            };
+            row(ui, i == 0, RowSpec {
+                title: &label, desc: &event.time, tags: &[], info: &[], dim: false,
+                controls_w: text_width(ui, result) + 12.0,
+            }, pal, |ui| {
+                ui.label(RichText::new(result).font(semibold(13.0)).color(color));
+            });
+        }
     });
 }
 
@@ -609,25 +589,10 @@ fn render_search_results(ui: &mut Ui, query: &str, vc: &mut ViewContext<'_>) {
         .filter(|&id| found(&[s.tweak_title(id), s.tweak_desc(id)]))
         .collect();
 
-    let actions: Vec<ActionId> = [
-        ActionId::CleanTempFiles,
-        ActionId::CleanUpdateCache,
-        ActionId::EmptyRecycleBin,
-        ActionId::CleanupWinSxs,
-        ActionId::CreateRestorePoint,
-        ActionId::RemoveBloatwareAppx,
-        ActionId::RestartExplorer,
-        ActionId::FlushDns,
-        ActionId::ResetNetworkStack,
-        ActionId::SetDnsCloudflare,
-        ActionId::SetDnsGoogle,
-        ActionId::SetDnsQuad9,
-        ActionId::SetDnsDhcp,
-        ActionId::RestoreDnsOriginal,
-    ]
-    .into_iter()
-    .filter(|&a| found(&[s.action_title(a), s.action_desc(a)]))
-    .collect();
+    let actions: Vec<ActionId> = ActionId::ALL
+        .into_iter()
+        .filter(|&a| found(&[s.action_title(a), s.action_desc(a)]))
+        .collect();
 
     let components: Vec<ComponentId> = if crate::tweaks::runtimes::supported() {
         ComponentId::ALL
@@ -687,7 +652,9 @@ fn render_search_results(ui: &mut Ui, query: &str, vc: &mut ViewContext<'_>) {
         ui.add_space(10.0);
         centered_text(
             ui,
-            if vc.apps_loaded {
+            if vc.apps_partial {
+                s.apps_partial()
+            } else if vc.apps_loaded {
                 s.search_no_results()
             } else {
                 s.apps_loading()
@@ -845,7 +812,7 @@ fn render_app_row(ui: &mut Ui, first: bool, app: &InstalledApp, vc: &mut ViewCon
         pal,
         |ui| {
             if app.can_uninstall()
-                && button(ui, s.btn_uninstall(), ButtonStyle::Secondary, !vc.busy, pal).clicked()
+                && button(ui, s.btn_uninstall(), ButtonStyle::Secondary, !vc.busy && !vc.apps_loading, pal).clicked()
             {
                 vc.commands
                     .push(PendingCommand::RequestUninstall(app.clone()));
@@ -867,21 +834,29 @@ fn render_apps(ui: &mut Ui, query: &str, vc: &mut ViewContext<'_>) {
     }
     ui.add_space(16.0);
     match vc.apps_section {
-        AppsSection::Installed => render_installed_apps(ui, vc),
+        AppsSection::Installed => render_installed_apps(ui, query, vc),
         AppsSection::Startup => render_startup_apps(ui, query, vc),
         AppsSection::Factory => render_factory_apps(ui, query, vc),
     }
 }
 
-fn render_installed_apps(ui: &mut Ui, vc: &mut ViewContext<'_>) {
+fn render_installed_apps(ui: &mut Ui, query: &str, vc: &mut ViewContext<'_>) {
     let s = vc.strings;
     let pal = vc.pal;
     let refresh_w = button_width(ui, s.btn_rescan());
+    let needle: String = folded(query).collect();
+    let filtered: Vec<_> = vc.apps.iter().filter(|app| {
+        query.is_empty() || folded_contains(&app.name, &needle) || folded_contains(&app.publisher, &needle)
+    }).collect();
     let count_label = s.apps_count(vc.apps.len());
-    let (title, desc) = if vc.apps_loaded {
-        (count_label.as_str(), s.apps_hint())
-    } else {
+    let (title, desc) = if vc.apps_loading || !vc.apps_loaded {
         (s.apps_loading(), "")
+    } else if vc.apps_partial {
+        (s.apps_installed_tab(), s.apps_partial())
+    } else if vc.apps.is_empty() {
+        (s.apps_empty(), "")
+    } else {
+        (count_label.as_str(), s.apps_hint())
     };
     group(ui, pal, |ui| {
         row(
@@ -897,18 +872,22 @@ fn render_installed_apps(ui: &mut Ui, vc: &mut ViewContext<'_>) {
             },
             pal,
             |ui| {
-                if button(ui, s.btn_rescan(), ButtonStyle::Secondary, !vc.busy, pal).clicked() {
+                if button(ui, s.btn_rescan(), ButtonStyle::Secondary, !vc.apps_loading && !vc.busy, pal).clicked() {
                     vc.commands.push(PendingCommand::ScanApps);
                 }
             },
         );
     });
 
-    if vc.apps.is_empty() {
+    if filtered.is_empty() {
+        if vc.apps_loaded && !vc.apps_loading && !vc.apps_partial && !query.is_empty() {
+            ui.add_space(16.0);
+            ui.colored_label(pal.text_secondary, s.search_no_results());
+        }
         return;
     }
     ui.add_space(16.0);
-    let apps = vc.apps;
+    let apps = filtered;
     group(ui, pal, |ui| {
         for (i, app) in apps.iter().enumerate() {
             render_app_row(ui, i == 0, app, vc);
@@ -937,9 +916,16 @@ fn render_startup_apps(ui: &mut Ui, query: &str, vc: &mut ViewContext<'_>) {
     });
     let Some(Ok(items)) = vc.startup_items else { return };
     let needle: String = folded(query).collect();
-    let items = items.iter().filter(|item| {
+    let mut items = items.iter().filter(|item| {
         query.is_empty() || folded_contains(&item.name, &needle) || folded_contains(&item.command, &needle)
-    });
+    }).peekable();
+    if items.peek().is_none() {
+        if !query.is_empty() {
+            ui.add_space(16.0);
+            ui.colored_label(pal.text_secondary, s.search_no_results());
+        }
+        return;
+    }
     ui.add_space(16.0);
     group(ui, pal, |ui| {
         for (index, item) in items.enumerate() {
@@ -965,7 +951,7 @@ fn render_startup_apps(ui: &mut Ui, query: &str, vc: &mut ViewContext<'_>) {
                     dim: false,
                     controls_w: 44.0,
                 }, pal, |ui| {
-                    let can_toggle = !vc.busy && item.status.can_toggle();
+                    let can_toggle = !vc.busy && !item.has_backup_conflict && item.status.can_toggle();
                     if toggle(ui, item.status.is_enabled(), can_toggle, pal).clicked() {
                         vc.commands.push(PendingCommand::ToggleStartup(item.clone()));
                     }
@@ -989,7 +975,9 @@ fn render_factory_apps(ui: &mut Ui, query: &str, vc: &mut ViewContext<'_>) {
         .map(|app| app.package_id.clone())
         .collect();
     let label = s.factory_remove_selected(selection.len());
-    let desc = if let Some(error) = &vc.states.bloat_scan_error {
+    let desc = if !vc.states.inventory_loaded {
+        s.scan_loading().to_string()
+    } else if let Some(error) = &vc.states.bloat_scan_error {
         short_error(error)
     } else {
         s.factory_hint().to_string()
@@ -1068,6 +1056,7 @@ fn render_factory_apps(ui: &mut Ui, query: &str, vc: &mut ViewContext<'_>) {
     let oem_apps: Vec<_> = vc.apps.iter().filter(|app| {
         app.is_factory_utility() && matches(&[&app.name, &app.publisher])
     }).collect();
+    let no_apps = packages.is_empty() && oem_apps.is_empty();
     if !oem_apps.is_empty() {
         ui.add_space(16.0);
         section_label(ui, s.factory_manufacturer_apps(), pal);
@@ -1080,6 +1069,10 @@ fn render_factory_apps(ui: &mut Ui, query: &str, vc: &mut ViewContext<'_>) {
     let history: Vec<_> = vc.factory_removals.iter().filter(|(id, app)| {
         matches(&[id, &app.name])
     }).collect();
+    if no_apps && history.is_empty() && !query.is_empty() && vc.apps_loaded {
+        ui.add_space(16.0);
+        ui.colored_label(pal.text_secondary, s.search_no_results());
+    }
     if !history.is_empty() {
         ui.add_space(16.0);
         section_label(ui, s.factory_history(), pal);
@@ -1127,7 +1120,7 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-fn task_status(state: &TaskState, s: &Strings, pal: &GlassPalette) -> Option<(String, Color32)> {
+fn task_status(state: &TaskState, s: &Strings, pal: &Palette) -> Option<(String, Color32)> {
     match state {
         TaskState::Queued => Some((s.task_queued().to_string(), pal.text_muted)),
         TaskState::Preparing => Some((s.task_preparing().to_string(), pal.text_secondary)),
@@ -1139,7 +1132,7 @@ fn task_status(state: &TaskState, s: &Strings, pal: &GlassPalette) -> Option<(St
     }
 }
 
-fn task_controls_w(ui: &Ui, task: Option<&TaskState>, button_label: &str, s: &Strings, pal: &GlassPalette) -> f32 {
+fn task_controls_w(ui: &Ui, task: Option<&TaskState>, button_label: &str, s: &Strings, pal: &Palette) -> f32 {
     match task.and_then(|t| task_status(t, s, pal)) {
         Some((text, _)) => text_width(ui, &text) + 4.0,
         None => button_width(ui, button_label),
@@ -1152,7 +1145,7 @@ fn task_controls(
     button_label: &str,
     enabled: bool,
     s: &Strings,
-    pal: &GlassPalette,
+    pal: &Palette,
 ) -> bool {
     if let Some((text, color)) = task.and_then(|t| task_status(t, s, pal)) {
         ui.label(RichText::new(text).size(13.0).color(color));
@@ -1367,11 +1360,11 @@ fn render_drivers(ui: &mut Ui, vc: &mut ViewContext<'_>) {
     let can_update_all = !page.installing && !page.searching && !page.update_all_jobs().is_empty();
     let summary_title = if page.installing {
         s.drivers_installing().to_string()
-    } else if page.searching {
-        s.drivers_searching().to_string()
     } else if pending > 0 {
         s.drivers_updates_count(pending)
-    } else if page.search_cancelled || !page.failed_sources.is_empty() {
+    } else if page.searching || !page.started {
+        s.drivers_searching().to_string()
+    } else if !page.search_complete() {
         s.drivers_search_incomplete().to_string()
     } else {
         s.drivers_all_current().to_string()
@@ -1381,12 +1374,12 @@ fn render_drivers(ui: &mut Ui, vc: &mut ViewContext<'_>) {
     } else if page.devices.is_empty() {
         String::new()
     } else {
-        s.drivers_devices_checked(page.devices.len())
+        s.drivers_devices_detected(page.devices.len())
     };
-    if page.searching && pending > 0 {
-        summary_desc = format!("{} · {}", s.drivers_updates_count(pending), summary_desc);
+    if page.searching && page.catalog_checked > 0 {
+        summary_desc.push_str(&format!(" · {}", s.catalog_checked(page.catalog_checked)));
     }
-    if page.search_cancelled && pending > 0 {
+    if !page.searching && !page.search_complete() && pending > 0 {
         summary_desc.push('\n');
         summary_desc.push_str(s.drivers_search_incomplete());
     }
@@ -1427,7 +1420,19 @@ fn render_drivers(ui: &mut Ui, vc: &mut ViewContext<'_>) {
                 if button(ui, search_label, ButtonStyle::Secondary, !page.installing, pal).clicked() {
                     vc.ui_actions.push(if page.searching { UiAction::DriverCancelSearch } else { UiAction::DriverRescan });
                 }
-                if busy_spin {
+                if page.searching && page.progress.1 > 0 {
+                    let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                    let center = rect.center();
+                    ui.painter().circle_stroke(center, 6.0, Stroke::new(2.0_f32, pal.divider));
+                    let fraction = page.progress.0 as f32 / page.progress.1 as f32;
+                    if fraction > 0.0 {
+                        let points = (0..=24).map(|i| {
+                            let angle = std::f32::consts::TAU * fraction * i as f32 / 24.0;
+                            center + vec2(angle.sin(), -angle.cos()) * 6.0
+                        }).collect();
+                        ui.painter().add(egui::Shape::line(points, Stroke::new(2.0_f32, pal.accent)));
+                    }
+                } else if busy_spin {
                     ui.add(egui::Spinner::new().size(14.0).color(pal.text_secondary));
                 }
             },
@@ -1437,7 +1442,7 @@ fn render_drivers(ui: &mut Ui, vc: &mut ViewContext<'_>) {
     let with_offers: Vec<(&Device, &DriverOffer)> = page
         .devices
         .iter()
-        .filter_map(|d| page.offers.get(&d.instance_id).map(|o| (d, o)))
+        .filter_map(|d| page.offer(&d.instance_id).map(|o| (d, o)))
         .collect();
     if !with_offers.is_empty() {
         ui.add_space(18.0);
@@ -1452,13 +1457,15 @@ fn render_drivers(ui: &mut Ui, vc: &mut ViewContext<'_>) {
     let missing: Vec<&Device> = page
         .devices
         .iter()
-        .filter(|d| d.needs_driver() && !page.offers.contains_key(&d.instance_id))
+        .filter(|d| d.needs_driver() && page.offer(&d.instance_id).is_none())
         .collect();
     if !missing.is_empty() {
         ui.add_space(18.0);
         section_label(ui, s.drivers_missing_heading(), pal);
         let desc = if page.searching {
             s.drivers_missing_searching()
+        } else if !page.search_complete() {
+            s.drivers_search_incomplete()
         } else {
             s.drivers_missing_none()
         };
@@ -1533,7 +1540,7 @@ fn render_drivers(ui: &mut Ui, vc: &mut ViewContext<'_>) {
     let current: Vec<&Device> = page
         .devices
         .iter()
-        .filter(|d| !d.needs_driver() && !page.offers.contains_key(&d.instance_id))
+        .filter(|d| !d.needs_driver() && page.offer(&d.instance_id).is_none())
         .collect();
     if !current.is_empty() {
         ui.add_space(18.0);
@@ -1595,7 +1602,7 @@ fn render_drivers(ui: &mut Ui, vc: &mut ViewContext<'_>) {
                     ui,
                     true,
                     RowSpec {
-                        title: s.components_checking(),
+                        title: if page.search_cancelled { s.cancelled() } else if page.searching { s.components_checking() } else { s.unknown() },
                         desc: "",
                         tags: &[],
                         info: &[],
@@ -1664,6 +1671,7 @@ fn render_settings(ui: &mut Ui, vc: &mut ViewContext<'_>) {
         ("Ctrl+Z", s.shortcut_undo()),
         ("Ctrl+T", s.shortcut_theme()),
         ("Ctrl+1-9 / Ctrl+0 / Ctrl+-", s.shortcut_tabs()),
+        ("Ctrl+H", s.category_name(Category::History)),
         ("Ctrl+,", s.shortcut_settings()),
         ("Esc", s.shortcut_escape()),
     ];
@@ -1757,6 +1765,7 @@ fn render_language_row(ui: &mut Ui, first: bool, vc: &mut ViewContext<'_>) {
 fn render_profile_row(ui: &mut Ui, first: bool, vc: &mut ViewContext<'_>) {
     let s = vc.strings;
     let pal = vc.pal;
+    let ready = !vc.busy && vc.states.statuses.len() == TweakId::all().len();
     let profile_w = button_width(ui, s.btn_export()) + 8.0 + button_width(ui, s.btn_import());
     row(
         ui,
@@ -1771,10 +1780,10 @@ fn render_profile_row(ui: &mut Ui, first: bool, vc: &mut ViewContext<'_>) {
         },
         pal,
         |ui| {
-            if button(ui, s.btn_import(), ButtonStyle::Secondary, !vc.busy, pal).clicked() {
+            if button(ui, s.btn_import(), ButtonStyle::Secondary, ready, pal).clicked() {
                 vc.ui_actions.push(UiAction::ImportProfile);
             }
-            if button(ui, s.btn_export(), ButtonStyle::Secondary, !vc.busy, pal).clicked() {
+            if button(ui, s.btn_export(), ButtonStyle::Secondary, ready, pal).clicked() {
                 vc.ui_actions.push(UiAction::ExportProfile);
             }
         },
@@ -1784,8 +1793,9 @@ fn render_profile_row(ui: &mut Ui, first: bool, vc: &mut ViewContext<'_>) {
 fn render_backup_row(ui: &mut Ui, first: bool, vc: &mut ViewContext<'_>) {
     let s = vc.strings;
     let pal = vc.pal;
-    let backups = vc.backup.count();
-    let count_text = backups.to_string();
+    let backups = vc.backup.restorable_keys().count();
+    let failed = vc.backup.load_error().is_some();
+    let count_text = if failed { "—".to_owned() } else { backups.to_string() };
     let restore_w = button_width(ui, s.btn_revert_all());
     let tags = [(count_text.as_str(), pal.text_secondary)];
     row(
@@ -1793,7 +1803,13 @@ fn render_backup_row(ui: &mut Ui, first: bool, vc: &mut ViewContext<'_>) {
         first,
         RowSpec {
             title: s.status_backups(),
-            desc: s.backup_row_desc(),
+            desc: if failed {
+                s.backup_failed()
+            } else if vc.backup.count() > backups {
+                s.backup_legacy()
+            } else {
+                s.backup_row_desc()
+            },
             tags: &tags,
             info: &s.backups_info(),
             dim: false,
@@ -1824,7 +1840,7 @@ fn render_tweak_row(ui: &mut Ui, first: bool, id: TweakId, vc: &mut ViewContext<
     let hibernation_off = id == TweakId::DisableFastStartup
         && vc.states.status(TweakId::DisableHibernation) == TweakStatus::On;
     let can_interact =
-        !vc.busy && status.available() && status != TweakStatus::Absent && !hibernation_off;
+        !vc.busy && status.available() && !hibernation_off;
     let has_bk = vc.backup.has_backup(id.key());
 
     let mut tags: Vec<(&str, Color32)> = Vec::new();
@@ -1833,6 +1849,9 @@ fn render_tweak_row(ui: &mut Ui, first: bool, id: TweakId, vc: &mut ViewContext<
     }
     match status {
         TweakStatus::On | TweakStatus::Off => {}
+        TweakStatus::Unverified if !vc.states.statuses.contains_key(&id) => {
+            tags.push((s.scan_loading(), pal.text_muted));
+        }
         TweakStatus::Absent | TweakStatus::Unavailable => {
             tags.push((s.tweak_status_label(status), pal.text_muted));
         }
@@ -1844,7 +1863,7 @@ fn render_tweak_row(ui: &mut Ui, first: bool, id: TweakId, vc: &mut ViewContext<
     if hibernation_off {
         tags.push((s.tag_hibernation_off(), pal.text_muted));
     }
-    let controls_w = 40.0 + if has_bk { 40.0 } else { 0.0 };
+    let controls_w = if status.available() { 40.0 } else { 0.0 } + if has_bk { 40.0 } else { 0.0 };
 
     row(
         ui,
@@ -1859,7 +1878,7 @@ fn render_tweak_row(ui: &mut Ui, first: bool, id: TweakId, vc: &mut ViewContext<
         },
         pal,
         |ui| {
-            if toggle(ui, is_on, can_interact, pal).clicked() {
+            if status.available() && toggle(ui, is_on, can_interact, pal).clicked() {
                 let target = !is_on;
                 if target && id.requires_confirmation() {
                     vc.commands.push(PendingCommand::RequestConfirmation(id));
@@ -1921,7 +1940,7 @@ fn render_action_row(
     );
 }
 
-pub fn render_toast(ctx: &egui::Context, toast: &ToastMessage, pal: &GlassPalette) {
+pub fn render_toast(ctx: &egui::Context, toast: &ToastMessage, pal: &Palette) {
     let (glyph, glyph_color) = if toast.is_error {
         (icon::WARNING, pal.danger)
     } else {
@@ -1943,7 +1962,7 @@ pub fn render_toast(ctx: &egui::Context, toast: &ToastMessage, pal: &GlassPalett
             let size = vec2(galley.size().x + 16.0 + 16.0 + 10.0 + 18.0, galley.size().y.max(18.0) + 22.0);
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
             let radius = (rect.height() * 0.5).min(22.0) as u8;
-            paint_floating_glass(ui.painter(), rect, radius, pal);
+            paint_popup(ui.painter(), rect, radius, pal);
             ui.painter().text(
                 pos2(rect.left() + 18.0 + 8.0, rect.center().y),
                 Align2::CENTER_CENTER,
@@ -1963,7 +1982,6 @@ pub fn tweak_confirm_text(tweak: TweakId, strings: &Strings) -> (&'static str, &
     let title = match tweak {
         TweakId::UpdatesFullBlock => strings.full_block_warning_title(),
         TweakId::RemoveOneDrive => strings.onedrive_warning_title(),
-        TweakId::DisableDefenderServices => strings.defender_services_warning_title(),
         _ => strings.tweak_title(tweak),
     };
     let body = match tweak {
@@ -1971,7 +1989,6 @@ pub fn tweak_confirm_text(tweak: TweakId, strings: &Strings) -> (&'static str, &
         TweakId::RemoveOneDrive => strings.onedrive_warning_body(),
         TweakId::RemoveCopilot => strings.copilot_remove_warning(),
         TweakId::DisableRecall => strings.recall_remove_warning(),
-        TweakId::DisableDefenderServices => strings.defender_services_warning_body(),
         _ => strings.tweak_desc(tweak),
     };
     (title, body)
@@ -1998,12 +2015,23 @@ pub fn render_confirm_modal(
     body: &str,
     confirm_label: &str,
     strings: &Strings,
-    pal: &GlassPalette,
+    pal: &Palette,
+) -> Option<bool> {
+    render_modal(ctx, title, body, Some(confirm_label), strings, pal)
+}
+
+pub fn render_modal(
+    ctx: &egui::Context,
+    title: &str,
+    body: &str,
+    confirm_label: Option<&str>,
+    strings: &Strings,
+    pal: &Palette,
 ) -> Option<bool> {
     let mut decision: Option<bool> = None;
 
     let screen = ctx.screen_rect();
-    let backdrop_id = egui::Id::new("modal_backdrop");
+    let backdrop_id = egui::Id::new(("modal_backdrop", title, body, confirm_label));
     let modal_layer = egui::LayerId::new(egui::Order::Middle, backdrop_id);
     ctx.memory_mut(|mem| {
         if mem.top_modal_layer() != Some(modal_layer) {
@@ -2025,7 +2053,7 @@ pub fn render_confirm_modal(
             }
         });
 
-    egui::Area::new(egui::Id::new("confirm_modal_card"))
+    egui::Area::new(egui::Id::new(("confirm_modal_card", title, body, confirm_label)))
         .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
@@ -2049,15 +2077,15 @@ pub fn render_confirm_modal(
             let body_height = body_g.size().y.min((screen.height() - chrome_height - 24.0).max(40.0));
             let height = chrome_height + body_height;
             let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-            paint_floating_glass(&painter, rect, 18, pal);
+            paint_popup(&painter, rect, 18, pal);
 
             let title_top = rect.top() + pad;
             painter.text(
                 pos2(rect.left() + pad + 9.0, title_top + 11.0),
                 Align2::CENTER_CENTER,
-                icon::WARNING,
+                if confirm_label.is_some() { icon::WARNING } else { icon::INFO },
                 icon_font(17.0),
-                pal.warn,
+                if confirm_label.is_some() { pal.warn } else { pal.accent },
             );
             let title_h = title_g.size().y;
             painter.galley(
@@ -2088,10 +2116,10 @@ pub fn render_confirm_modal(
                     .layout(egui::Layout::right_to_left(Align::Center)),
             );
             child.spacing_mut().item_spacing.x = 8.0;
-            if button(&mut child, confirm_label, ButtonStyle::Primary, true, pal).clicked() {
+            if button(&mut child, confirm_label.unwrap_or_else(|| strings.btn_close()), ButtonStyle::Primary, true, pal).clicked() {
                 decision = Some(true);
             }
-            if button(&mut child, strings.btn_cancel(), ButtonStyle::Secondary, true, pal).clicked()
+            if confirm_label.is_some() && button(&mut child, strings.btn_cancel(), ButtonStyle::Secondary, true, pal).clicked()
             {
                 decision = Some(false);
             }

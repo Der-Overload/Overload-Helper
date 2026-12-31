@@ -5,12 +5,12 @@ use crate::system::exec::{
 use crate::system::http::{self, HttpError};
 use crate::tweaks::runtimes::{self, ComponentId, ComponentStatus};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const CATALOG_SEARCH: &str = "https://www.catalog.update.microsoft.com/Search.aspx?q=";
@@ -20,7 +20,7 @@ const CATALOG_DOWNLOAD: &str = "https://www.catalog.update.microsoft.com/Downloa
 const NVIDIA_LOOKUP: &str = "https://www.nvidia.com/Download/API/lookupValueSearch.aspx";
 const NVIDIA_DRIVERS: &str =
     "https://gfwsl.geforce.com/services_toolkit/services/com/nvidia/services/AjaxDriverService.php";
-const CATALOG_THREADS: usize = 4;
+const CATALOG_THREADS: usize = 6;
 const CATALOG_PAGES: usize = 6;
 const CATALOG_DETAILS_PER_KEY: usize = 40;
 const CATALOG_TIME_BUDGET: Duration = Duration::from_secs(180);
@@ -198,7 +198,7 @@ impl DriverSource {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OfferPayload {
     Package { update_id: String },
     Nvidia { url: String },
@@ -357,6 +357,7 @@ fn wu_failure(code: &str) -> Failure {
         "0X8024402C" | "0X8024401C" | "0X80244022" | "0X80072EE2" | "0X80072EE7"
         | "0X80072EFD" | "0X80072EFE" => Failure::Offline,
         "0X80072F8F" => Failure::SecureConnection,
+        "RESULT3" => Failure::WindowsUpdate("ResultCode 3".into()),
         other if other.starts_with("RESULT") => Failure::WindowsUpdate(String::new()),
         other => Failure::WindowsUpdate(other.replace("0X", "0x")),
     }
@@ -371,7 +372,31 @@ pub struct DriverOffer {
     pub date: Option<DriverDate>,
     pub size_bytes: u64,
     match_rank: usize,
+    wu_revision: Option<u32>,
     pub payload: OfferPayload,
+}
+
+#[derive(Default)]
+pub struct DriverCandidates {
+    package: Option<DriverOffer>,
+    nvidia: Option<DriverOffer>,
+}
+
+impl DriverCandidates {
+    pub fn consider(&mut self, offer: DriverOffer) {
+        let slot = if offer.source == DriverSource::Nvidia { &mut self.nvidia } else { &mut self.package };
+        if slot.as_ref().is_none_or(|current| better_offer(&offer, current)) {
+            *slot = Some(offer);
+        }
+    }
+
+    pub fn preferred(&self) -> Option<&DriverOffer> {
+        match (&self.package, &self.nvidia) {
+            (Some(package), Some(nvidia)) if better_offer(nvidia, package) => Some(nvidia),
+            (Some(package), _) => Some(package),
+            (None, nvidia) => nvidia.as_ref(),
+        }
+    }
 }
 
 pub fn parse_version(text: &str) -> Option<[u32; 4]> {
@@ -840,13 +865,13 @@ fn is_guid_text(text: &str) -> bool {
         })
 }
 
-fn catalog_search(query: &str, page: usize) -> Result<(Vec<CatalogRow>, bool), Failure> {
-    let html = http::get_text(&format!(
+fn catalog_search(query: &str, page: usize, deadline: Instant) -> Result<(Vec<CatalogRow>, bool), Failure> {
+    let (html, _) = http::get_catalog_metadata(&format!(
         "{}{}&p={}",
         CATALOG_SEARCH,
         http::url_encode(query),
         page
-    ))?;
+    ), deadline)?;
     let has_next = html.contains("data-commandName=\"next\"");
     Ok((parse_catalog_rows(&html)?, has_next))
 }
@@ -903,18 +928,35 @@ fn parse_catalog_rows(html: &str) -> Result<Vec<CatalogRow>, Failure> {
     Ok(rows)
 }
 
-fn catalog_details(update_id: &str) -> Result<CatalogDetails, Failure> {
-    let html = http::get_text(&format!("{}{}", CATALOG_DETAILS, update_id))?;
+fn catalog_details(update_id: &str, deadline: Instant, cancel: &AtomicBool) -> Result<Arc<CatalogDetails>, Failure> {
+    static CACHE: LazyLock<Mutex<MetadataCache>> = LazyLock::new(Mutex::default);
+    let start = Instant::now();
+    if let Some(details) = CACHE.lock().ok().and_then(|cache| cache.lookup(update_id, start)) {
+        return Ok(details);
+    }
+    let (html, expires) = http::get_catalog_metadata(&format!("{}{}", CATALOG_DETAILS, update_id), deadline)?;
+    let details = Arc::new(parse_catalog_details(&html)?);
+    if expires > Instant::now() {
+        if let Ok(mut cache) = CACHE.lock() {
+            if !cancel.load(Ordering::Relaxed) && Instant::now() < deadline {
+                cache.insert(update_id, start, expires, Arc::clone(&details));
+            }
+        }
+    }
+    Ok(details)
+}
+
+fn parse_catalog_details(html: &str) -> Result<CatalogDetails, Failure> {
     let span = |name: &str| {
         element_after(
-            &html,
+            html,
             &format!("id=\"ScopedViewHandler_{}\"", name),
             "</span>",
         )
         .map(html_text)
         .unwrap_or_default()
     };
-    let arch = element_after(&html, "id=\"archDiv\"", "</div>")
+    let arch = element_after(html, "id=\"archDiv\"", "</div>")
         .map(html_text)
         .and_then(|text| text.rsplit(':').next().map(|v| v.trim().to_string()))
         .unwrap_or_default();
@@ -932,13 +974,20 @@ fn catalog_details(update_id: &str) -> Result<CatalogDetails, Failure> {
             }
         }
     }
-    if !html.contains("ScopedViewHandler_titleText") {
+    let title = span("titleText");
+    let version = span("version");
+    let version = if version.is_empty() {
+        version_in_text(&title).ok_or(Failure::UnexpectedPage)?
+    } else {
+        version
+    };
+    if title.is_empty() || arch.is_empty() || hardware_ids.is_empty() || parse_version(&version).is_none() {
         return Err(Failure::UnexpectedPage);
     }
     Ok(CatalogDetails {
-        title: span("titleText"),
+        title,
         arch,
-        version: span("version"),
+        version,
         version_date: parse_us_date(&span("versionDate")),
         hardware_ids,
     })
@@ -1156,26 +1205,70 @@ pub fn catalog_key(device: &Device) -> Option<String> {
     }
 }
 
+#[derive(Default)]
+struct MetadataCache {
+    entries: HashMap<String, (Instant, Instant, Arc<CatalogDetails>)>,
+    bytes: usize,
+}
+
+impl MetadataCache {
+    fn lookup(&self, id: &str, now: Instant) -> Option<Arc<CatalogDetails>> {
+        self.entries.get(id).filter(|(_, expires, _)| *expires > now).map(|(_, _, data)| Arc::clone(data))
+    }
+
+    fn insert(&mut self, id: &str, started: Instant, expires: Instant, data: Arc<CatalogDetails>) {
+        if self.entries.get(id).is_some_and(|(previous, _, _)| *previous > started) {
+            return;
+        }
+        const LIMIT: usize = 12 * 1024 * 1024;
+        let size = |d: &CatalogDetails| d.title.len() + d.version.len() + d.arch.len() + 192
+            + d.hardware_ids.capacity() * 32 + d.hardware_ids.iter().map(String::capacity).sum::<usize>();
+        let added = size(&data);
+        if added > LIMIT {
+            return;
+        }
+        let now = Instant::now();
+        if self.bytes + added > LIMIT || self.entries.len() >= 1024 {
+            self.entries.retain(|_, (_, end, _)| *end > now);
+            self.bytes = self.entries.values().map(|(_, _, d)| size(d)).sum();
+            if self.bytes + added > LIMIT || self.entries.len() >= 1024 {
+                return;
+            }
+        }
+        if let Some((_, _, old)) = self.entries.insert(id.into(), (started, expires, data)) {
+            self.bytes -= size(&old);
+        }
+        self.bytes += added;
+    }
+}
+
+type DetailRequest = Arc<OnceLock<Result<Arc<CatalogDetails>, Failure>>>;
+
 struct CatalogContext {
     build: u32,
     arch: &'static str,
     deadline: Instant,
     cancel: Arc<AtomicBool>,
-    details: Mutex<HashMap<String, CatalogDetails>>,
+    details: Mutex<HashMap<String, DetailRequest>>,
+    kept: Vec<KeptOffer>,
 }
 
 impl CatalogContext {
-    fn details(&self, update_id: &str) -> Result<CatalogDetails, Failure> {
-        if let Ok(cache) = self.details.lock() {
-            if let Some(found) = cache.get(update_id) {
-                return Ok(found.clone());
-            }
+    fn check(&self, deadline: Instant) -> Result<(), Failure> {
+        if self.cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
+            Err(Failure::Timeout)
+        } else {
+            Ok(())
         }
-        let fetched = catalog_details(update_id)?;
-        if let Ok(mut cache) = self.details.lock() {
-            cache.insert(update_id.to_string(), fetched.clone());
-        }
-        Ok(fetched)
+    }
+
+    fn details(&self, update_id: &str, deadline: Instant) -> Result<Arc<CatalogDetails>, Failure> {
+        let request = self.details.lock().map(|mut cache| {
+            Arc::clone(cache.entry(update_id.to_owned()).or_default())
+        }).unwrap_or_default();
+        let result = request.get_or_init(|| catalog_details(update_id, deadline, &self.cancel));
+        self.check(deadline)?;
+        result.clone()
     }
 }
 
@@ -1197,40 +1290,71 @@ fn well_before(published: Option<DriverDate>, current: Option<DriverDate>) -> bo
     matches!((published, current), (Some(a), Some(b)) if a.year > 0 && b.year > 0 && day(a) + 2 < day(b))
 }
 
-fn catalog_offers(
-    key: &str,
-    devices: &[Device],
-    ctx: &CatalogContext,
-) -> Result<Vec<DriverOffer>, Failure> {
-    let deadline = ctx.deadline.min(Instant::now() + CATALOG_KEY_BUDGET);
-    let mut best = vec![None; devices.len()];
-    let mut found = false;
-    let mut fetched = 0usize;
-    let mut evaluated = 0usize;
-    'pages: for page in 0..CATALOG_PAGES {
-        if ctx.cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
-            break;
+struct CatalogGroup {
+    key: String,
+    devices: Vec<Device>,
+    best: Vec<Option<DriverOffer>>,
+    seen: HashSet<String>,
+    remaining: Duration,
+    fetched: usize,
+    next_page: usize,
+    rows: std::vec::IntoIter<CatalogRow>,
+    oldest: Option<DriverDate>,
+    has_next: bool,
+    incomplete: bool,
+    found: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CatalogStep {
+    More,
+    Finished,
+    Partial,
+}
+
+impl CatalogGroup {
+    fn new(key: String, devices: Vec<Device>) -> Self {
+        Self {
+            key, best: vec![None; devices.len()], devices, seen: HashSet::new(),
+            remaining: CATALOG_KEY_BUDGET, fetched: 0, next_page: 0, rows: Default::default(),
+            oldest: None, has_next: true, incomplete: false, found: false,
         }
-        let (rows, has_next) = match catalog_search(key, page) {
-            Ok(result) => result,
-            Err(err) if page == 0 => return Err(err),
-            Err(_) => break,
-        };
-        let oldest = rows.last().and_then(|row| row.published);
-        for row in rows {
-            if ctx.cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
-                break 'pages;
+    }
+
+    fn advance(&mut self, ctx: &CatalogContext, publish: impl FnMut(&DriverOffer)) -> Result<CatalogStep, Failure> {
+        let start = Instant::now();
+        let result = self.read_batch(ctx, start, publish);
+        self.remaining = self.remaining.saturating_sub(start.elapsed());
+        result
+    }
+
+    fn read_batch(&mut self, ctx: &CatalogContext, start: Instant, mut publish: impl FnMut(&DriverOffer)) -> Result<CatalogStep, Failure> {
+        let deadline = ctx.deadline.min(start + self.remaining);
+        ctx.check(deadline)?;
+        if self.rows.len() == 0 {
+            let (rows, next) = catalog_search(&self.key, self.next_page, deadline)?;
+            ctx.check(deadline)?;
+            self.oldest = rows.last().and_then(|row| row.published);
+            self.rows = rows.into_iter();
+            self.next_page += 1;
+            self.has_next = next;
+            if self.rows.len() > 0 && start.elapsed() >= Duration::from_secs(2) {
+                return Ok(CatalogStep::More);
             }
-            evaluated += 1;
+        }
+        let had_offer = self.found;
+        for row in self.rows.by_ref() {
+            ctx.check(deadline)?;
             if !row.classification.starts_with("Drivers")
                 || row.title.to_ascii_lowercase().contains("firmware")
                 || extension_title(&row.title)
                 || !product_fits(&row.products, ctx.build)
+                || !self.seen.insert(row.update_id.clone())
             {
                 continue;
             }
             let mut details = None;
-            for (device, best) in devices.iter().zip(&mut best) {
+            for (device, best) in self.devices.iter().zip(&mut self.best) {
                 let current_rank = device.current_rank();
                 let current_date = if device.needs_driver() || device.is_generic() {
                     None
@@ -1245,15 +1369,17 @@ fn catalog_offers(
                     continue;
                 }
                 if details.is_none() {
-                    if fetched >= CATALOG_DETAILS_PER_KEY {
-                        break 'pages;
+                    if self.fetched >= CATALOG_DETAILS_PER_KEY {
+                        return Ok(CatalogStep::Partial);
                     }
-                    fetched += 1;
-                    details = Some(match ctx.details(&row.update_id) {
+                    self.fetched += 1;
+                    details = Some(match ctx.details(&row.update_id, deadline) {
                         Ok(details) => details,
-                        Err(Failure::UnexpectedPage) => break,
-                        Err(err) if !found => return Err(err),
-                        Err(_) => break 'pages,
+                        Err(Failure::UnexpectedPage) => {
+                            self.incomplete = true;
+                            break;
+                        }
+                        Err(err) => return Err(err),
                     });
                 }
                 let Some(details) = details.as_ref() else {
@@ -1268,14 +1394,16 @@ fn catalog_offers(
                 else {
                     continue;
                 };
-                let version = if details.version.is_empty() {
-                    version_in_text(&details.title).unwrap_or_default()
-                } else {
-                    details.version.clone()
-                };
-                if parse_version(&version).is_none()
-                    || !is_newer(device, details.version_date, &version)
-                {
+                let version = &details.version;
+                let needs_date = device.date.is_some() && details.version_date.is_none();
+                let comparable_dates = matches!((device.date, details.version_date),
+                    (Some(current), Some(new)) if current != new);
+                if !device.needs_driver() && (needs_date
+                    || !comparable_dates && parse_version(&device.version).is_none()) {
+                    self.incomplete = true;
+                    continue;
+                }
+                if !is_newer(device, details.version_date, version) {
                     continue;
                 }
                 let offer = DriverOffer {
@@ -1286,38 +1414,57 @@ fn catalog_offers(
                     } else {
                         details.title.clone()
                     },
-                    version,
+                    version: version.clone(),
                     date: details.version_date,
                     size_bytes: row.size_bytes,
                     match_rank: rank,
+                    wu_revision: None,
                     payload: OfferPayload::Package {
                         update_id: row.update_id.clone(),
                     },
                 };
+                if ctx.kept.iter().any(|entry| entry.hides(&offer)) {
+                    continue;
+                }
                 if best
                     .as_ref()
                     .is_none_or(|current| better_offer(&offer, current))
                 {
+                    publish(&offer);
                     *best = Some(offer);
-                    found = true;
+                    self.found = true;
                 }
             }
+            if had_offer != self.found || start.elapsed() >= Duration::from_secs(2) {
+                break;
+            }
         }
-        if !has_next
-            || devices.iter().zip(&best).all(|(device, offer)| {
-                (!device.needs_driver() && !device.is_generic() && well_before(oldest, device.date))
-                    || offer.as_ref().is_some_and(|offer| {
-                        offer.match_rank == 0 && well_before(oldest, offer.date)
-                    })
-            })
-        {
-            break;
+        ctx.check(deadline)?;
+        if self.rows.len() > 0 {
+            return Ok(CatalogStep::More);
         }
+        if !self.has_next || self.devices.iter().zip(&self.best).all(|(device, offer)| {
+            (!device.needs_driver() && !device.is_generic() && well_before(self.oldest, device.date))
+                || offer.as_ref().is_some_and(|offer| offer.match_rank == 0 && well_before(self.oldest, offer.date))
+        }) {
+            return Ok(if self.incomplete { CatalogStep::Partial } else { CatalogStep::Finished });
+        }
+        if self.next_page >= CATALOG_PAGES {
+            return Ok(CatalogStep::Partial);
+        }
+        Ok(CatalogStep::More)
     }
-    if evaluated == 0 && !found && Instant::now() >= deadline {
-        return Err(Failure::Timeout);
-    }
-    Ok(best.into_iter().flatten().collect())
+}
+
+#[cfg(test)]
+fn catalog_offers(
+    key: &str,
+    devices: &[Device],
+    ctx: &CatalogContext,
+) -> Result<Vec<DriverOffer>, Failure> {
+    let mut work = CatalogGroup::new(key.to_owned(), devices.to_vec());
+    while work.advance(ctx, |_| {})? == CatalogStep::More {}
+    Ok(work.best.into_iter().flatten().collect())
 }
 
 pub fn wu_blocked() -> bool {
@@ -1333,7 +1480,7 @@ try {
   $searcher.CanAutomaticallyUpgradeService = $false
   $result = $searcher.Search("IsInstalled=0 and Type='Driver' and IsHidden=0")
   $code = [int]$result.ResultCode
-  if ($code -ne 2 -and $code -ne 3) { 'ERR RESULT' + $code; exit }
+  if ($code -ne 2) { 'ERR RESULT' + $code; exit }
   $list = foreach ($u in $result.Updates) {
     $entries = @($u)
     try { $entries += @($u.WindowsDriverUpdateEntries | ForEach-Object { $_ }) } catch {}
@@ -1341,7 +1488,7 @@ try {
       if (-not $entry.DriverHardwareID) { continue }
       $date = ''
       try { $date = $entry.DriverVerDate.ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture) } catch {}
-      [pscustomobject]@{ id = $u.Identity.UpdateID; title = $u.Title; hwid = $entry.DriverHardwareID; class = $entry.DriverClass; date = $date; size = [int64]$u.MaxDownloadSize }
+      [pscustomobject]@{ id = $u.Identity.UpdateID; revision = $u.Identity.RevisionNumber; title = $u.Title; hwid = $entry.DriverHardwareID; class = $entry.DriverClass; date = $date; size = [int64]$u.MaxDownloadSize }
     }
   }
   'JSON ' + (ConvertTo-Json -InputObject @($list) -Compress)
@@ -1351,14 +1498,20 @@ try {
 
 const WU_INSTALL_SCRIPT: &str = r#"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = 'Stop'
+function Assert-UpdateResult($result) {
+  $code = [int]$result.ResultCode
+  if ($code -ne 2) {
+    if ($result.HResult) { 'ERR ' + ('0x{0:X8}' -f $result.HResult) } else { 'ERR RESULT' + $code }
+    exit
+  }
+}
 try {
   $session = New-Object -ComObject Microsoft.Update.Session
   $session.ClientApplicationID = 'Overload Optimizer'
   $searcher = $session.CreateUpdateSearcher()
   $searcher.CanAutomaticallyUpgradeService = $false
-  $result = $searcher.Search("UpdateID='__UPDATE_ID__'")
-  $code = [int]$result.ResultCode
-  if ($code -ne 2 -and $code -ne 3) { 'ERR RESULT' + $code; exit }
+  $result = $searcher.Search("UpdateID='__UPDATE_ID__' and RevisionNumber=__REVISION__")
+  Assert-UpdateResult $result
   if ($result.Updates.Count -eq 0) { 'ERR NOTFOUND'; exit }
   $update = $result.Updates.Item(0)
   if ($update.IsInstalled) { 'DONE 0'; exit }
@@ -1368,22 +1521,16 @@ try {
   if (-not $update.IsDownloaded) {
     $downloader = $session.CreateUpdateDownloader()
     $downloader.Updates = $list
-    $item = $downloader.Download().GetUpdateResult(0)
-    $code = [int]$item.ResultCode
-    if ($code -ne 2 -and $code -ne 3) {
-      if ($item.HResult -ne 0) { 'ERR ' + ('0x{0:X8}' -f $item.HResult) } else { 'ERR RESULT' + $code }
-      exit
-    }
+    $download = $downloader.Download()
+    Assert-UpdateResult ($download.GetUpdateResult(0))
+    Assert-UpdateResult $download
   }
   $installer = $session.CreateUpdateInstaller()
   $installer.Updates = $list
   $install = $installer.Install()
   $item = $install.GetUpdateResult(0)
-  $code = [int]$item.ResultCode
-  if ($code -ne 2 -and $code -ne 3) {
-    if ($item.HResult -ne 0) { 'ERR ' + ('0x{0:X8}' -f $item.HResult) } else { 'ERR RESULT' + $code }
-    exit
-  }
+  Assert-UpdateResult $item
+  Assert-UpdateResult $install
   'DONE ' + [int]([bool]$install.RebootRequired -or [bool]$item.RebootRequired)
 } catch {
   'ERR ' + ('0x{0:X8}' -f $_.Exception.HResult)
@@ -1425,6 +1572,10 @@ fn wu_offers(devices: &[Device], cancel: &AtomicBool) -> Result<Vec<DriverOffer>
             None => tool_failure("PowerShell", code, &output),
         });
     };
+    parse_wu_offers(devices, json)
+}
+
+fn parse_wu_offers(devices: &[Device], json: &str) -> Result<Vec<DriverOffer>, Failure> {
     let items: Vec<serde_json::Value> =
         serde_json::from_str(json).map_err(|_| Failure::UnexpectedPage)?;
     let mut offers = Vec::new();
@@ -1440,6 +1591,9 @@ fn wu_offers(devices: &[Device], cancel: &AtomicBool) -> Result<Vec<DriverOffer>
         {
             continue;
         }
+        let revision = json_field(&item, "revision")
+            .parse::<u32>()
+            .map_err(|_| Failure::UnexpectedPage)?;
         let date = parse_iso_date(&json_field(&item, "date"));
         let version = version_in_text(&title).unwrap_or_default();
         let size_bytes = item.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -1464,6 +1618,7 @@ fn wu_offers(devices: &[Device], cancel: &AtomicBool) -> Result<Vec<DriverOffer>
                 date,
                 size_bytes,
                 match_rank: rank,
+                wu_revision: Some(revision),
                 payload: OfferPayload::Package {
                     update_id: update_id.clone(),
                 },
@@ -1473,19 +1628,26 @@ fn wu_offers(devices: &[Device], cancel: &AtomicBool) -> Result<Vec<DriverOffer>
     Ok(offers)
 }
 
-fn wu_install(update_id: &str) -> Result<bool, Failure> {
+fn wu_install(update_id: &str, revision: u32) -> Result<bool, Failure> {
     if !is_guid_text(update_id) {
         return Err(Failure::UpdateGone);
     }
-    let script = WU_INSTALL_SCRIPT.replace("__UPDATE_ID__", update_id);
+    let script = WU_INSTALL_SCRIPT
+        .replace("__UPDATE_ID__", update_id)
+        .replace("__REVISION__", &revision.to_string());
     let (code, output) = powershell(&script, Duration::from_secs(2700), None)?;
-    if let Some(reboot) = tagged(&output, "DONE ") {
-        return Ok(reboot == "1");
+    wu_install_result(code, &output)
+}
+
+fn wu_install_result(code: i32, output: &str) -> Result<bool, Failure> {
+    if let Some(reason) = tagged(output, "ERR ") {
+        return Err(wu_failure(reason));
     }
-    Err(match tagged(&output, "ERR ") {
-        Some(reason) => wu_failure(reason),
-        None => tool_failure("PowerShell", code, &output),
-    })
+    match (code, tagged(output, "DONE ")) {
+        (0, Some("0")) => Ok(false),
+        (0, Some("1")) => Ok(true),
+        _ => Err(tool_failure("PowerShell", code, output)),
+    }
 }
 
 fn xml_values(xml: &str) -> Vec<(String, String)> {
@@ -1695,6 +1857,7 @@ fn nvidia_offer(
         date: parse_nvidia_date(&json_field(info, "ReleaseDateTime")),
         size_bytes: parse_size_text(&json_field(info, "DownloadURLFileSize")),
         match_rank: 0,
+        wu_revision: None,
         payload: OfferPayload::Nvidia { url: download },
     }))
 }
@@ -1844,17 +2007,41 @@ fn save_history(entries: &[HistoryEntry]) -> Result<(), String> {
 struct KeptOffer {
     instance_id: String,
     version: String,
+    date: Option<DriverDate>,
+    source: Option<DriverSource>,
+    payload: Option<OfferPayload>,
+    wu_revision: Option<u32>,
     current_version: String,
     current_date: Option<DriverDate>,
 }
 
 impl KeptOffer {
+    fn new(device: &Device, offer: &DriverOffer) -> Self {
+        Self {
+            instance_id: device.instance_id.clone(),
+            version: offer.version.clone(),
+            date: offer.date,
+            source: Some(offer.source),
+            payload: Some(offer.payload.clone()),
+            wu_revision: offer.wu_revision,
+            current_version: device.version.clone(),
+            current_date: device.date,
+        }
+    }
+
     fn hides(&self, offer: &DriverOffer) -> bool {
-        self.instance_id == offer.instance_id && self.version == offer.version
+        self.instance_id == offer.instance_id
+            && self.version == offer.version
+            && self.date == offer.date
+            && self.source == Some(offer.source)
+            && self.payload.as_ref() == Some(&offer.payload)
+            && self.wu_revision == offer.wu_revision
     }
 
     fn still_current(&self, device: &Device) -> bool {
-        self.instance_id == device.instance_id
+        self.source.is_some()
+            && self.payload.is_some()
+            && self.instance_id == device.instance_id
             && self.current_version == device.version
             && self.current_date == device.date
     }
@@ -1872,12 +2059,7 @@ fn load_kept() -> Vec<KeptOffer> {
 }
 
 fn remember_kept(device: &Device, offer: &DriverOffer) {
-    let entry = KeptOffer {
-        instance_id: device.instance_id.clone(),
-        version: offer.version.clone(),
-        current_version: device.version.clone(),
-        current_date: device.date,
-    };
+    let entry = KeptOffer::new(device, offer);
     let mut kept = load_kept();
     kept.retain(|old| {
         if old.instance_id == entry.instance_id {
@@ -2092,28 +2274,31 @@ fn download_with_progress(
 
 fn install_package(
     before: &Device,
+    offer: &DriverOffer,
     update_id: &str,
     backup: &mut dyn FnMut() -> Result<(), Failure>,
     report: &mut dyn FnMut(TaskState),
 ) -> Result<Option<bool>, Failure> {
-    let details = catalog_details(update_id)?;
+    let html = http::get_text(&format!("{}{}", CATALOG_DETAILS, update_id))?;
+    let details = parse_catalog_details(&html)?;
     if extension_title(&details.title) {
         return Err(Failure::ExtensionPackage);
     }
     let rank = before.match_rank(&details.hardware_ids);
-    let version_text = if details.version.is_empty() {
-        version_in_text(&details.title).unwrap_or_default()
-    } else {
-        details.version.clone()
-    };
+    let version_text = &details.version;
     if !supports_arch(&details.arch, native_arch())
         || rank.is_none_or(|rank| rank > before.current_rank())
-        || !is_newer(before, details.version_date, &version_text)
+        || !is_newer(before, details.version_date, version_text)
     {
         return Err(Failure::PackageMismatch);
     }
-    let version = parse_version(&version_text).ok_or(Failure::PackageMismatch)?;
+    let version = parse_version(version_text).ok_or(Failure::PackageMismatch)?;
     let date = details.version_date;
+    if parse_version(&offer.version) != Some(version)
+        || offer.date.is_some_and(|expected| date != Some(expected))
+    {
+        return Err(Failure::UpdateGone);
+    }
     let (url, digest) = catalog_download_url(update_id)?;
     let work = work_directory()?;
     let files = work.path().join("files");
@@ -2332,13 +2517,13 @@ fn install_driver_version(
     .ok_or(Failure::DeviceGone)?
 }
 
-fn tar_supports_nvidia() -> bool {
+fn tar_supports_nvidia(cancel: &AtomicBool) -> bool {
     run_process(
         &system_tool("tar.exe"),
         &["--version"],
         true,
         Duration::from_secs(15),
-        None,
+        Some(cancel),
     )
     .is_ok_and(|(code, output)| code == 0 && output.to_ascii_lowercase().contains("liblzma"))
 }
@@ -2395,6 +2580,9 @@ pub enum InstallOutcome {
 }
 
 fn device_has_offer(device: &Device, offer: &DriverOffer) -> bool {
+    if device.instance_id != offer.instance_id || device.needs_driver() {
+        return false;
+    }
     match offer.source {
         DriverSource::Nvidia => {
             device.provider.to_ascii_uppercase().contains("NVIDIA")
@@ -2406,8 +2594,32 @@ fn device_has_offer(device: &Device, offer: &DriverOffer) -> bool {
                 parse_version(&device.version) == Some(version)
                     && offer.date.is_none_or(|date| device.date == Some(date))
             }
-            None => offer.date.is_some() && device.date == offer.date,
+            None => offer.version.is_empty() && offer.date.is_some() && device.date == offer.date,
         },
+    }
+}
+
+fn driver_install_outcome(
+    before: &Device,
+    after: Option<&Device>,
+    offer: &DriverOffer,
+    reboot: bool,
+) -> InstallOutcome {
+    if let Some(now) = after {
+        if now.hardware_ids != before.hardware_ids || now.instance_id != before.instance_id {
+            return InstallOutcome::Failed(Failure::DeviceChanged);
+        }
+        let changed = parse_version(&now.version) != parse_version(&before.version)
+            || (now.date.is_some() && now.date != before.date);
+        if changed && device_has_offer(now, offer) {
+            return InstallOutcome::Updated { reboot };
+        }
+    }
+    match after {
+        _ if reboot => InstallOutcome::Failed(Failure::RebootPending),
+        None => InstallOutcome::Failed(Failure::DeviceGone),
+        Some(now) if now.driver_signature() == before.driver_signature() => InstallOutcome::Kept,
+        Some(_) => InstallOutcome::Failed(Failure::PackageMismatch),
     }
 }
 
@@ -2438,13 +2650,14 @@ fn install_driver(
 ) -> Result<(InstallOutcome, Option<HistoryEntry>), Failure> {
     report(TaskState::Preparing);
     let before = read_device_by_id(&device.instance_id).ok_or(Failure::DeviceGone)?;
-    if before.hardware_ids != device.hardware_ids {
+    if before.hardware_ids != device.hardware_ids || before.instance_id != offer.instance_id {
         return Err(Failure::DeviceChanged);
     }
     if before.driver_signature() != device.driver_signature() {
-        if device_has_offer(&before, offer) {
+        let outcome = driver_install_outcome(device, Some(&before), offer, false);
+        if matches!(outcome, InstallOutcome::Updated { .. }) {
             let entry = history_entry(device, &before.version, &before.inf, None, stamp);
-            return Ok((InstallOutcome::Updated { reboot: false }, Some(entry)));
+            return Ok((outcome, Some(entry)));
         }
         return Err(Failure::DeviceChanged);
     }
@@ -2459,38 +2672,38 @@ fn install_driver(
     let installed = match (offer.source, &offer.payload) {
         (_, OfferPayload::Nvidia { url }) => install_nvidia(url, &mut backup, report).map(Some),
         (DriverSource::WindowsUpdate, OfferPayload::Package { update_id }) => {
+            let revision = offer.wu_revision.ok_or(Failure::UpdateGone)?;
             backup().and_then(|()| {
                 report(TaskState::Installing);
-                wu_install(update_id).map(Some)
+                wu_install(update_id, revision).map(Some)
             })
         }
         (_, OfferPayload::Package { update_id }) => {
-            install_package(&before, update_id, &mut backup, report)
+            install_package(&before, offer, update_id, &mut backup, report)
         }
     };
     let after = read_device_by_id(&device.instance_id);
     let switched = after
         .as_ref()
         .filter(|now| now.driver_signature() != before.driver_signature());
-    let (reboot, failure) = match installed {
-        Ok(Some(reboot)) => (reboot, None),
-        Ok(None) => return Ok((InstallOutcome::Kept, None)),
-        Err(err) if backed_up && (after.is_none() || switched.is_some()) => (false, Some(err)),
+    let outcome = match installed {
+        Ok(Some(reboot)) => driver_install_outcome(&before, after.as_ref(), offer, reboot),
+        Ok(None) => InstallOutcome::Kept,
+        Err(err) if backed_up && (after.is_none() || switched.is_some()) => {
+            InstallOutcome::Failed(err)
+        }
         Err(err) => return Err(err),
     };
-    let (new_version, new_inf) = match switched {
-        Some(now) => (now.version.clone(), now.inf.clone()),
-        None if reboot || failure.is_some() => (offer.version.clone(), String::new()),
-        None => return Ok((InstallOutcome::Kept, None)),
-    };
+    if outcome == InstallOutcome::Kept {
+        return Ok((outcome, None));
+    }
+    let (new_version, new_inf) = switched
+        .map(|now| (now.version.as_str(), now.inf.as_str()))
+        .unwrap_or_default();
     let backup_dir = exported
         .as_deref()
         .map(|dir| keep_backup(staging, dir, stamp));
-    let entry = history_entry(&before, &new_version, &new_inf, backup_dir, stamp);
-    let outcome = match failure {
-        Some(err) => InstallOutcome::Failed(err),
-        None => InstallOutcome::Updated { reboot },
-    };
+    let entry = history_entry(&before, new_version, new_inf, backup_dir, stamp);
     Ok((outcome, Some(entry)))
 }
 
@@ -2603,6 +2816,7 @@ pub enum DriverEvent {
         images: Vec<(String, image::RgbaImage)>,
     },
     Offers(Vec<DriverOffer>),
+    CatalogProgress(usize),
     Progress {
         done: usize,
         total: usize,
@@ -2687,6 +2901,7 @@ pub fn run_search(
         }
     };
     let send = Arc::new(send);
+    send(DriverEvent::History(load_history()));
     let devices = scan_devices();
     if cancel.load(Ordering::Relaxed) {
         return;
@@ -2703,6 +2918,7 @@ pub fn run_search(
     }
     let send_offers = {
         let send = Arc::clone(&send);
+        let kept = kept.clone();
         Arc::new(move |offers: Vec<DriverOffer>| {
             let offers: Vec<DriverOffer> = offers
                 .into_iter()
@@ -2726,14 +2942,11 @@ pub fn run_search(
     }
     groups.sort_by_key(|(_, devices)| devices.iter().any(Device::needs_driver));
     let arch = native_arch();
-    let mut nvidia: Vec<Device> = devices
+    let nvidia: Vec<Device> = devices
         .iter()
         .filter(|d| arch == "amd64" && is_nvidia_gpu(d))
         .cloned()
         .collect();
-    if !nvidia.is_empty() && !tar_supports_nvidia() {
-        nvidia.clear();
-    }
     let total = groups.len() + nvidia.len() + 2;
     let done = Arc::new(AtomicUsize::new(0));
     let step = {
@@ -2779,6 +2992,11 @@ pub fn run_search(
         let step = Arc::clone(&step);
         let cancel = Arc::clone(&cancel);
         handles.push(std::thread::spawn(move || {
+            if !tar_supports_nvidia(&cancel) {
+                send(DriverEvent::SourceFailed(DriverSource::Nvidia, Failure::PackageUnavailable));
+                for _ in nvidia { step(); }
+                return;
+            }
             for device in nvidia {
                 if cancel.load(Ordering::Relaxed) {
                     break;
@@ -2792,42 +3010,61 @@ pub fn run_search(
             }
         }));
     }
-    let queue = Arc::new(Mutex::new(groups));
+    let workers = groups.len().min(CATALOG_THREADS);
+    let queue = Arc::new(Mutex::new(groups.into_iter().rev()
+        .map(|(key, devices)| CatalogGroup::new(key, devices)).collect::<VecDeque<_>>()));
     let ctx = Arc::new(CatalogContext {
         build,
         arch,
         deadline: Instant::now() + CATALOG_TIME_BUDGET,
         cancel,
         details: Mutex::new(HashMap::new()),
+        kept,
     });
     let unchecked = Arc::new(AtomicUsize::new(0));
     let last_error: Arc<Mutex<Option<Failure>>> = Arc::new(Mutex::new(None));
-    for _ in 0..CATALOG_THREADS {
+    for _ in 0..workers {
         let queue = Arc::clone(&queue);
         let ctx = Arc::clone(&ctx);
         let send_offers = Arc::clone(&send_offers);
         let step = Arc::clone(&step);
         let unchecked = Arc::clone(&unchecked);
         let last_error = Arc::clone(&last_error);
+        let send = Arc::clone(&send);
         handles.push(std::thread::spawn(move || loop {
             if ctx.cancel.load(Ordering::Relaxed) {
                 break;
             }
-            let next = queue.lock().ok().and_then(|mut q| q.pop());
-            let Some((key, group)) = next else {
-                break;
-            };
-            if Instant::now() >= ctx.deadline {
-                unchecked.fetch_add(group.len(), Ordering::Relaxed);
-            } else {
-                match catalog_offers(&key, &group, &ctx) {
-                    Ok(offers) => send_offers(offers),
-                    Err(err) => {
-                        unchecked.fetch_add(group.len(), Ordering::Relaxed);
-                        if err != Failure::Timeout {
-                            if let Ok(mut slot) = last_error.lock() {
-                                *slot = Some(err);
-                            }
+            let next = queue.lock().ok().and_then(|mut q| q.pop_front());
+            let Some(mut group) = next else { break };
+            let previous = group.seen.len();
+            let result = group.advance(&ctx, |offer| send_offers(vec![offer.clone()]));
+            let checked = group.seen.len() - previous;
+            if checked > 0 {
+                send(DriverEvent::CatalogProgress(checked));
+            }
+            match result {
+                Ok(CatalogStep::More) => {
+                    if let Ok(mut pending) = queue.lock() {
+                        pending.push_back(group);
+                        continue;
+                    }
+                    unchecked.fetch_add(group.devices.len(), Ordering::Relaxed);
+                }
+                Ok(CatalogStep::Finished) => {}
+                Ok(CatalogStep::Partial) => {
+                    unchecked.fetch_add(group.devices.len(), Ordering::Relaxed);
+                    if group.incomplete {
+                        if let Ok(mut slot) = last_error.lock() {
+                            slot.get_or_insert(Failure::UnexpectedPage);
+                        }
+                    }
+                }
+                Err(err) => {
+                    unchecked.fetch_add(group.devices.len(), Ordering::Relaxed);
+                    if err != Failure::Timeout {
+                        if let Ok(mut slot) = last_error.lock() {
+                            *slot = Some(err);
                         }
                     }
                 }
@@ -2836,7 +3073,9 @@ pub fn run_search(
         }));
     }
     for handle in handles {
-        let _ = handle.join();
+        if handle.join().is_err() {
+            unchecked.fetch_add(1, Ordering::Relaxed);
+        }
     }
     let unchecked = unchecked.load(Ordering::Relaxed);
     if unchecked > 0 {
@@ -2956,6 +3195,7 @@ pub fn run_installs(
         let state = result.unwrap_or_else(TaskState::Failed);
         if matches!(state, TaskState::Failed(_)) {
             failed += 1;
+            reboot_any |= matches!(state, TaskState::Failed(Failure::RebootPending));
         }
         if let TaskState::Done { reboot } = state {
             reboot_any |= reboot;
@@ -3039,6 +3279,108 @@ mod tests {
 
     fn date(year: u16, month: u8, day: u8) -> Option<DriverDate> {
         Some(DriverDate { year, month, day })
+    }
+
+    fn catalog_fixture(ids: &[&str]) -> (CatalogGroup, CatalogContext) {
+        let model = "PCI\\VEN_8086&DEV_2725";
+        let d = device(&[model], model, "1.0", date(2024, 1, 1));
+        let mut group = CatalogGroup::new(model.into(), vec![d]);
+        let mut details = HashMap::new();
+        group.has_next = false;
+        group.rows = ids.iter().map(|&id| {
+            let result = if id == "invalid" {
+                Err(Failure::UnexpectedPage)
+            } else {
+                Ok(Arc::new(CatalogDetails {
+                    title: "Test".into(), arch: "AMD64".into(), version: id.into(),
+                    version_date: date(2025, 1, 1),
+                    hardware_ids: HashSet::from([model.to_ascii_lowercase()]),
+                }))
+            };
+            details.insert(id.to_owned(), Arc::new(OnceLock::from(result)));
+            CatalogRow {
+                update_id: id.into(), title: "Test".into(), products: "Windows 11".into(),
+                classification: "Drivers".into(), published: date(2025, 1, 2), size_bytes: 1,
+            }
+        }).collect::<Vec<_>>().into_iter();
+        (group, CatalogContext {
+            build: 26100, arch: "amd64", deadline: Instant::now() + Duration::from_secs(5),
+            cancel: Arc::new(AtomicBool::new(false)), details: Mutex::new(details), kept: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn catalog_publishes_early_then_resumes_and_only_improves_offers() {
+        let (mut group, ctx) = catalog_fixture(&["2.0", "2.0", "3.0", "2.5"]);
+        let mut versions = Vec::new();
+        assert_eq!(group.advance(&ctx, |o| versions.push(o.version.clone())), Ok(CatalogStep::More));
+        assert_eq!(versions, ["2.0"]);
+        assert_eq!(group.seen.len(), 1);
+        assert_eq!(group.advance(&ctx, |o| versions.push(o.version.clone())), Ok(CatalogStep::Finished));
+        assert_eq!(versions, ["2.0", "3.0"]);
+        assert_eq!(group.fetched, 3);
+        assert_eq!(group.best[0].as_ref().unwrap().version, "3.0");
+    }
+
+    #[test]
+    fn catalog_preserves_verified_offers_on_partial_results_and_cancellation() {
+        let (mut group, ctx) = catalog_fixture(&["2.0", "invalid"]);
+        assert_eq!(group.advance(&ctx, |_| {}), Ok(CatalogStep::More));
+        assert_eq!(group.advance(&ctx, |_| panic!()), Ok(CatalogStep::Partial));
+        assert_eq!(group.best[0].as_ref().unwrap().version, "2.0");
+        let (mut group, ctx) = catalog_fixture(&["2.0", "3.0"]);
+        assert_eq!(group.advance(&ctx, |_| {}), Ok(CatalogStep::More));
+        ctx.cancel.store(true, Ordering::Relaxed);
+        assert_eq!(group.advance(&ctx, |_| panic!()), Err(Failure::Timeout));
+        assert_eq!(group.seen.len(), 1);
+        assert_eq!(group.best[0].as_ref().unwrap().version, "2.0");
+    }
+
+    #[test]
+    fn missing_catalog_date_keeps_an_existing_offer_but_marks_the_group_partial() {
+        let (mut group, ctx) = catalog_fixture(&["2.0", "3.0"]);
+        let mut later = (*ctx.details("3.0", ctx.deadline).unwrap()).clone();
+        later.version_date = None;
+        ctx.details.lock().unwrap().insert("3.0".into(), Arc::new(OnceLock::from(Ok(Arc::new(later)))));
+        assert_eq!(group.advance(&ctx, |_| {}), Ok(CatalogStep::More));
+        assert_eq!(group.advance(&ctx, |_| panic!()), Ok(CatalogStep::Partial));
+        assert_eq!(group.best[0].as_ref().unwrap().version, "2.0");
+    }
+
+    #[test]
+    fn catalog_cache_expires_and_replacing_metadata_keeps_size_accurate() {
+        let (_, ctx) = catalog_fixture(&["2.0"]);
+        let details = ctx.details("2.0", ctx.deadline).unwrap();
+        let mut cache = MetadataCache::default();
+        let now = Instant::now();
+        let end = now + Duration::from_secs(3);
+        cache.insert("id", now, end, Arc::clone(&details));
+        let bytes = cache.bytes;
+        assert!(bytes > 0);
+        assert!(Arc::ptr_eq(&cache.lookup("id", now).unwrap(), &details));
+        assert!(cache.lookup("id", end).is_none());
+        cache.insert("id", now, end, Arc::clone(&details));
+        assert_eq!(cache.bytes, bytes);
+        let stale = Arc::new(CatalogDetails { version: "0.1".into(), ..(*details).clone() });
+        cache.insert("id", now - Duration::from_millis(1), end, stale);
+        assert!(Arc::ptr_eq(&cache.lookup("id", now).unwrap(), &details));
+    }
+
+    #[test]
+    fn incomplete_or_late_metadata_cannot_validate_a_search() {
+        let title = r#"<span id="ScopedViewHandler_titleText">Test</span>"#;
+        let arch = r#"<div id="archDiv">Architecture: AMD64</div>"#;
+        let ids = r#"<div id="driverhwIDs"><div>PCI\VEN_8086</div></div>"#;
+        for page in [title.to_owned(), format!("{title}{arch}"), format!("{title}{ids}")] {
+            assert!(matches!(parse_catalog_details(&page), Err(Failure::UnexpectedPage)));
+        }
+        assert!(matches!(parse_catalog_details(&format!("{title}{arch}{ids}")), Err(Failure::UnexpectedPage)));
+        let version = r#"<span id="ScopedViewHandler_version">2.0.0</span>"#;
+        assert!(parse_catalog_details(&format!("{title}{arch}{ids}{version}")).is_ok());
+        let (mut group, ctx) = catalog_fixture(&["2.0"]);
+        group.remaining = Duration::ZERO;
+        assert_eq!(group.advance(&ctx, |_| panic!()), Err(Failure::Timeout));
+        assert!(matches!(ctx.details("2.0", Instant::now()), Err(Failure::Timeout)));
     }
 
     #[test]
@@ -3127,6 +3469,7 @@ mod tests {
             deadline: Instant::now() + CATALOG_TIME_BUDGET,
             cancel: Arc::new(AtomicBool::new(false)),
             details: Mutex::new(HashMap::new()),
+            kept: Vec::new(),
         };
         let offers = catalog_offers("PCI\\VEN_14E4&DEV_43A0", &[broadcom], &context).unwrap();
         let offer = offers.first().expect("BCM4360 driver");
@@ -3186,7 +3529,7 @@ mod tests {
                 assert!(!matches!(failure, Failure::Tool { .. } | Failure::UnexpectedPage));
             }
         }
-        assert_eq!(wu_install("not-a-guid"), Err(Failure::UpdateGone));
+        assert_eq!(wu_install("not-a-guid", 1), Err(Failure::UpdateGone));
     }
 
     #[test]
@@ -3365,25 +3708,140 @@ mod tests {
     }
 
     #[test]
-    fn changed_device_is_accepted_only_with_offered_driver() {
-        let mut now = device(
+    fn windows_update_requires_a_revision_only_for_valid_rows() {
+        assert_eq!(parse_wu_offers(&[], "[null]"), Ok(Vec::new()));
+        let json = r#"[{
+            "id":"12345678-9abc-def0-1234-56789abcdef0",
+            "hwid":"PCI\\VEN_8086&DEV_2725", "class":"Net"
+        }]"#;
+        assert_eq!(parse_wu_offers(&[], json), Err(Failure::UnexpectedPage));
+    }
+
+    #[test]
+    fn windows_update_requires_an_unambiguous_success() {
+        assert_eq!(wu_install_result(0, "DONE 0"), Ok(false));
+        assert_eq!(wu_install_result(0, "DONE 1"), Ok(true));
+        assert_eq!(
+            wu_install_result(0, "ERR RESULT3\nDONE 0"),
+            Err(Failure::WindowsUpdate("ResultCode 3".into()))
+        );
+        assert!(wu_install_result(0, "DONE 3").is_err());
+        assert!(wu_install_result(1, "DONE 0").is_err());
+        assert!(wu_install_result(0, "").is_err());
+    }
+
+    fn driver_update() -> (Device, DriverOffer) {
+        let before = device(
             &["PCI\\VEN_8086&DEV_2725"],
             "PCI\\VEN_8086&DEV_2725",
-            "24.40.0.4",
-            date(2026, 4, 13),
+            "23.10.0.8",
+            date(2025, 3, 1),
         );
-        let offer = DriverOffer {
-            instance_id: now.instance_id.clone(),
-            source: DriverSource::WindowsUpdate,
-            title: String::new(),
-            version: "24.40.0.4".into(),
-            date: date(2026, 4, 13),
-            size_bytes: 0,
-            match_rank: 0,
-            payload: OfferPayload::Package {
-                update_id: String::new(),
-            },
+        let json = r#"[{
+            "id":"12345678-9abc-def0-1234-56789abcdef0", "revision":100,
+            "hwid":"PCI\\VEN_8086&DEV_2725", "class":"Net",
+            "title":"Intel - Net - 24.40.0.4", "date":"2026-04-13"
+        }]"#;
+        let mut offers = parse_wu_offers(std::slice::from_ref(&before), json).unwrap();
+        (before, offers.pop().unwrap())
+    }
+
+    #[test]
+    fn kept_offer_only_hides_the_same_revision() {
+        let (before, offer) = driver_update();
+        assert_eq!(offer.wu_revision, Some(100));
+        let encoded = serde_json::to_vec(&KeptOffer::new(&before, &offer)).unwrap();
+        let kept: KeptOffer = serde_json::from_slice(&encoded).unwrap();
+        assert!(kept.still_current(&before));
+        assert!(kept.hides(&offer));
+        let mut other = offer.clone();
+        other.wu_revision = Some(101);
+        assert!(!kept.hides(&other));
+        other = offer.clone();
+        other.date = date(2026, 4, 14);
+        assert!(!kept.hides(&other));
+        other = offer.clone();
+        other.payload = OfferPayload::Package {
+            update_id: "12345678-9abc-def0-1234-56789abcdef1".into(),
         };
+        assert!(!kept.hides(&other));
+        other = offer.clone();
+        other.source = DriverSource::Catalog;
+        assert!(!kept.hides(&other));
+
+        let legacy: KeptOffer = serde_json::from_value(serde_json::json!({
+            "instance_id": before.instance_id,
+            "version": offer.version,
+            "current_version": before.version,
+            "current_date": before.date,
+        }))
+        .unwrap();
+        assert!(!legacy.still_current(&before));
+        assert!(!legacy.hides(&offer));
+    }
+
+    #[test]
+    fn driver_success_requires_the_offered_change() {
+        let (before, offer) = driver_update();
+        let outcome = |now: Option<&Device>, reboot| {
+            driver_install_outcome(&before, now, &offer, reboot)
+        };
+        assert_eq!(outcome(Some(&before), false), InstallOutcome::Kept);
+        assert_eq!(
+            outcome(Some(&before), true),
+            InstallOutcome::Failed(Failure::RebootPending)
+        );
+        assert_eq!(
+            outcome(None, false),
+            InstallOutcome::Failed(Failure::DeviceGone)
+        );
+        let mut now = before.clone();
+        now.date = offer.date;
+        now.version = "24.40.0.5".into();
+        assert_eq!(
+            outcome(Some(&now), false),
+            InstallOutcome::Failed(Failure::PackageMismatch)
+        );
+        now.version = offer.version.clone();
+        assert_eq!(
+            outcome(Some(&now), false),
+            InstallOutcome::Updated { reboot: false }
+        );
+        assert_eq!(
+            outcome(Some(&now), true),
+            InstallOutcome::Updated { reboot: true }
+        );
+        let mut missing = now.clone();
+        missing.inf.clear();
+        assert_eq!(
+            outcome(Some(&missing), false),
+            InstallOutcome::Failed(Failure::PackageMismatch)
+        );
+        let mut different = now.clone();
+        different.hardware_ids.clear();
+        assert_eq!(
+            outcome(Some(&different), false),
+            InstallOutcome::Failed(Failure::DeviceChanged)
+        );
+        let mut renamed = now.clone();
+        renamed.inf = "oem13.inf".into();
+        assert_eq!(
+            driver_install_outcome(&now, Some(&renamed), &offer, false),
+            InstallOutcome::Failed(Failure::PackageMismatch)
+        );
+        let mut older = now.clone();
+        older.date = before.date;
+        assert_eq!(
+            driver_install_outcome(&older, Some(&now), &offer, false),
+            InstallOutcome::Updated { reboot: false }
+        );
+    }
+
+    #[test]
+    fn changed_device_is_accepted_only_with_offered_driver() {
+        let (mut now, offer) = driver_update();
+        now.version = "24.40.0.4".into();
+        now.date = date(2026, 4, 13);
         assert!(device_has_offer(&now, &offer));
         now.date = date(2026, 4, 14);
         assert!(!device_has_offer(&now, &offer));
@@ -3398,6 +3856,7 @@ mod tests {
         let nvidia = DriverOffer {
             source: DriverSource::Nvidia,
             version: "621.47".into(),
+            wu_revision: None,
             payload: OfferPayload::Nvidia { url: String::new() },
             ..offer
         };
@@ -3414,6 +3873,7 @@ mod tests {
             date: date(2026, 11, 28),
             size_bytes: 0,
             match_rank: 0,
+            wu_revision: None,
             payload: OfferPayload::Package {
                 update_id: String::new(),
             },
@@ -3432,6 +3892,27 @@ mod tests {
     }
 
     #[test]
+    fn progressive_driver_choice_is_independent_of_arrival_order() {
+        let (_, base) = driver_update();
+        let specific = DriverOffer {
+            source: DriverSource::Catalog, match_rank: 0, version: "32.0.16.2147".into(), ..base
+        };
+        let generic = DriverOffer { match_rank: 1, version: "32.0.16.2510".into(), ..specific.clone() };
+        let nvidia = DriverOffer {
+            source: DriverSource::Nvidia, version: "623.00".into(),
+            payload: OfferPayload::Nvidia { url: String::new() }, ..specific.clone()
+        };
+        let all = [&specific, &generic, &nvidia];
+        for order in [[0,1,2], [0,2,1], [1,0,2], [1,2,0], [2,0,1], [2,1,0]] {
+            let mut candidates = DriverCandidates::default();
+            for index in order {
+                candidates.consider(all[index].clone());
+            }
+            assert_eq!(candidates.preferred(), Some(&nvidia));
+        }
+    }
+
+    #[test]
     #[ignore]
     fn live_scan_and_catalog() {
         let devices = scan_devices();
@@ -3442,6 +3923,7 @@ mod tests {
             deadline: Instant::now() + CATALOG_TIME_BUDGET,
             cancel: Arc::new(AtomicBool::new(false)),
             details: Mutex::new(HashMap::new()),
+            kept: Vec::new(),
         };
         let mut keys = HashSet::new();
         for device in &devices {

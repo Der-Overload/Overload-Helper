@@ -1,30 +1,45 @@
 # Overload Optimizer
 
-Lightweight native Windows 10 and Windows 11 optimizer written in Rust with a rounded Liquid Glass interface.
+Overload is a native Windows 10 and 11 utility built with Rust, egui and Win32. It uses a graphite and soft blue interface with light, dark and system themes.
 
-## Highlights
+## Getting started
 
-- Native single-binary Rust app (`eframe`/`egui` Glow + Win32 DWM), zero WebView2 dependency
-- Supports all Windows 10 (1809-22H2) and Windows 11 (21H2-25H2+) builds
-- Adaptive Dark and Light Liquid Glass UI (Win11 Mica/Acrylic DWM backdrop with automatic solid fallback when Windows Transparency is disabled)
-- Automatic JSON backup of registry values, services, SDDL ACLs, power plans and scheduled tasks before any change, with per-item and full restore
-- Real-time system detection on launch
-- 6 languages: Portuguese (BR), English, Spanish, German, Russian, Simplified Chinese
-- Auto-saved preferences, JSON profile export/import and keyboard shortcuts (`Ctrl+F`, `Ctrl+R`, `F5`, `Ctrl+Z`, `Ctrl+T`, `Ctrl+1..8`)
+Home shows the Windows edition and build, memory use, active settings and available backups. Select a profile to review its changes or open a category for individual controls. The first checks appear while slower Windows queries run in the background.
 
-## Modules
+- **Settings** cover privacy, Copilot, Recall, updates, Explorer, performance, power and networking. Availability depends on your Windows edition, installed features and permissions.
+- **Applications** lists desktop and Store apps, startup entries and removable Windows packages. Review the account scope before removing packages.
+- **Drivers** starts a full search when opened. Verified offers appear as they arrive. The counter tracks catalog entries separately from completed checks. Installation is a separate action. A blocked source, timeout or incomplete response leaves the search marked incomplete.
+- **Security** reads Microsoft Defender status and opens Windows Security. It does not change protection settings or create exclusions.
+- **History** keeps the last 100 events on this PC. Each entry contains a local timestamp, an action and a result. You can clear this list independently of backups.
 
-- **One-Click Profiles**: Safe Essentials, Low-End PC, Gaming
-- **AI & Copilot**: Remove Microsoft Copilot (Appx + official policy), disable Windows Recall, Click to Do, and Edge Copilot sidebar
-- **Windows Update**: Safe Pause (policies + UX pause timestamps for Home/Pro) and Complete Block (`wuauserv`, `UsoSvc`, `WaaSMedicSvc` with SDDL backup + scheduled tasks)
-- **Privacy**: Telemetry (`DiagTrack`, `dmwappushservice`, `AllowTelemetry`), Advertising ID, Activity History, Feedback prompts, telemetry tasks
-- **Debloat & UI**: Full root removal of Microsoft OneDrive (preserving local user files), Widgets/News & Interests (Win10 & Win11), Start Menu Bing search, Win11 classic context menu, ads/suggestions, Edge background boost, curated Appx bloatware cleaner
-- **Performance**: Ultimate Performance power plan, Game Mode, Hibernation, Fast Startup, background Store apps, SysMain
-- **Cleanup**: User & System Temp, Windows Update cache, Recycle Bin, safe WinSxS DISM cleanup, System Restore Point
-- **Network & DNS**: Cloudflare, Google, Quad9 and DHCP quick switch (IPv4 + IPv6), P2P Delivery Optimization off, Flush DNS, Winsock/TCP-IP reset
+Review any change that affects Windows Update, network access, installed apps or drivers. Blocking Windows Update can prevent security fixes. A saved setting can be restored when its backup is available. Cleanup and software removal can require separate recovery or reinstallation.
+
+## Data and languages
+
+Preferences are saved automatically. Settings and backups use `%APPDATA%\OverloadOptimizer`. Activity history uses `%LOCALAPPDATA%\OverloadOptimizer\history.json` and excludes file names, IP addresses and command output. Driver rollback data is separate. Driver and component searches contact external catalogs and can send hardware model identifiers.
+
+The interface supports Brazilian Portuguese, English, Spanish, German, Russian and Simplified Chinese.
+
+## Keyboard shortcuts
+
+| Keys | Action |
+| --- | --- |
+| Ctrl+F | Focus search |
+| F5 or Ctrl+R | Refresh the current view |
+| Ctrl+Z | Undo the last supported change |
+| Ctrl+T | Cycle themes |
+| Ctrl+1 through Ctrl+9, then Ctrl+0 | Open the first ten sections |
+| Ctrl+Minus | Open Drivers |
+| Ctrl+H | Open History |
+| Ctrl+Comma | Open Settings |
+| Escape | Dismiss a dialog or clear search |
 
 ## Build
+
+Use a stable Rust toolchain for Windows x64 with the corresponding Windows SDK or MinGW resource compiler.
 
 ```powershell
 cargo build --release
 ```
+
+The executable is written to `target\release\overload-optimizer.exe`. It requests administrator privileges when launched. Use a disposable Windows environment for tests that apply changes or install packages.

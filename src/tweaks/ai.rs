@@ -18,7 +18,10 @@ fn copilot_policy_set() -> bool {
 }
 
 fn checked_powershell(script: &str) -> Result<String, String> {
-    let output = run_powershell(script)?;
+    checked_output(run_powershell(script)?)
+}
+
+fn checked_output(output: crate::system::exec::CmdOutput) -> Result<String, String> {
     if output.success {
         Ok(output.stdout.trim().to_string())
     } else if !output.stderr.is_empty() {
@@ -40,13 +43,17 @@ fn copilot_present() -> Result<bool, AppxError> {
 }
 
 pub fn copilot_status() -> super::TweakStatus {
+    copilot_inventory_status(copilot_present().ok())
+}
+
+pub(super) fn copilot_inventory_status(present: Option<bool>) -> super::TweakStatus {
     use super::TweakStatus;
-    match (copilot_present(), copilot_policy_set()) {
-        (Ok(false), true) => TweakStatus::On,
-        (Ok(false), false) => TweakStatus::Absent,
-        (Ok(true), true) => TweakStatus::Partial,
-        (Ok(true), false) => TweakStatus::Off,
-        (Err(_), _) => TweakStatus::Unverified,
+    match (present, copilot_policy_set()) {
+        (Some(false), true) => TweakStatus::On,
+        (Some(false), false) => TweakStatus::Absent,
+        (Some(true), true) => TweakStatus::Partial,
+        (Some(true), false) => TweakStatus::Off,
+        (None, _) => TweakStatus::Unverified,
     }
 }
 
@@ -103,9 +110,15 @@ enum RecallState {
 }
 
 fn recall_state() -> Result<RecallState, String> {
-    let result = checked_powershell(r#"$ErrorActionPreference = 'Stop'
+    let script = r#"$ErrorActionPreference = 'Stop'
 $feature = Get-WindowsOptionalFeature -Online | Where-Object FeatureName -eq 'Recall' | Select-Object -First 1
-if ($feature) { [string]$feature.State } else { 'Absent' }"#)?;
+if ($feature) { [string]$feature.State } else { 'Absent' }"#;
+    let output = crate::system::exec::run_hidden_timeout(
+        "powershell.exe",
+        &["-NoProfile", "-NonInteractive", "-Command", script],
+        std::time::Duration::from_secs(30),
+    ).map_err(|err| err.to_string())?;
+    let result = checked_output(output)?;
     match result.as_str() {
         "Absent" => Ok(RecallState::Absent),
         "Enabled" => Ok(RecallState::Enabled),

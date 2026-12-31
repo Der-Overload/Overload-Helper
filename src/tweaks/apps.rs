@@ -1,4 +1,4 @@
-use crate::system::exec::run_powershell;
+use crate::system::exec::{run_powershell_timeout, CmdOutput, RunError};
 use crate::tweaks::debloat::CURATED_BLOATWARE;
 use serde::Deserialize;
 use std::collections::HashSet;
@@ -10,7 +10,6 @@ use winreg::enums::{
 use winreg::RegKey;
 
 const UNINSTALL_KEY: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
-const JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO: u32 = 4;
 const MAX_UNINSTALL_WAIT: Duration = Duration::from_secs(30 * 60);
 const CAUTION_PATTERNS: &[&str] = &[
     "visual c++",
@@ -44,6 +43,7 @@ const CAUTION_STORE_PREFIXES: &[&str] = &[
 ];
 const STORE_ERROR_MARKER: &str = "OVERLOAD_APPX_ERROR=";
 const STORE_STILL_MARKER: &str = "OVERLOAD_APPX_STILL";
+const STORE_ABSENT_MARKER: &str = "OVERLOAD_APPX_ABSENT";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UninstallError {
@@ -52,6 +52,8 @@ pub enum UninstallError {
     StartFailed(String),
     StoreRefused(Option<String>),
     StillInstalled,
+    TimedOut,
+    Unconfirmed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,24 +134,41 @@ struct StoreRow {
     b: Option<String>,
 }
 
-fn open_uninstall_root(scope: RegScope) -> Option<RegKey> {
+fn uninstall_read_flags(scope: RegScope) -> u32 {
     match scope {
-        RegScope::Machine64 => RegKey::predef(HKEY_LOCAL_MACHINE)
-            .open_subkey_with_flags(UNINSTALL_KEY, KEY_READ | KEY_WOW64_64KEY)
-            .ok(),
-        RegScope::Machine32 => RegKey::predef(HKEY_LOCAL_MACHINE)
-            .open_subkey_with_flags(UNINSTALL_KEY, KEY_READ | KEY_WOW64_32KEY)
-            .ok(),
-        RegScope::User => RegKey::predef(HKEY_CURRENT_USER)
-            .open_subkey_with_flags(UNINSTALL_KEY, KEY_READ)
-            .ok(),
+        RegScope::Machine64 => KEY_READ | KEY_WOW64_64KEY,
+        RegScope::Machine32 => KEY_READ | KEY_WOW64_32KEY,
+        RegScope::User => KEY_READ,
     }
 }
 
-fn uninstall_entry_exists(scope: RegScope, subkey: &str) -> bool {
-    open_uninstall_root(scope)
-        .map(|root| root.open_subkey_with_flags(subkey, KEY_READ).is_ok())
-        .unwrap_or(false)
+fn open_uninstall_root(scope: RegScope) -> std::io::Result<RegKey> {
+    let hive = match scope {
+        RegScope::Machine64 | RegScope::Machine32 => HKEY_LOCAL_MACHINE,
+        RegScope::User => HKEY_CURRENT_USER,
+    };
+    RegKey::predef(hive).open_subkey_with_flags(UNINSTALL_KEY, uninstall_read_flags(scope))
+}
+
+fn registry_absence(result: std::io::Result<()>) -> Result<(), UninstallError> {
+    match result {
+        Ok(()) => Err(UninstallError::StillInstalled),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(UninstallError::Unconfirmed),
+    }
+}
+
+pub fn confirm_uninstalled(app: &InstalledApp) -> Result<(), UninstallError> {
+    let (scope, subkey) = match &app.remover {
+        Remover::Msi { scope, subkey, .. } | Remover::Command { scope, subkey, .. } => {
+            (*scope, subkey.as_str())
+        }
+        Remover::Edge { scope } => (*scope, "Microsoft Edge"),
+        Remover::Store { full_name } => return run_store_operation(&store_absence_script(full_name)?),
+        Remover::Locked => return Err(UninstallError::Locked),
+    };
+    let root = open_uninstall_root(scope).map_err(|_| UninstallError::Unconfirmed)?;
+    registry_absence(root.open_subkey_with_flags(subkey, uninstall_read_flags(scope)).map(|_| ()))
 }
 
 fn read_text(key: &RegKey, name: &str) -> String {
@@ -242,13 +261,24 @@ fn msi_product_icon(product_code: &str) -> Option<IconSource> {
     })
 }
 
-fn scan_desktop_apps(out: &mut Vec<InstalledApp>, seen: &mut HashSet<String>) {
+fn scan_desktop_apps(out: &mut Vec<InstalledApp>) -> bool {
+    let mut complete = true;
+    let mut seen = HashSet::new();
     for scope in [RegScope::Machine64, RegScope::Machine32, RegScope::User] {
-        let Some(root) = open_uninstall_root(scope) else {
-            continue;
+        let root = match open_uninstall_root(scope) {
+            Ok(root) => root,
+            Err(err) => {
+                complete &= err.kind() == std::io::ErrorKind::NotFound;
+                continue;
+            }
         };
-        for subkey in root.enum_keys().flatten() {
-            let Ok(key) = root.open_subkey_with_flags(&subkey, KEY_READ) else {
+        for entry in root.enum_keys() {
+            let Ok(subkey) = entry else {
+                complete = false;
+                continue;
+            };
+            let Ok(key) = root.open_subkey_with_flags(&subkey, uninstall_read_flags(scope)) else {
+                complete = false;
                 continue;
             };
             let name = read_text(&key, "DisplayName");
@@ -306,16 +336,20 @@ fn scan_desktop_apps(out: &mut Vec<InstalledApp>, seen: &mut HashSet<String>) {
             });
         }
     }
+    complete
 }
 
-fn scan_store_apps(out: &mut Vec<InstalledApp>) {
-    let script = "$ErrorActionPreference = 'SilentlyContinue'; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; $meta = @{}; Get-AppxPackage | ForEach-Object { $meta[$_.PackageFullName] = $_ }; [void][Windows.Management.Deployment.PackageManager, Windows.Management.Deployment, ContentType = WindowsRuntime]; $pm = New-Object Windows.Management.Deployment.PackageManager; $rows = foreach ($p in $pm.FindPackagesForUserWithPackageTypes('', [Windows.Management.Deployment.PackageTypes]::Main)) { $m = $meta[$p.Id.FullName]; if (-not $m -or $m.NonRemovable -or $m.IsFramework -or $m.SignatureKind -eq 'System') { continue }; $d = $null; try { $d = $p.DisplayName } catch {}; if ([string]::IsNullOrWhiteSpace($d) -or $d -like 'ms-resource:*') { $d = $p.Id.Name }; $pub = ''; try { $pub = [string]$p.PublisherDisplayName } catch {}; if ($pub -like 'ms-resource:*') { $pub = '' }; $logo = ''; $bg = ''; try { $loc = $p.InstalledLocation.Path; $mx = [xml](Get-Content -LiteralPath (Join-Path $loc 'AppxManifest.xml') -Raw); $ve = @($mx.Package.Applications.Application)[0].VisualElements; $rel = $ve.Square44x44Logo; if (-not $rel) { $rel = $mx.Package.Properties.Logo }; if ($rel) { $logo = Join-Path $loc $rel }; $bg = [string]$ve.BackgroundColor } catch {}; [pscustomobject]@{ n = [string]$d; p = $pub; f = [string]$p.Id.FullName; i = [string]$p.Id.Name; l = [string]$logo; b = $bg } }; ConvertTo-Json -InputObject @($rows) -Compress";
-    let Ok(res) = run_powershell(script) else {
-        return;
+fn scan_store_apps(out: &mut Vec<InstalledApp>) -> bool {
+    let script = "$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; $meta = @{}; Get-AppxPackage | ForEach-Object { $meta[$_.PackageFullName] = $_ }; [void][Windows.Management.Deployment.PackageManager, Windows.Management.Deployment, ContentType = WindowsRuntime]; $pm = New-Object Windows.Management.Deployment.PackageManager; $rows = foreach ($p in $pm.FindPackagesForUserWithPackageTypes('', [Windows.Management.Deployment.PackageTypes]::Main)) { $m = $meta[$p.Id.FullName]; if (-not $m -or $m.NonRemovable -or $m.IsFramework -or $m.SignatureKind -eq 'System') { continue }; $d = $null; try { $d = $p.DisplayName } catch {}; if ([string]::IsNullOrWhiteSpace($d) -or $d -like 'ms-resource:*') { $d = $p.Id.Name }; $pub = ''; try { $pub = [string]$p.PublisherDisplayName } catch {}; if ($pub -like 'ms-resource:*') { $pub = '' }; $logo = ''; $bg = ''; try { $loc = $p.InstalledLocation.Path; $mx = [xml](Get-Content -LiteralPath (Join-Path $loc 'AppxManifest.xml') -Raw); $ve = @($mx.Package.Applications.Application)[0].VisualElements; $rel = $ve.Square44x44Logo; if (-not $rel) { $rel = $mx.Package.Properties.Logo }; if ($rel) { $logo = Join-Path $loc $rel }; $bg = [string]$ve.BackgroundColor } catch {}; [pscustomobject]@{ n = [string]$d; p = $pub; f = [string]$p.Id.FullName; i = [string]$p.Id.Name; l = [string]$logo; b = $bg } }; ConvertTo-Json -InputObject @($rows) -Compress";
+    let Ok(res) = run_powershell_timeout(script, Duration::from_secs(30)) else {
+        return false;
     };
+    if !res.success {
+        return false;
+    }
     let json = res.stdout.trim_start_matches('\u{feff}').trim();
     let Ok(rows) = serde_json::from_str::<Vec<StoreRow>>(json) else {
-        return;
+        return false;
     };
     for row in rows {
         let name = row.n.trim().to_string();
@@ -353,15 +387,22 @@ fn scan_store_apps(out: &mut Vec<InstalledApp>) {
             name,
         });
     }
+    true
 }
 
-pub fn scan_installed_apps() -> Vec<InstalledApp> {
-    let mut list = Vec::new();
-    let mut seen = HashSet::new();
-    scan_desktop_apps(&mut list, &mut seen);
-    scan_store_apps(&mut list);
-    list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    list
+pub struct Inventory {
+    pub apps: Vec<InstalledApp>,
+    pub complete: bool,
+}
+
+pub fn scan_installed_apps(preview: impl FnOnce(&[InstalledApp])) -> Inventory {
+    let mut apps = Vec::new();
+    let desktop_ok = scan_desktop_apps(&mut apps);
+    apps.sort_by_cached_key(|app| app.name.to_lowercase());
+    preview(&apps);
+    let store_ok = scan_store_apps(&mut apps);
+    apps.sort_by_cached_key(|app| app.name.to_lowercase());
+    Inventory { apps, complete: desktop_ok && store_ok }
 }
 
 fn expand_env(text: &str) -> String {
@@ -437,17 +478,33 @@ fn wide_z(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn run_and_wait(program: &Path, args: &str, still_installed: &dyn Fn() -> bool) -> Result<(), UninstallError> {
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
+fn is_msiexec(program: &Path) -> bool {
+    program.file_name().is_some_and(|f| f.eq_ignore_ascii_case("msiexec.exe"))
+}
+
+fn uninstall_exit(wait: u32, code: Option<u32>, msi: bool) -> Result<(), UninstallError> {
+    use windows_sys::Win32::Foundation::{
+        ERROR_SUCCESS_REBOOT_INITIATED, ERROR_SUCCESS_REBOOT_REQUIRED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    };
+    match (wait, code) {
+        (WAIT_TIMEOUT, _) => Err(UninstallError::TimedOut),
+        (WAIT_OBJECT_0, Some(0)) => Ok(()),
+        (WAIT_OBJECT_0, Some(ERROR_SUCCESS_REBOOT_INITIATED | ERROR_SUCCESS_REBOOT_REQUIRED)) if msi => Ok(()),
+        _ => Err(UninstallError::Unconfirmed),
+    }
+}
+
+fn run_and_wait(program: &Path, args: &str) -> Result<(), UninstallError> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JobObjectAssociateCompletionPortInformation,
-        SetInformationJobObject, JOBOBJECT_ASSOCIATE_COMPLETION_PORT,
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
+        QueryInformationJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
     };
     use windows_sys::Win32::System::Threading::{
-        CreateProcessW, ResumeThread, WaitForSingleObject, CREATE_SUSPENDED, PROCESS_INFORMATION,
-        STARTUPINFOW,
+        CreateProcessW, GetExitCodeProcess, ResumeThread, TerminateProcess, WaitForSingleObject,
+        CREATE_SUSPENDED, PROCESS_INFORMATION, STARTUPINFOW,
     };
-    use windows_sys::Win32::System::IO::{CreateIoCompletionPort, GetQueuedCompletionStatus, OVERLAPPED};
 
     let program_text = program.to_string_lossy().to_string();
     let app_name = wide_z(&program_text);
@@ -479,58 +536,47 @@ fn run_and_wait(program: &Path, args: &str, still_installed: &dyn Fn() -> bool) 
         return Err(UninstallError::StartFailed(std::io::Error::last_os_error().to_string()));
     }
 
-    let job: HANDLE = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-    let port: HANDLE = if job.is_null() {
-        std::ptr::null_mut()
-    } else {
-        unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, std::ptr::null_mut(), 0, 1) }
-    };
-    let mut tracked = false;
-    if !job.is_null() && !port.is_null() {
-        let link = JOBOBJECT_ASSOCIATE_COMPLETION_PORT {
-            CompletionKey: job,
-            CompletionPort: port,
-        };
-        let linked = unsafe {
-            SetInformationJobObject(
-                job,
-                JobObjectAssociateCompletionPortInformation,
-                &link as *const _ as *const core::ffi::c_void,
-                std::mem::size_of::<JOBOBJECT_ASSOCIATE_COMPLETION_PORT>() as u32,
-            )
-        };
-        tracked = linked != 0 && unsafe { AssignProcessToJobObject(job, info.hProcess) } != 0;
+    let process = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };
+    let thread = unsafe { OwnedHandle::from_raw_handle(info.hThread) };
+    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    let job = (!job.is_null())
+        .then(|| unsafe { OwnedHandle::from_raw_handle(job) })
+        .filter(|job| unsafe { AssignProcessToJobObject(job.as_raw_handle(), process.as_raw_handle()) != 0 });
+    if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+        let error = std::io::Error::last_os_error();
+        unsafe { TerminateProcess(process.as_raw_handle(), 1) };
+        return Err(UninstallError::StartFailed(error.to_string()));
     }
-    unsafe {
-        ResumeThread(info.hThread);
-        CloseHandle(info.hThread);
-    }
+    drop(thread);
 
     let started = Instant::now();
-    loop {
-        if started.elapsed() > MAX_UNINSTALL_WAIT || !still_installed() {
-            break;
-        }
-        if tracked {
-            let mut message: u32 = 0;
-            let mut key: usize = 0;
-            let mut overlapped: *mut OVERLAPPED = std::ptr::null_mut();
-            let got = unsafe { GetQueuedCompletionStatus(port, &mut message, &mut key, &mut overlapped, 500) };
-            if got != 0 && key == job as usize && message == JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO {
+    let wait = unsafe { WaitForSingleObject(process.as_raw_handle(), MAX_UNINSTALL_WAIT.as_millis() as u32) };
+    let mut code = 0;
+    let has_code = wait == WAIT_OBJECT_0 && unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } != 0;
+    uninstall_exit(wait, has_code.then_some(code), is_msiexec(program))?;
+    if let Some(job) = job {
+        loop {
+            let remaining = MAX_UNINSTALL_WAIT.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return Err(UninstallError::TimedOut);
+            }
+            let mut stats: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    job.as_raw_handle(),
+                    JobObjectBasicAccountingInformation,
+                    std::ptr::addr_of_mut!(stats).cast(),
+                    std::mem::size_of_val(&stats) as u32,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 {
+                return Err(UninstallError::Unconfirmed);
+            }
+            if stats.ActiveProcesses == 0 {
                 break;
             }
-        } else if unsafe { WaitForSingleObject(info.hProcess, 500) } == WAIT_OBJECT_0 {
-            break;
-        }
-    }
-
-    unsafe {
-        CloseHandle(info.hProcess);
-        if !port.is_null() {
-            CloseHandle(port);
-        }
-        if !job.is_null() {
-            CloseHandle(job);
+            std::thread::sleep(remaining.min(Duration::from_millis(500)));
         }
     }
     Ok(())
@@ -540,63 +586,81 @@ fn ps_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 
-fn uninstall_store(full_name: &str) -> Result<(), UninstallError> {
-    let (name, _) = full_name.split_once('_').ok_or(UninstallError::UninstallerMissing)?;
-    let (_, publisher) = full_name.rsplit_once('_').ok_or(UninstallError::UninstallerMissing)?;
+fn store_absence_script(full_name: &str) -> Result<String, UninstallError> {
+    let parts: Vec<_> = full_name.split('_').collect();
+    let [name, version, architecture, _, publisher] = parts.as_slice() else {
+        return Err(UninstallError::Unconfirmed);
+    };
+    if name.is_empty() || version.is_empty() || architecture.is_empty() || publisher.is_empty() {
+        return Err(UninstallError::Unconfirmed);
+    }
     let family = ps_quote(&format!("{name}_{publisher}"));
+    Ok(format!(
+        "if (Get-AppxPackage -ErrorAction Stop | Where-Object PackageFamilyName -eq {family}) {{ Write-Output '{STORE_STILL_MARKER}'; exit 1 }}; Write-Output '{STORE_ABSENT_MARKER}'"
+    ))
+}
+
+fn uninstall_store(full_name: &str) -> Result<(), UninstallError> {
+    let check = store_absence_script(full_name)?;
     let package = ps_quote(full_name);
     let script = format!(
-        "$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; try {{ Remove-AppxPackage -Package {package} }} catch {{ $m = [regex]::Match([string]$_.Exception.Message, '0x[0-9A-Fa-f]{{8}}'); if ($m.Success) {{ $c = $m.Value }} else {{ $c = '0x{{0:X8}}' -f $_.Exception.HResult }}; Write-Output ('{STORE_ERROR_MARKER}' + $c); exit 1 }}; if (Get-AppxPackage | Where-Object PackageFamilyName -eq {family}) {{ Write-Output '{STORE_STILL_MARKER}'; exit 1 }}"
+        "try {{ Remove-AppxPackage -Package {package} }} catch {{ $m = [regex]::Match([string]$_.Exception.Message, '0x[0-9A-Fa-f]{{8}}'); if ($m.Success) {{ $c = $m.Value }} else {{ $c = '0x{{0:X8}}' -f $_.Exception.HResult }}; Write-Output ('{STORE_ERROR_MARKER}' + $c); exit 1 }}; {check}"
     );
-    let out = run_powershell(&script).map_err(UninstallError::StartFailed)?;
-    if out.success {
+    run_store_operation(&script)
+}
+
+fn run_store_operation(script: &str) -> Result<(), UninstallError> {
+    let script = format!("$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; {script}");
+    store_outcome(run_powershell_timeout(&script, MAX_UNINSTALL_WAIT))
+}
+
+fn store_outcome(output: Result<CmdOutput, RunError>) -> Result<(), UninstallError> {
+    let out = output.map_err(|e| match e {
+        RunError::Timeout(_) => UninstallError::TimedOut,
+        RunError::Start(_, detail) => UninstallError::StartFailed(detail),
+        RunError::Wait(..) | RunError::Cancelled(_) => UninstallError::Unconfirmed,
+    })?;
+    let stdout = out.stdout.trim_start_matches('\u{feff}').trim();
+    if out.success && out.stderr.trim().is_empty() && stdout == STORE_ABSENT_MARKER {
         return Ok(());
     }
-    if out.stdout.lines().any(|line| line.trim() == STORE_STILL_MARKER) {
+    if stdout.lines().any(|line| line.trim() == STORE_STILL_MARKER) {
         return Err(UninstallError::StillInstalled);
     }
-    let code = out
-        .stdout
+    let code = stdout
         .lines()
         .find_map(|line| line.trim().strip_prefix(STORE_ERROR_MARKER))
-        .map(|code| code.trim().to_ascii_uppercase().replacen("0X", "0x", 1))
-        .filter(|code| code.len() == 10);
-    Err(UninstallError::StoreRefused(code))
+        .map(|code| code.trim().to_ascii_uppercase().replacen("0X", "0x", 1));
+    match code {
+        Some(code) => Err(UninstallError::StoreRefused((code.len() == 10).then_some(code))),
+        None => Err(UninstallError::Unconfirmed),
+    }
 }
 
 pub fn uninstall_app(app: &InstalledApp) -> Result<(), UninstallError> {
     match &app.remover {
-        Remover::Store { full_name } => uninstall_store(full_name),
-        Remover::Msi {
-            scope,
-            subkey,
-            product_code,
-        } => {
+        Remover::Store { full_name } => return uninstall_store(full_name),
+        Remover::Msi { product_code, .. } => {
             let (program, args) = msi_command(product_code);
-            let (scope, subkey) = (*scope, subkey.clone());
-            run_and_wait(&program, &args, &move || uninstall_entry_exists(scope, &subkey))
+            run_and_wait(&program, &args)
         }
-        Remover::Command {
-            scope,
-            subkey,
-            command,
-        } => {
+        Remover::Command { command, .. } => {
             let (program, args) = split_command(command).ok_or(UninstallError::UninstallerMissing)?;
-            let is_msiexec = program
-                .file_name()
-                .map(|f| f.to_string_lossy().eq_ignore_ascii_case("msiexec.exe"))
-                .unwrap_or(false);
-            let args = if is_msiexec && (args.starts_with("/I") || args.starts_with("/i")) {
+            let args = if is_msiexec(&program) && (args.starts_with("/I") || args.starts_with("/i")) {
                 format!("/X{}", &args[2..])
             } else {
                 args
             };
-            let (scope, subkey) = (*scope, subkey.clone());
-            run_and_wait(&program, &args, &move || uninstall_entry_exists(scope, &subkey))
+            run_and_wait(&program, &args)
         }
         Remover::Edge { scope } => uninstall_edge(*scope),
         Remover::Locked => Err(UninstallError::Locked),
+    }?;
+    confirm_uninstalled(app)?;
+    if matches!(app.remover, Remover::Edge { .. }) {
+        cleanup_edge_leftovers();
     }
+    Ok(())
 }
 
 fn edge_stub_dir() -> PathBuf {
@@ -647,8 +711,8 @@ fn cleanup_edge_leftovers() {
 }
 
 fn uninstall_edge(scope: RegScope) -> Result<(), UninstallError> {
-    let command = open_uninstall_root(scope)
-        .and_then(|root| root.open_subkey_with_flags("Microsoft Edge", KEY_READ).ok())
+    let command = open_uninstall_root(scope).ok()
+        .and_then(|root| root.open_subkey_with_flags("Microsoft Edge", uninstall_read_flags(scope)).ok())
         .map(|key| read_text(&key, "UninstallString"))
         .filter(|cmd| !cmd.is_empty())
         .ok_or(UninstallError::UninstallerMissing)?;
@@ -680,7 +744,7 @@ fn uninstall_edge(scope: RegScope) -> Result<(), UninstallError> {
     let stub_dir_created = !stub_dir.exists() && std::fs::create_dir_all(&stub_dir).is_ok();
     let stub_file_created = !stub_file.exists() && std::fs::write(&stub_file, b"").is_ok();
 
-    let result = run_and_wait(&program, &args, &|| uninstall_entry_exists(scope, "Microsoft Edge"));
+    let result = run_and_wait(&program, &args);
 
     if stub_file_created {
         let _ = std::fs::remove_file(&stub_file);
@@ -692,9 +756,6 @@ fn uninstall_edge(scope: RegScope) -> Result<(), UninstallError> {
         if let Ok(key) = hklm.open_subkey_with_flags("SOFTWARE\\Microsoft\\EdgeUpdateDev", dev_flags) {
             let _ = key.delete_value("AllowUninstall");
         }
-    }
-    if result.is_ok() && !uninstall_entry_exists(scope, "Microsoft Edge") {
-        cleanup_edge_leftovers();
     }
     result
 }
@@ -1050,5 +1111,72 @@ fn read_bitmap_bgra(
         Some(data)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_uninstall_requires_a_successful_exit() {
+        use windows_sys::Win32::Foundation::{WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
+
+        assert_eq!(uninstall_exit(WAIT_TIMEOUT, Some(0), false), Err(UninstallError::TimedOut));
+        assert_eq!(uninstall_exit(WAIT_FAILED, Some(0), false), Err(UninstallError::Unconfirmed));
+        assert_eq!(uninstall_exit(WAIT_OBJECT_0, None, false), Err(UninstallError::Unconfirmed));
+        assert_eq!(uninstall_exit(WAIT_OBJECT_0, Some(0), false), Ok(()));
+        for code in [1602, 1603, 259] {
+            assert_eq!(uninstall_exit(WAIT_OBJECT_0, Some(code), true), Err(UninstallError::Unconfirmed));
+        }
+        for code in [1641, 3010] {
+            assert_eq!(uninstall_exit(WAIT_OBJECT_0, Some(code), true), Ok(()));
+            assert_eq!(uninstall_exit(WAIT_OBJECT_0, Some(code), false), Err(UninstallError::Unconfirmed));
+        }
+    }
+
+    #[test]
+    fn registry_read_errors_do_not_establish_absence() {
+        use std::io::ErrorKind;
+
+        assert_eq!(registry_absence(Ok(())), Err(UninstallError::StillInstalled));
+        assert_eq!(registry_absence(Err(ErrorKind::NotFound.into())), Ok(()));
+        for kind in [ErrorKind::PermissionDenied, ErrorKind::InvalidData, ErrorKind::Other] {
+            assert_eq!(registry_absence(Err(kind.into())), Err(UninstallError::Unconfirmed));
+        }
+    }
+
+    #[test]
+    fn store_requires_explicit_confirmation_and_clean_exit() {
+        let result = |success, stdout: &str, stderr: &str| {
+            store_outcome(Ok(CmdOutput {
+                success,
+                stdout: stdout.to_string(),
+                stderr: stderr.to_string(),
+            }))
+        };
+        assert_eq!(result(true, STORE_ABSENT_MARKER, ""), Ok(()));
+        assert_eq!(result(true, "", ""), Err(UninstallError::Unconfirmed));
+        assert_eq!(result(false, STORE_ABSENT_MARKER, ""), Err(UninstallError::Unconfirmed));
+        assert_eq!(result(true, STORE_ABSENT_MARKER, "error"), Err(UninstallError::Unconfirmed));
+        assert_eq!(result(false, STORE_STILL_MARKER, ""), Err(UninstallError::StillInstalled));
+        assert_eq!(
+            result(false, "OVERLOAD_APPX_ERROR=0x80073cfa", ""),
+            Err(UninstallError::StoreRefused(Some("0x80073CFA".to_string())))
+        );
+        assert_eq!(store_outcome(Err(RunError::Timeout(String::new()))), Err(UninstallError::TimedOut));
+        assert_eq!(
+            store_outcome(Err(RunError::Wait(String::new(), String::new()))),
+            Err(UninstallError::Unconfirmed)
+        );
+    }
+
+    #[test]
+    fn store_confirmation_targets_the_family_without_uninstalling() {
+        let script = store_absence_script("Demo.App_1.2.3.4_x64__8wekyb3d8bbwe").unwrap();
+        assert!(script.contains("PackageFamilyName -eq 'Demo.App_8wekyb3d8bbwe'"));
+        assert!(script.contains("-ErrorAction Stop"));
+        assert!(!script.contains("Remove-AppxPackage"));
+        assert_eq!(store_absence_script("Demo.App_"), Err(UninstallError::Unconfirmed));
     }
 }

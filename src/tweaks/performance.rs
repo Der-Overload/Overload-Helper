@@ -1,7 +1,7 @@
 use crate::backup::{BackupStore, RegBackupEntry, ServiceBackupEntry, TweakBackup};
 use crate::system::exec::{
-    delete_reg_value, read_dword, read_service_start, read_string, run_hidden, set_service_start,
-    snapshot_dword, start_service, stop_service, write_dword, Hive,
+    checked_dword_snapshot, delete_reg_value, read_dword, read_service_start, read_string, run_hidden, set_service_start,
+    snapshot_dword, start_service, stop_service, write_dword, Hive, RegValueSnapshot,
 };
 use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
 use winreg::RegKey;
@@ -122,8 +122,17 @@ pub fn set_ultimate_performance(enable: bool, backup: &mut BackupStore) -> Resul
     }
 }
 
-pub fn detect_game_mode() -> bool {
-    read_dword(Hive::Hkcu, GAME_BAR, "AutoGameModeEnabled").unwrap_or(1) == 1
+pub(super) fn game_mode_snapshot() -> Result<RegValueSnapshot, String> {
+    checked_dword_snapshot(Hive::Hkcu, GAME_BAR, "AutoGameModeEnabled").map_err(|err| err.to_string())
+}
+
+pub fn game_mode_status() -> super::TweakStatus {
+    use super::TweakStatus;
+    match game_mode_snapshot() {
+        Ok(RegValueSnapshot::Missing | RegValueSnapshot::Dword(1)) => TweakStatus::On,
+        Ok(RegValueSnapshot::Dword(0)) => TweakStatus::Off,
+        _ => TweakStatus::Unverified,
+    }
 }
 
 pub fn set_game_mode(enable: bool, backup: &mut BackupStore) -> Result<String, String> {
@@ -132,7 +141,7 @@ pub fn set_game_mode(enable: bool, backup: &mut BackupStore) -> Result<String, S
         hive: Hive::Hkcu,
         path: GAME_BAR.to_string(),
         name: "AutoGameModeEnabled".to_string(),
-        original: snapshot_dword(Hive::Hkcu, GAME_BAR, "AutoGameModeEnabled"),
+        original: game_mode_snapshot()?,
     });
     backup.record_if_absent("enable_game_mode", bk)?;
     write_dword(Hive::Hkcu, GAME_BAR, "AutoGameModeEnabled", u32::from(enable))?;
