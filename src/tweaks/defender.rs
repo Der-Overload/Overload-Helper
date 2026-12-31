@@ -77,6 +77,7 @@ const DEFENDER_TRAY_POLICY: &str =
 const SECURITY_TOAST_SETTINGS: &str =
     "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings\\Windows.SystemToast.SecurityAndMaintenance";
 const RUN_KEY: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run";
+const CI_POLICY: &str = "SYSTEM\\CurrentControlSet\\Control\\CI\\Policy";
 
 pub(crate) const REMOVE_DEFENDER_KEY: &str = "remove_defender_full";
 const QUARANTINE_SUFFIX: &str = ".overload_off";
@@ -127,6 +128,7 @@ const REMOVE_POLICY_VALUES: &[(Hive, &str, &str, u32)] = &[
     (Hive::Hklm, DEFENDER_NOTIFY_POLICY, "DisableEnhancedNotifications", 1),
     (Hive::Hklm, DEFENDER_TRAY_POLICY, "HideSystray", 1),
     (Hive::Hkcu, SECURITY_TOAST_SETTINGS, "Enabled", 0),
+    (Hive::Hklm, CI_POLICY, "VerifiedAndReputablePolicyState", 0),
 ];
 
 pub(crate) fn log_details(stage: &str, details: &[String]) {
@@ -528,6 +530,7 @@ fn remove_defender(backup: &mut BackupStore) -> Result<String, TweakIssue> {
         log_lines.push(format!("run value: {}", err));
         failed += 1;
     }
+    let _ = run_hidden_timeout("CiTool.exe", &["-r"], Duration::from_secs(15));
 
     for entry in &plan.quarantined_files {
         let src = Path::new(&entry.original);
@@ -549,7 +552,12 @@ fn remove_defender(backup: &mut BackupStore) -> Result<String, TweakIssue> {
         }
     }
 
-    if full_removal_status() == TweakStatus::On {
+    let smart_app_control_off = read_dword(Hive::Hklm, CI_POLICY, "VerifiedAndReputablePolicyState") == Some(0);
+    if !smart_app_control_off {
+        log_lines.push("Smart App Control value was not set to 0".to_string());
+        failed += 1;
+    }
+    if full_removal_status() == TweakStatus::On && smart_app_control_off {
         if !log_lines.is_empty() {
             log_details("remove finished with warnings", &log_lines);
         }
