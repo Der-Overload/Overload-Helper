@@ -517,6 +517,10 @@ fn render_defender(ui: &mut Ui, vc: &mut ViewContext<'_>) {
             });
         }
     });
+    ui.add_space(16.0);
+    group(ui, pal, |ui| {
+        render_tweak_row(ui, true, TweakId::RemoveDefenderFull, vc);
+    });
 }
 
 fn render_history(ui: &mut Ui, vc: &mut ViewContext<'_>) {
@@ -1982,6 +1986,7 @@ pub fn tweak_confirm_text(tweak: TweakId, strings: &Strings) -> (&'static str, &
     let title = match tweak {
         TweakId::UpdatesFullBlock => strings.full_block_warning_title(),
         TweakId::RemoveOneDrive => strings.onedrive_warning_title(),
+        TweakId::RemoveDefenderFull => strings.remove_defender_warning_title(),
         _ => strings.tweak_title(tweak),
     };
     let body = match tweak {
@@ -1989,6 +1994,7 @@ pub fn tweak_confirm_text(tweak: TweakId, strings: &Strings) -> (&'static str, &
         TweakId::RemoveOneDrive => strings.onedrive_warning_body(),
         TweakId::RemoveCopilot => strings.copilot_remove_warning(),
         TweakId::DisableRecall => strings.recall_remove_warning(),
+        TweakId::RemoveDefenderFull => strings.remove_defender_warning_body(),
         _ => strings.tweak_desc(tweak),
     };
     (title, body)

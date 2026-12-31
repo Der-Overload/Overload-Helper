@@ -1912,6 +1912,21 @@ impl eframe::App for OverloadApp {
             self.states = res.states;
             self.backup = res.backup;
             self.sys.refresh_dynamic();
+            let defender_changed = matches!(
+                res.activity,
+                Some(
+                    Activity::Tweak(TweakId::RemoveDefenderFull, _)
+                        | Activity::Import
+                        | Activity::Preset(_)
+                        | Activity::RestoreAll
+                )
+            );
+            if defender_changed && self.visible_section == Some(Category::Defender) {
+                self.protection.pending = None;
+                self.protection.value = None;
+                self.protection.refreshed = None;
+                self.protection.request(ctx, true, defender::status);
+            }
             if res.undo_succeeded {
                 self.undo_stack.pop();
             }

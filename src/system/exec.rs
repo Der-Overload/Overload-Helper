@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_READ, KEY_WRITE, REG_DWORD};
 use winreg::{RegKey, RegValue};
@@ -494,6 +495,257 @@ pub fn restore_registry_sddl(hklm_subpath: &str, sddl: &str) -> Result<(), Strin
         Ok(())
     } else {
         Err(format!("Failed restoring SDDL {}: {}", hklm_subpath, out.stderr))
+    }
+}
+
+fn first_output_line(stderr: &str, stdout: &str) -> String {
+    let text = if !stderr.trim().is_empty() { stderr } else { stdout };
+    text.lines().next().unwrap_or("").trim().to_string()
+}
+
+pub fn reg_export_key(hklm_subpath: &str, file: &Path) -> Result<(), String> {
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Backup folder {}: {}", parent.display(), e))?;
+    }
+    let target = format!("HKLM\\{}", hklm_subpath);
+    let file_text = file.to_string_lossy().into_owned();
+    let out = run_hidden("reg.exe", &["export", target.as_str(), file_text.as_str(), "/y"])?;
+    if !out.success {
+        return Err(format!(
+            "reg export {}: {}",
+            target,
+            first_output_line(&out.stderr, &out.stdout)
+        ));
+    }
+    let size = std::fs::metadata(file).map(|meta| meta.len()).unwrap_or(0);
+    if size == 0 {
+        return Err(format!("reg export {}: empty backup", target));
+    }
+    Ok(())
+}
+
+pub fn reg_import_file(file: &Path) -> Result<(), String> {
+    if !file.is_file() {
+        return Err(format!("Backup file not found: {}", file.display()));
+    }
+    let file_text = file.to_string_lossy().into_owned();
+    let out = run_hidden("reg.exe", &["import", file_text.as_str()])?;
+    if out.success {
+        Ok(())
+    } else {
+        Err(format!(
+            "reg import {}: {}",
+            file.display(),
+            first_output_line(&out.stderr, &out.stdout)
+        ))
+    }
+}
+
+pub fn delete_reg_key_hklm(hklm_subpath: &str) -> Result<(), String> {
+    if delete_reg_tree(Hive::Hklm, hklm_subpath).is_ok() {
+        return Ok(());
+    }
+    if let Ok(key) = root_key(Hive::Hklm).open_subkey_with_flags(hklm_subpath, KEY_READ) {
+        let children: Vec<String> = key.enum_keys().flatten().collect();
+        drop(key);
+        for child in children {
+            delete_reg_key_hklm(&format!("{}\\{}", hklm_subpath, child))?;
+        }
+    }
+    let escaped = hklm_subpath.replace('\'', "''");
+    let script = format!(
+        "{} $sub='{}'; $p='HKLM:\\'+$sub; if (-not (Test-Path -LiteralPath $p)) {{ exit 0 }}; $adm=New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544'); try {{ $k=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($sub,[Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,[System.Security.AccessControl.RegistryRights]::TakeOwnership); if($k){{ $acl=$k.GetAccessControl(); $acl.SetOwner($adm); $k.SetAccessControl($acl); $k.Close() }} }} catch {{}}; $acl=Get-Acl -Path $p; $rule=New-Object System.Security.AccessControl.RegistryAccessRule($adm,'FullControl','ContainerInherit,ObjectInherit','None','Allow'); $acl.SetAccessRule($rule); Set-Acl -Path $p -AclObject $acl; Remove-Item -LiteralPath $p -Force -ErrorAction Stop",
+        PS_ENABLE_PRIVILEGES, escaped
+    );
+    let out = run_powershell(&script)?;
+    if out.success {
+        Ok(())
+    } else {
+        Err(format!(
+            "Failed removing registry key {}: {}",
+            hklm_subpath,
+            first_output_line(&out.stderr, &out.stdout)
+        ))
+    }
+}
+
+fn quoted_paths(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|path| format!("'{}'", path.to_string_lossy().replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+pub fn grant_admin_file_control(paths: &[PathBuf]) -> Result<(), String> {
+    for chunk in paths.chunks(25) {
+        let script = format!(
+            "{} $adm=New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544'); $rule=New-Object System.Security.AccessControl.FileSystemAccessRule($adm,'FullControl','Allow'); $flags=[System.Security.AccessControl.AccessControlSections]::Access -bor [System.Security.AccessControl.AccessControlSections]::Owner; $bad=@(); foreach($f in @({})) {{ try {{ $item=Get-Item -LiteralPath $f -Force; $acl=$item.GetAccessControl($flags); $acl.SetOwner($adm); $item.SetAccessControl($acl); $acl=$item.GetAccessControl($flags); $acl.SetAccessRule($rule); $item.SetAccessControl($acl) }} catch {{ $bad+=$f }} }}; if($bad.Count -gt 0) {{ Write-Output ('FAILED:'+($bad -join '|')); exit 3 }}",
+            PS_ENABLE_PRIVILEGES,
+            quoted_paths(chunk)
+        );
+        let out = run_powershell(&script)?;
+        if out.success {
+            continue;
+        }
+        for path in chunk {
+            if !path.exists() {
+                continue;
+            }
+            let text = path.to_string_lossy().into_owned();
+            let take = run_hidden("takeown.exe", &["/F", text.as_str(), "/A"])?;
+            let grant = run_hidden("icacls.exe", &[text.as_str(), "/grant", "*S-1-5-32-544:F", "/Q"])?;
+            if !take.success || !grant.success {
+                let detail = if !grant.success {
+                    first_output_line(&grant.stderr, &grant.stdout)
+                } else {
+                    first_output_line(&take.stderr, &take.stdout)
+                };
+                return Err(format!(
+                    "Failed taking ownership of {}: {}",
+                    path.display(),
+                    detail
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn restore_trusted_installer_owner(paths: &[PathBuf]) {
+    for chunk in paths.chunks(25) {
+        let script = format!(
+            "{} $ti=New-Object System.Security.Principal.SecurityIdentifier('S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'); $adm=New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544'); $rights=[System.Security.AccessControl.FileSystemRights]::ReadAndExecute -bor [System.Security.AccessControl.FileSystemRights]::Synchronize; $rule=New-Object System.Security.AccessControl.FileSystemAccessRule($adm,$rights,'Allow'); $flags=[System.Security.AccessControl.AccessControlSections]::Access -bor [System.Security.AccessControl.AccessControlSections]::Owner; foreach($f in @({})) {{ try {{ $item=Get-Item -LiteralPath $f -Force; $acl=$item.GetAccessControl($flags); $acl.SetOwner($ti); $acl.SetAccessRule($rule); $item.SetAccessControl($acl) }} catch {{}} }}",
+            PS_ENABLE_PRIVILEGES,
+            quoted_paths(chunk)
+        );
+        let _ = run_powershell(&script);
+    }
+}
+
+const SESSION_MANAGER_KEY: &str = "SYSTEM\\CurrentControlSet\\Control\\Session Manager";
+const PENDING_RENAMES_VALUE: &str = "PendingFileRenameOperations";
+
+fn pending_rename_path(entry: &str) -> String {
+    let mut text = entry.trim();
+    loop {
+        if let Some(rest) = text.strip_prefix('*') {
+            let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
+            text = &rest[digits..];
+        } else if let Some(rest) = text.strip_prefix('!') {
+            text = rest;
+        } else {
+            break;
+        }
+    }
+    let text = text.strip_prefix("\\??\\").unwrap_or(text);
+    text.replace('/', "\\").to_lowercase()
+}
+
+pub fn pending_rename_sources() -> Vec<String> {
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let Ok(key) = hklm.open_subkey_with_flags(SESSION_MANAGER_KEY, KEY_READ) else {
+        return Vec::new();
+    };
+    let Ok(entries) = key.get_value::<Vec<String>, _>(PENDING_RENAMES_VALUE) else {
+        return Vec::new();
+    };
+    entries
+        .into_iter()
+        .step_by(2)
+        .map(|entry| pending_rename_path(&entry))
+        .collect()
+}
+
+pub fn cancel_pending_rename(src: &Path, dst: &Path) -> Result<(), String> {
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let key = match hklm.open_subkey_with_flags(SESSION_MANAGER_KEY, KEY_READ | KEY_WRITE) {
+        Ok(key) => key,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("Registry open {}: {}", SESSION_MANAGER_KEY, e)),
+    };
+    let entries: Vec<String> = match key.get_value(PENDING_RENAMES_VALUE) {
+        Ok(value) => value,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("Registry read {}: {}", PENDING_RENAMES_VALUE, e)),
+    };
+    let src_norm = src.to_string_lossy().replace('/', "\\").to_lowercase();
+    let dst_norm = dst.to_string_lossy().replace('/', "\\").to_lowercase();
+    let mut kept: Vec<String> = Vec::with_capacity(entries.len());
+    let mut changed = false;
+    let mut index = 0usize;
+    while index + 1 < entries.len() {
+        let source = &entries[index];
+        let target = &entries[index + 1];
+        if pending_rename_path(source) == src_norm && pending_rename_path(target) == dst_norm {
+            changed = true;
+        } else {
+            kept.push(source.clone());
+            kept.push(target.clone());
+        }
+        index += 2;
+    }
+    if index < entries.len() {
+        kept.push(entries[index].clone());
+    }
+    if !changed {
+        return Ok(());
+    }
+    if kept.is_empty() {
+        match key.delete_value(PENDING_RENAMES_VALUE) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("Registry delete {}: {}", PENDING_RENAMES_VALUE, e)),
+        }
+    } else {
+        key.set_value(PENDING_RENAMES_VALUE, &kept)
+            .map_err(|e| format!("Registry write {}: {}", PENDING_RENAMES_VALUE, e))
+    }
+}
+
+pub fn enable_process_privileges() {
+    use windows_sys::Win32::Foundation::{CloseHandle, LUID};
+    use windows_sys::Win32::Security::{
+        AdjustTokenPrivileges, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED,
+        TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let names = ["SeTakeOwnershipPrivilege", "SeRestorePrivilege", "SeBackupPrivilege"];
+    unsafe {
+        let mut token = std::ptr::null_mut();
+        if OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &mut token,
+        ) == 0
+        {
+            return;
+        }
+        for name in names {
+            let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut luid: LUID = std::mem::zeroed();
+            if LookupPrivilegeValueW(std::ptr::null(), wide.as_ptr(), &mut luid) == 0 {
+                continue;
+            }
+            let privileges = TOKEN_PRIVILEGES {
+                PrivilegeCount: 1,
+                Privileges: [LUID_AND_ATTRIBUTES {
+                    Luid: luid,
+                    Attributes: SE_PRIVILEGE_ENABLED,
+                }],
+            };
+            let _ = AdjustTokenPrivileges(
+                token,
+                0,
+                &privileges,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            );
+        }
+        CloseHandle(token);
     }
 }
 

@@ -44,6 +44,18 @@ pub struct RegKeyBackupEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegExportBackupEntry {
+    pub reg_path: String,
+    pub export_file: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuarantinedFileEntry {
+    pub original: String,
+    pub quarantined: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DnsBackupEntry {
     pub interface_guid: String,
     pub ipv4: Vec<String>,
@@ -66,6 +78,12 @@ pub struct TweakBackup {
     pub created_keys: Option<Vec<RegKeyBackupEntry>>,
     #[serde(default)]
     pub hibernate_was_enabled: Option<bool>,
+    #[serde(default)]
+    pub removed_reg_keys: Vec<RegExportBackupEntry>,
+    #[serde(default)]
+    pub quarantined_files: Vec<QuarantinedFileEntry>,
+    #[serde(default)]
+    pub services_to_start: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -277,6 +295,14 @@ impl BackupStore {
                 errors.push(e);
             }
         }
+        errors.extend(crate::tweaks::defender::restore_quarantined_files(
+            &entry.quarantined_files,
+        ));
+        for key in &entry.removed_reg_keys {
+            if let Err(e) = crate::system::exec::reg_import_file(Path::new(&key.export_file)) {
+                errors.push(e);
+            }
+        }
         if let Some(install) = entry.onedrive_install {
             if errors.is_empty() {
                 onedrive = crate::tweaks::debloat::restore_onedrive_install(install).err();
@@ -300,6 +326,9 @@ impl BackupStore {
             if svc.original_start == 2 {
                 start_service(&svc.name);
             }
+        }
+        for name in &entry.services_to_start {
+            start_service(name);
         }
 
         for task in &entry.tasks {
@@ -328,12 +357,26 @@ impl BackupStore {
         if !errors.is_empty() {
             return Err(errors.join("; "));
         }
+        let export_files: Vec<String> = self
+            .entries
+            .get(tweak_key)
+            .map(|entry| {
+                entry
+                    .removed_reg_keys
+                    .iter()
+                    .map(|key| key.export_file.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
         let removed = self.entries.remove(tweak_key);
         if let Err(err) = self.save() {
             if let Some(prev) = removed {
                 self.entries.insert(tweak_key.to_string(), prev);
             }
             return Err(err);
+        }
+        for file in export_files {
+            let _ = fs::remove_file(file);
         }
         Ok(true)
     }

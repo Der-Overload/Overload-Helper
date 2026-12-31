@@ -322,7 +322,10 @@ fn profile_and_history_clicks_only_queue_the_review() {
 fn every_setting_and_action_is_localized_and_addressable() {
     let keys: HashSet<_> = TweakId::all().iter().map(TweakId::key).collect();
     assert_eq!(keys.len(), TweakId::all().len());
-    assert!(TweakId::by_category(Category::Defender).is_empty());
+    assert_eq!(
+        TweakId::by_category(Category::Defender),
+        vec![TweakId::RemoveDefenderFull]
+    );
     for &lang in Language::all() {
         let s = Strings::new(lang);
         for &id in TweakId::all() {

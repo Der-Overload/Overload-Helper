@@ -675,6 +675,28 @@ impl Strings {
         }
     }
 
+    pub fn remove_defender_warning_title(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Remover o Windows Defender?",
+            Language::En => "Remove Windows Defender?",
+            Language::Es => "¿Quitar Windows Defender?",
+            Language::De => "Windows Defender entfernen?",
+            Language::Ru => "Удалить Windows Defender?",
+            Language::Zh => "移除 Windows Defender？",
+        }
+    }
+
+    pub fn remove_defender_warning_body(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Os arquivos, serviços, drivers e tarefas do Defender serão removidos, e a Segurança do Windows para de alertar. O PC fica sem antivírus. Reinicie o PC para concluir. O botão de desfazer restaura tudo enquanto o backup existir.",
+            Language::En => "Defender files, services, drivers and tasks will be removed, and Windows Security stops alerting. The PC has no antivirus. Restart the PC to finish. The undo button restores everything while the backup exists.",
+            Language::Es => "Se quitarán los archivos, servicios, controladores y tareas de Defender, y Seguridad de Windows deja de avisar. El PC queda sin antivirus. Reinicia el PC para terminar. El botón de deshacer lo restaura todo mientras exista la copia de seguridad.",
+            Language::De => "Dateien, Dienste, Treiber und Aufgaben von Defender werden entfernt und die Windows-Sicherheit warnt nicht mehr. Der PC hat keinen Virenschutz. Starten Sie den PC neu, um abzuschließen. Die Schaltfläche zum Rückgängigmachen stellt alles wieder her, solange die Sicherung vorhanden ist.",
+            Language::Ru => "Файлы, службы, драйверы и задачи Defender будут удалены, а Безопасность Windows перестанет предупреждать. ПК останется без антивируса. Перезагрузите ПК для завершения. Кнопка отмены восстановит всё, пока существует резервная копия.",
+            Language::Zh => "将移除 Defender 的文件、服务、驱动和计划任务，Windows 安全中心不再发出警报。电脑将没有防病毒保护。重启电脑即可完成。只要备份还在，撤销按钮就能恢复全部内容。",
+        }
+    }
+
     pub fn enabled(&self) -> &'static str {
         match self.lang {
             Language::PtBr => "Ativado",
@@ -953,6 +975,7 @@ impl Strings {
             (Language::PtBr, TweakId::DisableBackgroundApps) => "Bloquear apps em segundo plano",
             (Language::PtBr, TweakId::DisableSysMain) => "Desativar pré-carregamento de apps",
             (Language::PtBr, TweakId::DisableDeliveryOptP2p) => "Não enviar atualizações a outros PCs",
+            (Language::PtBr, TweakId::RemoveDefenderFull) => "Remover o Windows Defender",
 
             (Language::En, TweakId::RemoveCopilot) => "Remove Copilot",
             (Language::En, TweakId::DisableRecall) => "Turn off Recall",
@@ -978,6 +1001,7 @@ impl Strings {
             (Language::En, TweakId::DisableBackgroundApps) => "Block background apps",
             (Language::En, TweakId::DisableSysMain) => "Turn off app preloading",
             (Language::En, TweakId::DisableDeliveryOptP2p) => "Don't share updates with other PCs",
+            (Language::En, TweakId::RemoveDefenderFull) => "Remove Windows Defender",
 
             (Language::Es, TweakId::RemoveCopilot) => "Quitar Copilot",
             (Language::Es, TweakId::DisableRecall) => "Desactivar Recall",
@@ -1003,6 +1027,7 @@ impl Strings {
             (Language::Es, TweakId::DisableBackgroundApps) => "Bloquear apps en segundo plano",
             (Language::Es, TweakId::DisableSysMain) => "Desactivar precarga de apps",
             (Language::Es, TweakId::DisableDeliveryOptP2p) => "No compartir actualizaciones con otros PC",
+            (Language::Es, TweakId::RemoveDefenderFull) => "Quitar Windows Defender",
 
             (Language::De, TweakId::RemoveCopilot) => "Copilot entfernen",
             (Language::De, TweakId::DisableRecall) => "Recall ausschalten",
@@ -1028,6 +1053,7 @@ impl Strings {
             (Language::De, TweakId::DisableBackgroundApps) => "Hintergrund-Apps sperren",
             (Language::De, TweakId::DisableSysMain) => "App-Vorabladen ausschalten",
             (Language::De, TweakId::DisableDeliveryOptP2p) => "Updates nicht mit anderen PCs teilen",
+            (Language::De, TweakId::RemoveDefenderFull) => "Windows Defender entfernen",
 
             (Language::Ru, TweakId::RemoveCopilot) => "Удалить Copilot",
             (Language::Ru, TweakId::DisableRecall) => "Отключить Recall",
@@ -1053,6 +1079,7 @@ impl Strings {
             (Language::Ru, TweakId::DisableBackgroundApps) => "Запретить фоновые приложения",
             (Language::Ru, TweakId::DisableSysMain) => "Отключить предзагрузку приложений",
             (Language::Ru, TweakId::DisableDeliveryOptP2p) => "Не раздавать обновления другим ПК",
+            (Language::Ru, TweakId::RemoveDefenderFull) => "Удалить Windows Defender",
 
             (Language::Zh, TweakId::RemoveCopilot) => "移除 Copilot",
             (Language::Zh, TweakId::DisableRecall) => "关闭 Recall",
@@ -1078,6 +1105,7 @@ impl Strings {
             (Language::Zh, TweakId::DisableBackgroundApps) => "禁止后台应用",
             (Language::Zh, TweakId::DisableSysMain) => "关闭应用预加载",
             (Language::Zh, TweakId::DisableDeliveryOptP2p) => "不向其他电脑分享更新",
+            (Language::Zh, TweakId::RemoveDefenderFull) => "移除 Windows Defender",
         }
     }
 
@@ -1149,6 +1177,7 @@ impl Strings {
             (Language::PtBr, TweakId::DisableBackgroundApps) => "Apps da Microsoft Store param de rodar escondidos. Notificações podem atrasar.",
             (Language::PtBr, TweakId::DisableSysMain) => "Desliga o serviço SysMain. Ajuda em PCs com HD e pouca memória.",
             (Language::PtBr, TweakId::DisableDeliveryOptP2p) => "Desliga a Otimização de Entrega e economiza sua internet",
+            (Language::PtBr, TweakId::RemoveDefenderFull) => "Apaga o Windows Defender do PC: arquivos, serviços, drivers e tarefas",
 
             (Language::En, TweakId::RemoveCopilot) => "Uninstalls Copilot and keeps it from coming back",
             (Language::En, TweakId::DisableRecall) => "Stops Windows from saving snapshots of your screen",
@@ -1174,6 +1203,7 @@ impl Strings {
             (Language::En, TweakId::DisableBackgroundApps) => "Store apps stop running in the background. Notifications may be delayed.",
             (Language::En, TweakId::DisableSysMain) => "Turns off the SysMain service. Helps on PCs with a hard drive and little RAM.",
             (Language::En, TweakId::DisableDeliveryOptP2p) => "Turns off Delivery Optimization and saves your bandwidth",
+            (Language::En, TweakId::RemoveDefenderFull) => "Wipes Windows Defender from the PC: files, services, drivers and tasks",
 
             (Language::Es, TweakId::RemoveCopilot) => "Desinstala Copilot y evita que vuelva",
             (Language::Es, TweakId::DisableRecall) => "Evita que Windows guarde capturas de tu pantalla",
@@ -1199,6 +1229,7 @@ impl Strings {
             (Language::Es, TweakId::DisableBackgroundApps) => "Las apps de Microsoft Store dejan de ejecutarse en segundo plano. Las notificaciones pueden retrasarse.",
             (Language::Es, TweakId::DisableSysMain) => "Apaga el servicio SysMain. Ayuda en PC con disco duro y poca RAM.",
             (Language::Es, TweakId::DisableDeliveryOptP2p) => "Desactiva la Optimización de distribución y ahorra datos",
+            (Language::Es, TweakId::RemoveDefenderFull) => "Elimina Windows Defender del PC: archivos, servicios, controladores y tareas",
 
             (Language::De, TweakId::RemoveCopilot) => "Deinstalliert Copilot und verhindert eine Neuinstallation",
             (Language::De, TweakId::DisableRecall) => "Windows speichert keine Aufnahmen Ihres Bildschirms mehr",
@@ -1224,6 +1255,7 @@ impl Strings {
             (Language::De, TweakId::DisableBackgroundApps) => "Store-Apps laufen nicht mehr im Hintergrund. Benachrichtigungen können sich verzögern.",
             (Language::De, TweakId::DisableSysMain) => "Schaltet den Dienst SysMain aus. Hilft bei PCs mit Festplatte und wenig RAM.",
             (Language::De, TweakId::DisableDeliveryOptP2p) => "Schaltet die Übermittlungsoptimierung aus und spart Bandbreite",
+            (Language::De, TweakId::RemoveDefenderFull) => "Löscht Windows Defender vom PC: Dateien, Dienste, Treiber und Aufgaben",
 
             (Language::Ru, TweakId::RemoveCopilot) => "Удаляет Copilot и не даёт ему вернуться",
             (Language::Ru, TweakId::DisableRecall) => "Windows перестаёт сохранять снимки вашего экрана",
@@ -1249,6 +1281,7 @@ impl Strings {
             (Language::Ru, TweakId::DisableBackgroundApps) => "Приложения из Store не работают в фоне. Уведомления могут задерживаться.",
             (Language::Ru, TweakId::DisableSysMain) => "Отключает службу SysMain. Помогает на ПК с HDD и малым объёмом ОЗУ.",
             (Language::Ru, TweakId::DisableDeliveryOptP2p) => "Отключает оптимизацию доставки и экономит трафик",
+            (Language::Ru, TweakId::RemoveDefenderFull) => "Удаляет Windows Defender с ПК: файлы, службы, драйверы и задачи",
 
             (Language::Zh, TweakId::RemoveCopilot) => "卸载 Copilot 并防止它再次出现",
             (Language::Zh, TweakId::DisableRecall) => "Windows 不再保存屏幕快照",
@@ -1274,6 +1307,7 @@ impl Strings {
             (Language::Zh, TweakId::DisableBackgroundApps) => "商店应用不再在后台运行，通知可能延迟",
             (Language::Zh, TweakId::DisableSysMain) => "关闭 SysMain 服务，对机械硬盘和小内存电脑有帮助",
             (Language::Zh, TweakId::DisableDeliveryOptP2p) => "关闭传递优化，节省网络流量",
+            (Language::Zh, TweakId::RemoveDefenderFull) => "从电脑上清除 Windows Defender：文件、服务、驱动和计划任务",
         }
     }
 
@@ -1951,6 +1985,23 @@ impl Strings {
     }
 
     pub fn toast_tweak_done(&self, id: TweakId, enabled: bool) -> String {
+        if id == TweakId::RemoveDefenderFull {
+            return match (self.lang, enabled) {
+                (Language::PtBr, true) => "Windows Defender removido. Reinicie o PC para concluir",
+                (Language::PtBr, false) => "Windows Defender restaurado. Reinicie o PC para concluir",
+                (Language::En, true) => "Windows Defender removed. Restart the PC to finish",
+                (Language::En, false) => "Windows Defender restored. Restart the PC to finish",
+                (Language::Es, true) => "Windows Defender quitado. Reinicia el PC para terminar",
+                (Language::Es, false) => "Windows Defender restaurado. Reinicia el PC para terminar",
+                (Language::De, true) => "Windows Defender entfernt. Starten Sie den PC neu, um abzuschließen",
+                (Language::De, false) => "Windows Defender wiederhergestellt. Starten Sie den PC neu, um abzuschließen",
+                (Language::Ru, true) => "Windows Defender удалён. Перезагрузите ПК для завершения",
+                (Language::Ru, false) => "Windows Defender восстановлен. Перезагрузите ПК для завершения",
+                (Language::Zh, true) => "Windows Defender 已移除，重启电脑即可完成",
+                (Language::Zh, false) => "Windows Defender 已恢复，重启电脑即可完成",
+            }
+            .to_string();
+        }
         let name = self.tweak_title(id);
         match (self.lang, enabled) {
             (Language::PtBr, true) => format!("Aplicado: {}", name),
@@ -3150,6 +3201,30 @@ impl Strings {
                 "Microsoft Copilot всё ещё установлен на этом ПК",
                 "Microsoft Copilot 仍安装在此电脑上",
             ),
+            TweakIssue::DefenderTamper => text(
+                "A Proteção contra adulteração está ligada. Desligue-a na Segurança do Windows e tente de novo",
+                "Tamper Protection is on. Turn it off in Windows Security and try again",
+                "La Protección contra alteraciones está activada. Desactívala en Seguridad de Windows e inténtalo de nuevo",
+                "Der Manipulationsschutz ist aktiv. Deaktivieren Sie ihn in der Windows-Sicherheit und versuchen Sie es erneut",
+                "Включена защита от подделки. Отключите её в Безопасности Windows и повторите попытку",
+                "篡改防护已开启。请在 Windows 安全中心关闭后重试",
+            ),
+            TweakIssue::DefenderBackupMissing => text(
+                "O backup da remoção do Defender não foi encontrado",
+                "The Defender removal backup was not found",
+                "No se encontró la copia de seguridad de la eliminación de Defender",
+                "Die Sicherung der Defender-Entfernung wurde nicht gefunden",
+                "Резервная копия удаления Defender не найдена",
+                "找不到移除 Defender 的备份",
+            ),
+            TweakIssue::DefenderIncomplete => text(
+                "A remoção do Windows Defender não foi concluída. Reinicie o PC e tente de novo",
+                "Windows Defender removal did not finish. Restart the PC and try again",
+                "La eliminación de Windows Defender no se completó. Reinicia el PC e inténtalo de nuevo",
+                "Das Entfernen von Windows Defender wurde nicht abgeschlossen. Starten Sie den PC neu und versuchen Sie es erneut",
+                "Удаление Windows Defender не завершено. Перезагрузите ПК и повторите попытку",
+                "Windows Defender 移除未完成。请重启电脑后重试",
+            ),
             TweakIssue::OneDrive(OneDriveIssue::SetupMissing) => text(
                 "O instalador do OneDrive não está neste PC",
                 "The OneDrive installer is not on this PC",
@@ -4102,6 +4177,12 @@ impl Strings {
             (Language::De, TweakId::DisableDeliveryOptP2p) => ["Die Übermittlungsoptimierung teilt Teile von Updates mit anderen PCs im Netzwerk und im Internet", "Aktiviert die Richtlinie, die dieses Teilen abschaltet. Alles wird direkt von Microsoft-Servern geladen.", "Bei mehreren PCs im Haushalt lädt jeder die vollständigen Updates selbst herunter"],
             (Language::Ru, TweakId::DisableDeliveryOptP2p) => ["Оптимизация доставки обменивается частями обновлений с другими ПК в сети и в интернете", "Включает политику, которая отключает этот обмен. Всё скачивается напрямую с серверов Microsoft.", "Если дома несколько ПК, каждый скачивает обновления целиком сам"],
             (Language::Zh, TweakId::DisableDeliveryOptP2p) => ["传递优化会与局域网和互联网上的其他电脑交换更新片段", "启用关闭这种交换的策略。所有内容都直接从 Microsoft 服务器下载。", "家中有多台电脑时，每台都要各自下载完整更新"],
+            (Language::PtBr, TweakId::RemoveDefenderFull) => ["O antivírus nativo do Windows, que fica sempre ativo em segundo plano", "Renomeia os arquivos do Defender, remove serviços, drivers e tarefas e desliga os alertas da Segurança do Windows. Reinicie o PC para concluir.", "O PC fica sem antivírus. Com a Proteção contra adulteração ligada nada é alterado, e o botão de desfazer restaura o backup."],
+            (Language::En, TweakId::RemoveDefenderFull) => ["The antivirus built into Windows, which is always running in the background", "Renames the Defender files, removes services, drivers and tasks and turns off Windows Security alerts. Restart the PC to finish.", "The PC has no antivirus. With Tamper Protection on nothing is changed, and the undo button restores the backup."],
+            (Language::Es, TweakId::RemoveDefenderFull) => ["El antivirus propio de Windows, que siempre está activo en segundo plano", "Cambia el nombre de los archivos de Defender, quita servicios, controladores y tareas y desactiva las alertas de Seguridad de Windows. Reinicia el PC para terminar.", "El PC queda sin antivirus. Con la Protección contra alteraciones activada no se cambia nada, y el botón de deshacer restaura la copia de seguridad."],
+            (Language::De, TweakId::RemoveDefenderFull) => ["Der in Windows integrierte Virenschutz, der immer im Hintergrund läuft", "Benennt die Defender-Dateien um, entfernt Dienste, Treiber und Aufgaben und schaltet die Warnungen der Windows-Sicherheit aus. Starten Sie den PC neu, um abzuschließen.", "Der PC hat keinen Virenschutz. Bei aktivem Manipulationsschutz wird nichts geändert, und die Schaltfläche zum Rückgängigmachen stellt die Sicherung wieder her."],
+            (Language::Ru, TweakId::RemoveDefenderFull) => ["Встроенный антивирус Windows, который всегда работает в фоне", "Переименовывает файлы Defender, удаляет службы, драйверы и задачи и отключает уведомления Безопасности Windows. Перезагрузите ПК для завершения.", "ПК остаётся без антивируса. При включённой защите от подделки ничего не меняется, а кнопка отмены восстанавливает резервную копию."],
+            (Language::Zh, TweakId::RemoveDefenderFull) => ["Windows 自带的防病毒组件，始终在后台运行", "重命名 Defender 文件，删除服务、驱动和计划任务，并关闭 Windows 安全中心的警报。重启电脑即可完成。", "电脑将没有防病毒保护。开启篡改防护时不会做任何更改，撤销按钮可恢复备份。"],
         })
     }
 

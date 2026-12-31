@@ -97,6 +97,7 @@ pub enum TweakId {
     DisableBackgroundApps,
     DisableSysMain,
     DisableDeliveryOptP2p,
+    RemoveDefenderFull,
 }
 
 impl TweakId {
@@ -133,6 +134,7 @@ impl TweakId {
             TweakId::DisableBackgroundApps,
             TweakId::DisableSysMain,
             TweakId::DisableDeliveryOptP2p,
+            TweakId::RemoveDefenderFull,
         ]
     }
 
@@ -169,6 +171,7 @@ impl TweakId {
             TweakId::DisableBackgroundApps => "disable_background_apps",
             TweakId::DisableSysMain => "disable_sysmain",
             TweakId::DisableDeliveryOptP2p => "disable_delivery_opt_p2p",
+            TweakId::RemoveDefenderFull => "remove_defender_full",
         }
     }
 
@@ -207,12 +210,14 @@ impl TweakId {
             | TweakId::DisableBackgroundApps
             | TweakId::DisableSysMain => Category::Performance,
             TweakId::DisableDeliveryOptP2p => Category::Network,
+            TweakId::RemoveDefenderFull => Category::Defender,
         }
     }
 
     pub fn risk(&self) -> RiskLevel {
         match self {
-            TweakId::UpdatesFullBlock | TweakId::DisableSysMain | TweakId::RemoveOneDrive => {
+            TweakId::UpdatesFullBlock | TweakId::DisableSysMain | TweakId::RemoveOneDrive
+            | TweakId::RemoveDefenderFull => {
                 RiskLevel::Advanced
             }
             _ => RiskLevel::Safe,
@@ -220,7 +225,7 @@ impl TweakId {
     }
 
     pub fn requires_confirmation(&self) -> bool {
-        matches!(self, TweakId::UpdatesFullBlock | TweakId::RemoveOneDrive | TweakId::RemoveCopilot | TweakId::DisableRecall)
+        matches!(self, TweakId::UpdatesFullBlock | TweakId::RemoveOneDrive | TweakId::RemoveCopilot | TweakId::DisableRecall | TweakId::RemoveDefenderFull)
     }
 
     pub fn requires_win11(&self) -> bool {
@@ -416,6 +421,9 @@ pub enum TweakIssue {
     Appx(debloat::AppxError),
     CopilotRemains,
     OneDrive(debloat::OneDriveIssue),
+    DefenderTamper,
+    DefenderBackupMissing,
+    DefenderIncomplete,
 }
 
 impl std::fmt::Display for TweakIssue {
@@ -425,6 +433,9 @@ impl std::fmt::Display for TweakIssue {
             TweakIssue::Appx(error) => std::fmt::Display::fmt(error, f),
             TweakIssue::CopilotRemains => f.write_str("Microsoft Copilot remains installed or provisioned"),
             TweakIssue::OneDrive(issue) => std::fmt::Display::fmt(issue, f),
+            TweakIssue::DefenderTamper => f.write_str("Tamper Protection is enabled"),
+            TweakIssue::DefenderBackupMissing => f.write_str("The Defender removal backup was not found"),
+            TweakIssue::DefenderIncomplete => f.write_str("Windows Defender removal did not finish"),
         }
     }
 }
@@ -567,6 +578,9 @@ fn inspect_registry(
 pub fn read_tweak_status(id: TweakId, sys: &SystemInfo) -> TweakStatus {
     if !id.available(sys) {
         return TweakStatus::Unavailable;
+    }
+    if id == TweakId::RemoveDefenderFull {
+        return defender::full_removal_status();
     }
     if let Some(settings) = id.registry_settings() {
         return inspect_registry(settings, checked_dword_snapshot)
@@ -722,6 +736,9 @@ pub fn apply_tweak(
         TweakId::DisableBackgroundApps => performance::set_background_apps_disabled(enable, backup),
         TweakId::DisableSysMain => performance::set_sysmain_disabled(enable, backup),
         TweakId::DisableDeliveryOptP2p => network::set_delivery_opt_p2p_disabled(enable, backup),
+        TweakId::RemoveDefenderFull => {
+            defender::set_full_removal(enable, backup).map_err(|issue| issue.to_string())
+        }
         _ => unreachable!(),
     }
 }
@@ -743,6 +760,16 @@ pub fn apply_tweak_reported(
         TweakId::RemoveOneDrive if !enable && ready && backup.has_backup(id.key()) => {
             backup.restore_entry_reported(id.key())?;
             Ok(String::new())
+        }
+        TweakId::RemoveDefenderFull if ready => {
+            if enable {
+                defender::set_full_removal(true, backup)
+            } else if backup.has_backup(id.key()) {
+                backup.restore_entry_reported(id.key())?;
+                Ok(String::new())
+            } else {
+                Err(TweakIssue::DefenderBackupMissing)
+            }
         }
         _ => apply_tweak(id, enable, backup, sys).map_err(TweakIssue::Raw),
     }
