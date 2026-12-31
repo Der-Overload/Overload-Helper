@@ -1859,6 +1859,9 @@ fn render_tweak_row(ui: &mut Ui, first: bool, id: TweakId, vc: &mut ViewContext<
         TweakStatus::Absent | TweakStatus::Unavailable => {
             tags.push((s.tweak_status_label(status), pal.text_muted));
         }
+        TweakStatus::Partial if id == TweakId::RemoveDefenderFull => {
+            tags.push((s.defender_partial_tag(), pal.warn));
+        }
         _ => tags.push((s.tweak_status_label(status), pal.warn)),
     }
     if id == TweakId::DisableTelemetry && status == TweakStatus::On && !vc.sys.enterprise_policy_edition() {
@@ -1957,12 +1960,14 @@ pub fn render_toast(ctx: &egui::Context, toast: &ToastMessage, pal: &Palette) {
         .interactable(false)
         .show(ctx, |ui| {
             let max_text_w = (ctx.screen_rect().width() - 160.0).clamp(200.0, 520.0);
-            let galley = ui.painter().layout(
+            let mut job = egui::text::LayoutJob::simple(
                 toast.text.clone(),
                 FontId::proportional(13.0),
                 pal.text,
                 max_text_w,
             );
+            job.wrap.break_anywhere = true;
+            let galley = ui.painter().layout_job(job);
             let size = vec2(galley.size().x + 16.0 + 16.0 + 10.0 + 18.0, galley.size().y.max(18.0) + 22.0);
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
             let radius = (rect.height() * 0.5).min(22.0) as u8;

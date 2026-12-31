@@ -675,6 +675,17 @@ impl Strings {
         }
     }
 
+    pub fn defender_partial_tag(&self) -> &'static str {
+        match self.lang {
+            Language::PtBr => "Remoção parcial",
+            Language::En => "Partly removed",
+            Language::Es => "Eliminación parcial",
+            Language::De => "Teilweise entfernt",
+            Language::Ru => "Удалено частично",
+            Language::Zh => "已部分移除",
+        }
+    }
+
     pub fn remove_defender_warning_title(&self) -> &'static str {
         match self.lang {
             Language::PtBr => "Remover o Windows Defender?",
@@ -3202,28 +3213,52 @@ impl Strings {
                 "Microsoft Copilot 仍安装在此电脑上",
             ),
             TweakIssue::DefenderTamper => text(
-                "A Proteção contra adulteração está ligada. Desligue-a na Segurança do Windows e tente de novo",
-                "Tamper Protection is on. Turn it off in Windows Security and try again",
-                "La Protección contra alteraciones está activada. Desactívala en Seguridad de Windows e inténtalo de nuevo",
-                "Der Manipulationsschutz ist aktiv. Deaktivieren Sie ihn in der Windows-Sicherheit und versuchen Sie es erneut",
-                "Включена защита от подделки. Отключите её в Безопасности Windows и повторите попытку",
-                "篡改防护已开启。请在 Windows 安全中心关闭后重试",
+                "A Proteção contra adulteração está ligada. Desligue-a na Segurança do Windows e tente de novo.",
+                "Tamper protection is on. Turn it off in Windows Security and try again.",
+                "La Protección contra alteraciones está activada. Desactívala en Seguridad de Windows e inténtalo de nuevo.",
+                "Der Manipulationsschutz ist aktiv. Deaktivieren Sie ihn in der Windows-Sicherheit und versuchen Sie es erneut.",
+                "Включена защита от подделки. Отключите её в Безопасности Windows и повторите попытку.",
+                "篡改防护已开启。请在 Windows 安全中心关闭后重试。",
             ),
             TweakIssue::DefenderBackupMissing => text(
-                "O backup da remoção do Defender não foi encontrado",
-                "The Defender removal backup was not found",
-                "No se encontró la copia de seguridad de la eliminación de Defender",
-                "Die Sicherung der Defender-Entfernung wurde nicht gefunden",
-                "Резервная копия удаления Defender не найдена",
-                "找不到移除 Defender 的备份",
+                "O backup da remoção do Defender não foi encontrado.",
+                "The Defender removal backup was not found.",
+                "No se encontró la copia de seguridad de la eliminación de Defender.",
+                "Die Sicherung der Defender-Entfernung wurde nicht gefunden.",
+                "Резервная копия удаления Defender не найдена.",
+                "找不到移除 Defender 的备份。",
             ),
             TweakIssue::DefenderIncomplete => text(
-                "A remoção do Windows Defender não foi concluída. Reinicie o PC e tente de novo",
-                "Windows Defender removal did not finish. Restart the PC and try again",
-                "La eliminación de Windows Defender no se completó. Reinicia el PC e inténtalo de nuevo",
-                "Das Entfernen von Windows Defender wurde nicht abgeschlossen. Starten Sie den PC neu und versuchen Sie es erneut",
-                "Удаление Windows Defender не завершено. Перезагрузите ПК и повторите попытку",
-                "Windows Defender 移除未完成。请重启电脑后重试",
+                "A remoção do Windows Defender não foi concluída. Reinicie o PC para concluir ou use o backup para restaurar.",
+                "Windows Defender removal did not finish. Restart the PC to complete it or use the backup to restore.",
+                "La eliminación de Windows Defender no se completó. Reinicia el PC para terminar o usa la copia de seguridad para restaurar.",
+                "Das Entfernen von Windows Defender wurde nicht abgeschlossen. Starten Sie den PC neu, um es abzuschließen, oder stellen Sie die Sicherung wieder her.",
+                "Удаление Windows Defender не завершено. Перезагрузите ПК для завершения или восстановите резервную копию.",
+                "Windows Defender 移除未完成。请重启电脑以完成移除，或使用备份恢复。",
+            ),
+            TweakIssue::DefenderBackupFailed => text(
+                "Não foi possível ler nem criar o backup da remoção. Nada foi alterado.",
+                "Could not read or create the removal backup. Nothing was changed.",
+                "No se pudo leer ni crear la copia de seguridad de la eliminación. No se cambió nada.",
+                "Die Sicherung der Entfernung konnte nicht gelesen oder erstellt werden. Es wurde nichts geändert.",
+                "Не удалось прочитать или создать резервную копию удаления. Ничего не изменено.",
+                "无法读取或创建移除操作的备份。未做任何更改。",
+            ),
+            TweakIssue::DefenderPartial => text(
+                "Parte do Windows Defender não foi removida. Reinicie o PC e tente de novo ou use o backup para restaurar.",
+                "Part of Windows Defender could not be removed. Restart the PC and try again or use the backup to restore.",
+                "No se pudo quitar parte de Windows Defender. Reinicia el PC e inténtalo de nuevo o usa la copia de seguridad para restaurar.",
+                "Ein Teil von Windows Defender konnte nicht entfernt werden. Starten Sie den PC neu und versuchen Sie es erneut, oder stellen Sie die Sicherung wieder her.",
+                "Часть Windows Defender удалить не удалось. Перезагрузите ПК и повторите попытку или восстановите резервную копию.",
+                "部分 Windows Defender 组件未能移除。请重启电脑后重试，或使用备份恢复。",
+            ),
+            TweakIssue::DefenderRestoreFailed => text(
+                "Não foi possível restaurar tudo do backup. O backup foi mantido. Reinicie o PC e tente restaurar de novo.",
+                "Could not restore everything from the backup. The backup was kept. Restart the PC, then restore again.",
+                "No se pudo restaurar todo desde la copia de seguridad. La copia se conservó. Reinicia el PC e intenta restaurar de nuevo.",
+                "Nicht alles konnte aus der Sicherung wiederhergestellt werden. Die Sicherung wurde aufbewahrt. Starten Sie den PC neu und versuchen Sie erneut, sie wiederherzustellen.",
+                "Не удалось восстановить всё из резервной копии. Копия сохранена. Перезагрузите ПК и повторите восстановление.",
+                "未能从备份恢复全部内容。备份已保留。请重启电脑后再次恢复。",
             ),
             TweakIssue::OneDrive(OneDriveIssue::SetupMissing) => text(
                 "O instalador do OneDrive não está neste PC",

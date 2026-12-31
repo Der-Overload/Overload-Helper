@@ -424,6 +424,9 @@ pub enum TweakIssue {
     DefenderTamper,
     DefenderBackupMissing,
     DefenderIncomplete,
+    DefenderBackupFailed,
+    DefenderPartial,
+    DefenderRestoreFailed,
 }
 
 impl std::fmt::Display for TweakIssue {
@@ -433,9 +436,12 @@ impl std::fmt::Display for TweakIssue {
             TweakIssue::Appx(error) => std::fmt::Display::fmt(error, f),
             TweakIssue::CopilotRemains => f.write_str("Microsoft Copilot remains installed or provisioned"),
             TweakIssue::OneDrive(issue) => std::fmt::Display::fmt(issue, f),
-            TweakIssue::DefenderTamper => f.write_str("Tamper Protection is enabled"),
+            TweakIssue::DefenderTamper => f.write_str("Tamper protection is enabled"),
             TweakIssue::DefenderBackupMissing => f.write_str("The Defender removal backup was not found"),
             TweakIssue::DefenderIncomplete => f.write_str("Windows Defender removal did not finish"),
+            TweakIssue::DefenderBackupFailed => f.write_str("The Defender removal backup could not be read or created"),
+            TweakIssue::DefenderPartial => f.write_str("Part of Windows Defender could not be removed"),
+            TweakIssue::DefenderRestoreFailed => f.write_str("Could not restore everything from the Defender backup"),
         }
     }
 }
@@ -761,8 +767,10 @@ pub fn apply_tweak_reported(
             backup.restore_entry_reported(id.key())?;
             Ok(String::new())
         }
-        TweakId::RemoveDefenderFull if ready => {
-            if enable {
+        TweakId::RemoveDefenderFull => {
+            if !ready {
+                Err(TweakIssue::DefenderBackupFailed)
+            } else if enable {
                 defender::set_full_removal(true, backup)
             } else if backup.has_backup(id.key()) {
                 backup.restore_entry_reported(id.key())?;

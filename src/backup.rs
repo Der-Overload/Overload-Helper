@@ -263,7 +263,12 @@ impl BackupStore {
     }
 
     pub fn restore_entry_reported(&mut self, tweak_key: &str) -> Result<bool, TweakIssue> {
+        let defender = tweak_key == crate::tweaks::defender::REMOVE_DEFENDER_KEY;
         if let Some(ref err) = self.load_error {
+            if defender {
+                crate::tweaks::defender::log_details("restore backup unavailable", &[err.clone()]);
+                return Err(TweakIssue::DefenderBackupFailed);
+            }
             return Err(TweakIssue::Raw(err.clone()));
         }
         let Some(entry) = self.entries.get(tweak_key).cloned() else {
@@ -277,8 +282,15 @@ impl BackupStore {
         if let Some(issue) = onedrive {
             return Err(TweakIssue::OneDrive(issue));
         }
-        self.finalize_restore(tweak_key, errors)
-            .map_err(TweakIssue::Raw)
+        self.finalize_restore(tweak_key, errors).map_err(|detail| {
+            if defender {
+                let lines: Vec<String> = detail.lines().map(str::to_string).collect();
+                crate::tweaks::defender::log_details("restore failed", &lines);
+                TweakIssue::DefenderRestoreFailed
+            } else {
+                TweakIssue::Raw(detail)
+            }
+        })
     }
 
     fn apply_restore_entry(entry: &TweakBackup) -> (Vec<String>, Option<OneDriveIssue>) {

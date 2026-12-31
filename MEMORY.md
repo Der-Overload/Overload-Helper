@@ -84,6 +84,8 @@
 6. Never promise "tudo pode ser desfeito": Copilot removal revert does not reinstall the app.
 7. After any copy change, screenshot RU and DE: sidebar labels clip at ~134px when a count badge shows.
 
+55. Defender full removal on Windows 11 26300 cannot delete or modify Defender service keys, Start values, or Platform/Program Files binaries while WdFilter and WinDefend are running, even elevated with TokenPrivileges and TamperProtection=4 (WdFilter kernel callback and PPL self-protection deny access). Rename driver sys files directly with SeRestorePrivilege, and schedule remaining binaries by appending pairs directly to `PendingFileRenameOperations` as `*1\??\src` plus `*1!\??\dst` (MoveFileExW delayed rename returns access denied on protected files). Session Manager renames them before Defender loads on boot. Log raw failure details to `%APPDATA%\OverloadOptimizer\logs\defender.log`; never join raw errors into a toast.
+
 ## Scan and release checks
 
 - Keep the Windows compatibility and DPI manifest in test builds. A missing compatibility declaration can make Windows report version 6.2. Verify that a GNU release contains only one application manifest.

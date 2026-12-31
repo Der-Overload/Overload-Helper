@@ -702,10 +702,16 @@ impl OverloadApp {
     }
 
     fn show_toast(&mut self, text: impl Into<String>, is_error: bool) {
+        let text: String = text.into().chars().take(300).collect();
+        let ttl = if is_error {
+            Duration::from_secs(8)
+        } else {
+            Duration::from_secs(4)
+        };
         self.toast = Some(ToastMessage {
-            text: text.into(),
+            text,
             is_error,
-            expires_at: Instant::now() + Duration::from_secs(4),
+            expires_at: Instant::now() + ttl,
         });
     }
 
@@ -932,6 +938,9 @@ impl OverloadApp {
                     match result {
                         Ok(_) => {
                             let status = cur_states.status(id);
+                            if !target && id == TweakId::RemoveDefenderFull {
+                                restored_tweaks.push(id);
+                            }
                             let undo = (status != previous && previous.available()
                                 && id != TweakId::RemoveCopilot
                                 && (target && backup.has_backup(id.key()) || !target && !id.requires_confirmation()))
@@ -943,7 +952,13 @@ impl OverloadApp {
                             };
                             (notice, undo, false)
                         }
-                        Err(err) => (WorkerNotice::Failed(Issue::Tweak(vec![err])), None, false),
+                        Err(err) => {
+                            let undo = (id == TweakId::RemoveDefenderFull
+                                && backup.has_backup(id.key())
+                                && previous.available())
+                                .then_some(UndoEntry::Tweak(id, previous));
+                            (WorkerNotice::Failed(Issue::Tweak(vec![err])), undo, false)
+                        }
                     }
                 }
                 PendingCommand::UndoTweak(id, previous) => {
@@ -1921,11 +1936,11 @@ impl eframe::App for OverloadApp {
                         | Activity::RestoreAll
                 )
             );
-            if defender_changed && self.visible_section == Some(Category::Defender) {
-                self.protection.pending = None;
-                self.protection.value = None;
-                self.protection.refreshed = None;
-                self.protection.request(ctx, true, defender::status);
+            if defender_changed {
+                self.protection = Diagnostic::default();
+                if self.visible_section == Some(Category::Defender) {
+                    self.protection.request(ctx, true, defender::status);
+                }
             }
             if res.undo_succeeded {
                 self.undo_stack.pop();
@@ -2015,11 +2030,18 @@ impl eframe::App for OverloadApp {
                         Issue::Uninstall(name, err) => strings.uninstall_error(name, err),
                         Issue::Appx(err) => strings.appx_error(err),
                         Issue::Action(err) => strings.action_issue(err),
-                        Issue::Tweak(errs) => errs
-                            .iter()
-                            .map(|err| strings.tweak_issue(err))
-                            .collect::<Vec<_>>()
-                            .join(" | "),
+                        Issue::Tweak(errs) => {
+                            let mut text = errs
+                                .iter()
+                                .take(3)
+                                .map(|err| strings.tweak_issue(err))
+                                .collect::<Vec<_>>()
+                                .join(" | ");
+                            if errs.len() > 3 {
+                                text.push_str(&format!(" +{}", errs.len() - 3));
+                            }
+                            text
+                        }
                     };
                     self.show_toast(text, true);
                 }

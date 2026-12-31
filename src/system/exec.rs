@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::os::windows::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_READ, KEY_WRITE, REG_DWORD};
 use winreg::{RegKey, RegValue};
@@ -542,88 +542,6 @@ pub fn reg_import_file(file: &Path) -> Result<(), String> {
     }
 }
 
-pub fn delete_reg_key_hklm(hklm_subpath: &str) -> Result<(), String> {
-    if delete_reg_tree(Hive::Hklm, hklm_subpath).is_ok() {
-        return Ok(());
-    }
-    if let Ok(key) = root_key(Hive::Hklm).open_subkey_with_flags(hklm_subpath, KEY_READ) {
-        let children: Vec<String> = key.enum_keys().flatten().collect();
-        drop(key);
-        for child in children {
-            delete_reg_key_hklm(&format!("{}\\{}", hklm_subpath, child))?;
-        }
-    }
-    let escaped = hklm_subpath.replace('\'', "''");
-    let script = format!(
-        "{} $sub='{}'; $p='HKLM:\\'+$sub; if (-not (Test-Path -LiteralPath $p)) {{ exit 0 }}; $adm=New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544'); try {{ $k=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($sub,[Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,[System.Security.AccessControl.RegistryRights]::TakeOwnership); if($k){{ $acl=$k.GetAccessControl(); $acl.SetOwner($adm); $k.SetAccessControl($acl); $k.Close() }} }} catch {{}}; $acl=Get-Acl -Path $p; $rule=New-Object System.Security.AccessControl.RegistryAccessRule($adm,'FullControl','ContainerInherit,ObjectInherit','None','Allow'); $acl.SetAccessRule($rule); Set-Acl -Path $p -AclObject $acl; Remove-Item -LiteralPath $p -Force -ErrorAction Stop",
-        PS_ENABLE_PRIVILEGES, escaped
-    );
-    let out = run_powershell(&script)?;
-    if out.success {
-        Ok(())
-    } else {
-        Err(format!(
-            "Failed removing registry key {}: {}",
-            hklm_subpath,
-            first_output_line(&out.stderr, &out.stdout)
-        ))
-    }
-}
-
-fn quoted_paths(paths: &[PathBuf]) -> String {
-    paths
-        .iter()
-        .map(|path| format!("'{}'", path.to_string_lossy().replace('\'', "''")))
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
-pub fn grant_admin_file_control(paths: &[PathBuf]) -> Result<(), String> {
-    for chunk in paths.chunks(25) {
-        let script = format!(
-            "{} $adm=New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544'); $rule=New-Object System.Security.AccessControl.FileSystemAccessRule($adm,'FullControl','Allow'); $flags=[System.Security.AccessControl.AccessControlSections]::Access -bor [System.Security.AccessControl.AccessControlSections]::Owner; $bad=@(); foreach($f in @({})) {{ try {{ $item=Get-Item -LiteralPath $f -Force; $acl=$item.GetAccessControl($flags); $acl.SetOwner($adm); $item.SetAccessControl($acl); $acl=$item.GetAccessControl($flags); $acl.SetAccessRule($rule); $item.SetAccessControl($acl) }} catch {{ $bad+=$f }} }}; if($bad.Count -gt 0) {{ Write-Output ('FAILED:'+($bad -join '|')); exit 3 }}",
-            PS_ENABLE_PRIVILEGES,
-            quoted_paths(chunk)
-        );
-        let out = run_powershell(&script)?;
-        if out.success {
-            continue;
-        }
-        for path in chunk {
-            if !path.exists() {
-                continue;
-            }
-            let text = path.to_string_lossy().into_owned();
-            let take = run_hidden("takeown.exe", &["/F", text.as_str(), "/A"])?;
-            let grant = run_hidden("icacls.exe", &[text.as_str(), "/grant", "*S-1-5-32-544:F", "/Q"])?;
-            if !take.success || !grant.success {
-                let detail = if !grant.success {
-                    first_output_line(&grant.stderr, &grant.stdout)
-                } else {
-                    first_output_line(&take.stderr, &take.stdout)
-                };
-                return Err(format!(
-                    "Failed taking ownership of {}: {}",
-                    path.display(),
-                    detail
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-pub fn restore_trusted_installer_owner(paths: &[PathBuf]) {
-    for chunk in paths.chunks(25) {
-        let script = format!(
-            "{} $ti=New-Object System.Security.Principal.SecurityIdentifier('S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'); $adm=New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544'); $rights=[System.Security.AccessControl.FileSystemRights]::ReadAndExecute -bor [System.Security.AccessControl.FileSystemRights]::Synchronize; $rule=New-Object System.Security.AccessControl.FileSystemAccessRule($adm,$rights,'Allow'); $flags=[System.Security.AccessControl.AccessControlSections]::Access -bor [System.Security.AccessControl.AccessControlSections]::Owner; foreach($f in @({})) {{ try {{ $item=Get-Item -LiteralPath $f -Force; $acl=$item.GetAccessControl($flags); $acl.SetOwner($ti); $acl.SetAccessRule($rule); $item.SetAccessControl($acl) }} catch {{}} }}",
-            PS_ENABLE_PRIVILEGES,
-            quoted_paths(chunk)
-        );
-        let _ = run_powershell(&script);
-    }
-}
-
 const SESSION_MANAGER_KEY: &str = "SYSTEM\\CurrentControlSet\\Control\\Session Manager";
 const PENDING_RENAMES_VALUE: &str = "PendingFileRenameOperations";
 
@@ -704,6 +622,28 @@ pub fn cancel_pending_rename(src: &Path, dst: &Path) -> Result<(), String> {
     }
 }
 
+pub fn append_pending_rename(src: &Path, dst: &Path) -> Result<(), String> {
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let key = hklm
+        .open_subkey_with_flags(SESSION_MANAGER_KEY, KEY_READ | KEY_WRITE)
+        .map_err(|e| format!("Registry open {}: {}", SESSION_MANAGER_KEY, e))?;
+    let mut entries: Vec<String> = key.get_value(PENDING_RENAMES_VALUE).unwrap_or_default();
+    let src_key = src.to_string_lossy().replace('/', "\\").to_lowercase();
+    let dst_key = dst.to_string_lossy().replace('/', "\\").to_lowercase();
+    let mut index = 0usize;
+    while index + 1 < entries.len() {
+        if pending_rename_path(&entries[index]) == src_key
+            && pending_rename_path(&entries[index + 1]) == dst_key
+        {
+            return Ok(());
+        }
+        index += 2;
+    }
+    entries.push(format!("*1\\??\\{}", src.to_string_lossy()));
+    entries.push(format!("*1!\\??\\{}", dst.to_string_lossy()));
+    key.set_value(PENDING_RENAMES_VALUE, &entries)
+        .map_err(|e| format!("Registry write {}: {}", PENDING_RENAMES_VALUE, e))
+}
 pub fn enable_process_privileges() {
     use windows_sys::Win32::Foundation::{CloseHandle, LUID};
     use windows_sys::Win32::Security::{
